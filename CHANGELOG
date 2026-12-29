@@ -576,6 +576,10 @@ Next version:
     instant mode=true" no longer wait at the hard drive data rate. The
     Windows 10 22H2 CD showed a black screen for 20 seconds while it
     loaded, now 3.
+  - [AI] The SMBIOS (DMI) tables now have the speed of the CPU, which
+    the specification requires, the mainboard and its devices (graphics,
+    sound, network, disk controllers and USB). cputype=k6 and k6_2 were
+    reported there as K5 and K6.
   - [AI] Added SMBIOS (DMI) tables, which tell the guest about the
     machine, and the option "smbios" in the [dosbox] section. They are
     there when ACPI is enabled. Setup of Windows 10 22H2 crashed without

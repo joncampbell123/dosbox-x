@@ -453,6 +453,12 @@ bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &l
 	return true;
 }
 
+/* Class and subclass of a device (0300h = VGA), for the SMBIOS tables. -1 if there is no such device. */
+int PCI_GetDeviceClass(unsigned int bus,unsigned int slot) {
+	if (bus >= PCI_MAX_PCIBUSSES || slot >= PCI_MAX_PCIDEVICES || pci_devices[bus][slot] == NULL) return -1;
+	return host_readw(pci_devices[bus][slot]->config + 0x0a);
+}
+
 /* does a PCI device have I/O ports in this range (base address registers)? */
 bool PCI_UsesIO(const uint32_t first,const uint32_t last) {
 	for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++) {

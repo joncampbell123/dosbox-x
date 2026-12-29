@@ -11464,8 +11464,9 @@ private:
 };
 
 static void BuildSMBIOSTable(void) {
-	enum : uint16_t { H_BIOS = 0x000, H_SYSTEM = 0x100, H_CHASSIS = 0x300, H_CPU = 0x400, H_L1 = 0x700, H_L2 = 0x701,
-		H_ARRAY = 0x1000, H_MODULE = 0x1100, H_MAPPED = 0x1300, H_BOOT = 0x2000, H_END = 0x7F00, NONE = 0xFFFF };
+	enum : uint16_t { H_BIOS = 0x000, H_SYSTEM = 0x100, H_BOARD = 0x200, H_CHASSIS = 0x300, H_CPU = 0x400,
+		H_L1 = 0x700, H_L2 = 0x701, H_DEVICES = 0xA00, H_ARRAY = 0x1000, H_MODULE = 0x1100,
+		H_MAPPED = 0x1300, H_BOOT = 0x2000, H_END = 0x7F00, NONE = 0xFFFF };
 	const char maker[] = "DOSBox-X";
 	SMBIOSWriter m;
 
@@ -11492,22 +11493,29 @@ static void BuildSMBIOSTable(void) {
 		}
 		reg_eax = a; reg_ebx = b; reg_ecx = c; reg_edx = d;
 	}
-	static const struct { unsigned int arch; uint8_t family; const char *name; } cpus[] = {
-		{ CPU_ARCHTYPE_486NEW,     0x06, "80486" },
-		{ CPU_ARCHTYPE_PENTIUM,    0x0B, "Pentium" },
-		{ CPU_ARCHTYPE_PMMXSLOW,   0x0E, "Pentium MMX" },
-		{ CPU_ARCHTYPE_K6,         0x19, "K6" },
-		{ CPU_ARCHTYPE_K6_2,       0x1A, "K6-2" },
-		{ CPU_ARCHTYPE_PPROSLOW,   0x0C, "Pentium Pro" },
-		{ CPU_ARCHTYPE_PENTIUMII,  0x0D, "Pentium II" },
-		{ CPU_ARCHTYPE_PENTIUMIII, 0x11, "Pentium III" },
-		{ CPU_ARCHTYPE_PENTIUM4,   0xB2, "Pentium 4" },
-		{ CPU_ARCHTYPE_OPTERON,    0x84, "Opteron" },
-		{ CPU_ARCHTYPE_COREI7,     0xC6, "Core i7" }
+	/* The speeds are those of a CPU with this signature or brand string. The specification does not allow an unknown
+	 * speed, and the cycles are not one: they can change at any time. */
+	static const struct { unsigned int arch; uint8_t family; const char *name; uint16_t mhz,bus_mhz; } cpus[] = {
+		{ CPU_ARCHTYPE_486NEW,       0x06, "80486",         33,  33 },
+		{ CPU_ARCHTYPE_MIXED,        0x06, "80486",         33,  33 },
+		{ CPU_ARCHTYPE_PENTIUM,      0x0B, "Pentium",       66,  66 },
+		{ CPU_ARCHTYPE_PMMXSLOW,     0x0E, "Pentium MMX",  200,  66 },
+		{ CPU_ARCHTYPE_K6,           0x1A, "K6",           266,  66 },
+		{ CPU_ARCHTYPE_K6_2,         0x1B, "K6-2",         350, 100 },
+		{ CPU_ARCHTYPE_PPROSLOW,     0x0C, "Pentium Pro",  200,  66 },
+		{ CPU_ARCHTYPE_PENTIUMII,    0x0D, "Pentium II",   266,  66 },
+		{ CPU_ARCHTYPE_PENTIUMIII,   0x11, "Pentium III",  866, 133 },
+		{ CPU_ARCHTYPE_EXPERIMENTAL, 0x11, "Pentium III",  866, 133 },
+		{ CPU_ARCHTYPE_PENTIUM4,     0xB2, "Pentium 4",   2000, 100 },
+		{ CPU_ARCHTYPE_OPTERON,      0x84, "Opteron",     2000, 200 },
+		{ CPU_ARCHTYPE_COREI7,       0xC6, "Core i7",     2667, 133 }
 	};
 	uint8_t family = 0x01;/*other*/
 	const char *name = "CPU";
-	for (const auto &c : cpus) if (c.arch == CPU_ArchitectureType) { family = c.family; name = c.name; }
+	uint16_t mhz = 33,bus_mhz = 33;
+	for (const auto &c : cpus) {
+		if (c.arch == CPU_ArchitectureType) { family = c.family; name = c.name; mhz = c.mhz; bus_mhz = c.bus_mhz; }
+	}
 
 	/* the date with four digits for the year */
 	std::string date = bios_date_string;
@@ -11541,6 +11549,17 @@ static void BuildSMBIOSTable(void) {
 	m.text("");
 	m.end();
 
+	m.begin(2/*mainboard*/,H_BOARD);
+	m.text(maker);
+	m.text("DOSBox-X");
+	m.text(""); m.text(""); m.text("");
+	m.b(0x01);			/* it hosts the others */
+	m.text("");
+	m.w(H_CHASSIS);
+	m.b(0x0A);			/* motherboard */
+	m.b(0);				/* no list of what is on it */
+	m.end();
+
 	m.begin(3/*chassis*/,H_CHASSIS);
 	m.text(maker);
 	m.b(0x03);			/* desktop */
@@ -11559,7 +11578,8 @@ static void BuildSMBIOSTable(void) {
 	m.text(vendor);
 	m.d(signature); m.d(features);
 	m.text(name);
-	m.b(0); m.w(0); m.w(0); m.w(0);	/* voltage, clock and speeds: unknown */
+	m.b(0);				/* voltage: unknown */
+	m.w(bus_mhz); m.w(mhz); m.w(mhz);	/* external clock, highest and current speed */
 	m.b(0x41);			/* socket populated, CPU enabled */
 	m.b(0x01);			/* upgrade: other */
 	m.w(H_L1); m.w(H_L2); m.w(NONE);
@@ -11575,6 +11595,37 @@ static void BuildSMBIOSTable(void) {
 		m.w(kb); m.w(kb);
 		m.w(0x02); m.w(0x02);		/* SRAM type, unknown */
 		m.b(0); m.b(0x02); m.b(0x05); m.b(0x02); /* speed, error correction and associativity unknown; unified */
+		m.end();
+	}
+
+	/* The devices are all part of the board, there are no slots. PCI graphics, network, SCSI and IDE are not taken from the
+	 * PCI bus, because they exist without it, too. */
+	{
+		unsigned int NE2K_GetIOBase(void);
+		bool SCSI_AdapterPresent(void);
+		bool isIDEControllerPresent(int8_t idx);
+		enum : uint8_t { OTHER = 0x81, VIDEO = 0x83, SCSI = 0x84, ETHERNET = 0x85, SOUND = 0x87, PATA = 0x88, SATA = 0x89 };/* 80h: enabled */
+		Bitu sbaddr,sbirq,sbdma;
+
+		m.begin(10/*devices on the board*/,H_DEVICES);
+		m.b(VIDEO); m.text("Graphics");
+		if (SB_GetPASType() != 0) { m.b(SOUND); m.text("Pro AudioSpectrum"); }
+		else if (SB_Get_Address(sbaddr,sbirq,sbdma)) { m.b(SOUND); m.text("Sound Blaster"); }
+		if (NE2K_GetIOBase() != 0) { m.b(ETHERNET); m.text("Ethernet"); }
+		for (int8_t i=0;i < MAX_IDE_CONTROLLERS;i++) {
+			if (isIDEControllerPresent(i)) { m.b(PATA); m.text("IDE " + std::to_string(i + 1)); }
+		}
+		if (SCSI_AdapterPresent()) { m.b(SCSI); m.text("SCSI"); }
+		for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+			switch (PCI_GetDeviceClass(0,slot)) {
+				case 0x0106: m.b(SATA);  m.text("SATA"); break;
+				case 0x0400: m.b(VIDEO); m.text("3D accelerator"); break;
+				case 0x0401: m.b(SOUND); m.text("PCI sound"); break;
+				case 0x0403: m.b(SOUND); m.text("HD Audio"); break;
+				case 0x0C03: m.b(OTHER); m.text("USB"); break;
+				default: break;
+			}
+		}
 		m.end();
 	}
 

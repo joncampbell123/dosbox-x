@@ -101,6 +101,9 @@ bool PCI_IsInitialized();
 /* PCI device number of the PCI to ISA bridge on bus 0, -1 if there is none */
 int PCI_GetISABridgeSlot(void);
 
+/* class and subclass of a device (0300h = VGA), -1 if there is none */
+int PCI_GetDeviceClass(unsigned int bus,unsigned int slot);
+
 void PCI_AddSVGAS3_Device(void);
 void PCI_RemoveSVGAS3_Device(void);
 bool PCI_AddSVGAMach32_Device(void);
