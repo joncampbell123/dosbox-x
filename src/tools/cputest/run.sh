@@ -55,7 +55,7 @@ for core in normal dynamic_x86 dynamic_rec full; do
 done
 echo "$line"
 for cpu in pentium ppro_slow pentium_ii pentium_iii pentium_4; do
-	for p in PAE NX; do
+	for p in PAE NX TLBUP; do
 		line="$p $cpu:"
 		for core in normal dynamic_x86 dynamic_rec full; do
 			line="$line $core=$(run $p.COM $core $cpu 'fixed 50000')"

@@ -451,6 +451,13 @@ Next version:
     the routines that games use, but not the BASIC of the machine. About
     half of the games run with them. Those that need BASIC end with a
     message, and need the file.
+  - [AI] A page fault is raised only if the page tables still do not
+    allow the access, on all emulated cores: the CPU reads them again
+    first, so a guest may give a page more rights without INVLPG.
+    DOSBox-X did this for word writes without PSE and PAE only (First
+    Encounters). Windows 10 stopped with the blue screen
+    PAGE_FAULT_IN_NONPAGED_AREA when it compressed memory, and
+    restarted. New test program TLBUP in src/tools/cputest.
   - [AI] PAE (36-bit physical addresses) for cputype=ppro_slow,
     pentium_ii and pentium_iii too, not only pentium_4 and experimental.
     New option "enable pae" in [cpu], default true. With core=kvm, false

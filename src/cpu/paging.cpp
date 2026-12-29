@@ -625,37 +625,29 @@ private:
 		return handler;
 	}
 
-	bool hack_check(PhysPt addr) {
-		// First Encounters
-		//
-		// They change the page attributes without clearing the TLB.
-		// On a real 486 they get away with it because its TLB has only 32 or so 
-		// elements. The changed page attribs get overwritten and re-read before
-		// the exception happens. Here we have gazillions of TLB entries so the
-		// exception occurs if we don't check for it.
+	/* The TLB entry does not allow the access. Do the page tables give other rights by now?
+	 *
+	 * A guest may give a page more rights without INVLPG: before the CPU reports a page fault, it drops the
+	 * TLB entry and reads the page tables again (AMD64 Architecture Programmer's Manual, volume 2, "Page
+	 * Faults" and "Invalidation of Table Entry Upgrades"; Intel allows the page fault, but it is rare).
+	 * Windows 10 does so: it makes a page of the compressed memory writable and writes to it at once, and
+	 * stopped with the blue screen PAGE_FAULT_IN_NONPAGED_AREA. First Encounters on a 486 relies on the
+	 * small TLB, 32 entries: it changes the rights and does not clear the TLB either.
+	 *
+	 * If so, the caller clears the TLB and repeats the access, which reads the page tables and raises the
+	 * right page fault if there still is one. */
+	bool tables_changed(PhysPt addr) {
+		const uint8_t old_attribs = uint8_t(paging.tlb.phys_page[addr>>12] >> PHYSPAGE_ACCESS_BITS_SHIFT);
+		X86PageEntry dir_entry, table_entry;
 
-		// NTS 2024/12/15: Checking with 7-cpu.com, the Pentium also has 32,
-		// the Pentium II and III has 64. You would need to go to a pretty late
-		// level of CPU to find something that would probably cause this game to
-		// fail from page table laziness. However, to simplify this code, this
-		// check is skipped over if PSE or PAE are enabled because DOS games are
-		// unlikely to use those page table features. --J.C.
+		const PhysPt64 dirEntryAddr = GetPageDirectoryEntryAddr(addr);
+		dir_entry.load = ReadDirEntry(addr,dirEntryAddr);
+		if (!dir_entry.dirblock.p) return true;
+		if (IsLargePage(dir_entry)) return page_access_bits(dir_entry) != old_attribs;
 
-		if (!do_pse && !do_pae) {
-			const uint8_t old_attirbs = uint8_t(paging.tlb.phys_page[addr>>12] >> PHYSPAGE_ACCESS_BITS_SHIFT);
-			X86PageEntry dir_entry, table_entry;
-
-			const PhysPt64 dirEntryAddr = GetPageDirectoryEntryAddr(addr);
-			dir_entry.load = PT_Read(dirEntryAddr);
-			if (!dir_entry.dirblock.p) return false;
-			table_entry.load = PT_Read(GetPageTableEntryAddr(addr, dir_entry, dirEntryAddr));
-			if (!table_entry.block.p) return false;
-
-			const uint8_t result = page_access_bits(dir_entry, table_entry);
-			if (result != old_attirbs) return true;
-		}
-
-		return false;
+		table_entry.load = PT_Read(GetPageTableEntryAddr(addr, dir_entry, dirEntryAddr));
+		if (!table_entry.block.p) return true;
+		return page_access_bits(dir_entry, table_entry) != old_attribs;
 	}
 
 	void Exception(PhysPt addr, bool writing, bool checked) {
@@ -745,92 +737,116 @@ private:
 
 public:
 	ExceptionPageHandler() : PageHandler(PFLAG_INIT|PFLAG_NOCODE) {}
+	/* after Exception the guest has handled the page fault (recursive mode): the access is repeated */
 	uint8_t readb(PhysPt addr) override {
+		// access type is supervisor mode (temporary)
+		// we are always allowed to read in superuser mode
+		// so get the handler and address and read it
 		if (!cpu.mpl) return readb_through(addr);
-			
-		Exception(addr, false, false);
-		return mem_readb(addr); // read the updated page (unlikely to happen?)
-				}
+
+		if (tables_changed(addr)) PAGING_ClearTLB();
+		else Exception(addr, false, false);
+		return mem_readb(addr);
+	}
 	uint16_t readw(PhysPt addr) override {
 		// access type is supervisor mode (temporary)
 		// we are always allowed to read in superuser mode
 		// so get the handler and address and read it
 		if (!cpu.mpl) return readw_through(addr);
 
-		Exception(addr, false, false);
+		if (tables_changed(addr)) PAGING_ClearTLB();
+		else Exception(addr, false, false);
 		return mem_readw(addr);
-			}
+	}
 	uint32_t readd(PhysPt addr) override {
+		// access type is supervisor mode (temporary)
+		// we are always allowed to read in superuser mode
+		// so get the handler and address and read it
 		if (!cpu.mpl) return readd_through(addr);
 
-		Exception(addr, false, false);
+		if (tables_changed(addr)) PAGING_ClearTLB();
+		else Exception(addr, false, false);
 		return mem_readd(addr);
-		}
+	}
 	void writeb(PhysPt addr,uint8_t val) override {
+		// TODO Exception on a KR-page?
 		if (!cpu.mpl) {
 			writeb_through(addr, val);
 			return;
-	}
-		Exception(addr, true, false);
+		}
+
+		if (tables_changed(addr)) PAGING_ClearTLB();
+		else Exception(addr, true, false);
 		mem_writeb(addr, val);
-			}
+	}
 	void writew(PhysPt addr,uint16_t val) override {
+		// TODO Exception on a KR-page?
 		if (!cpu.mpl) {
-			// TODO Exception on a KR-page?
 			writew_through(addr, val);
 			return;
 		}
-		if (hack_check(addr)) {
-			LOG_MSG("Page attributes modified without clear");
-			PAGING_ClearTLB();
-			mem_writew(addr,val);
-			return;
-		}
-		// firstenc here
-		Exception(addr, true, false);
+
+		if (tables_changed(addr)) PAGING_ClearTLB();
+		else Exception(addr, true, false);
 		mem_writew(addr, val);
 	}
 	void writed(PhysPt addr,uint32_t val) override {
+		// TODO Exception on a KR-page?
 		if (!cpu.mpl) {
 			writed_through(addr, val);
 			return;
 		}
-		Exception(addr, true, false);
+
+		if (tables_changed(addr)) PAGING_ClearTLB();
+		else Exception(addr, true, false);
 		mem_writed(addr, val);
 	}
 	// returning true means an exception was triggered for these _checked functions
 	bool readb_checked(PhysPt addr, uint8_t * val) override {
-        (void)val;//UNUSED
+		if (tables_changed(addr)) {
+			PAGING_ClearTLB();
+			return mem_readb_checked(addr, val);
+		}
 		Exception(addr, false, true);
 		return true;
 	}
 	bool readw_checked(PhysPt addr, uint16_t * val) override {
-        (void)val;//UNUSED
-		Exception(addr, false, true);
-		return true;
-			}
-	bool readd_checked(PhysPt addr, uint32_t * val) override {
-        (void)val;//UNUSED
-		Exception(addr, false, true);
-		return true;
-		}
-	bool writeb_checked(PhysPt addr,uint8_t val) override {
-        (void)val;//UNUSED
-		Exception(addr, true, true);
-		return true;
-	}
-	bool writew_checked(PhysPt addr,uint16_t val) override {
-		if (hack_check(addr)) {
-			LOG_MSG("Page attributes modified without clear");
+		if (tables_changed(addr)) {
 			PAGING_ClearTLB();
-			mem_writew(addr,val); // TODO this makes us recursive again?
-			return false;
+			return mem_readw_checked(addr, val);
+		}
+		Exception(addr, false, true);
+		return true;
+	}
+	bool readd_checked(PhysPt addr, uint32_t * val) override {
+		if (tables_changed(addr)) {
+			PAGING_ClearTLB();
+			return mem_readd_checked(addr, val);
+		}
+		Exception(addr, false, true);
+		return true;
+	}
+	bool writeb_checked(PhysPt addr, uint8_t val) override {
+		if (tables_changed(addr)) {
+			PAGING_ClearTLB();
+			return mem_writeb_checked(addr, val);
 		}
 		Exception(addr, true, true);
 		return true;
 	}
-	bool writed_checked(PhysPt addr,uint32_t val) override {
-        (void)val;//UNUSED
+	bool writew_checked(PhysPt addr, uint16_t val) override {
+		if (tables_changed(addr)) {
+			PAGING_ClearTLB();
+			return mem_writew_checked(addr, val);
+		}
+		Exception(addr, true, true);
+		return true;
+	}
+	bool writed_checked(PhysPt addr, uint32_t val) override {
+		if (tables_changed(addr)) {
+			PAGING_ClearTLB();
+			return mem_writed_checked(addr, val);
+		}
 		Exception(addr, true, true);
 		return true;
 	}
