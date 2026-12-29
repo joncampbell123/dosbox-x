@@ -576,6 +576,11 @@ Next version:
     instant mode=true" no longer wait at the hard drive data rate. The
     Windows 10 22H2 CD showed a black screen for 20 seconds while it
     loaded, now 3.
+  - [AI] core=kvm: the time stamp counter keeps its rate against the
+    timer while the guest draws a lot in video memory, for which
+    DOSBox-X goes to an emulated core. Linux often measured a much too
+    low CPU speed at its start because of it, and its clock could run
+    too fast.
   - [AI] Added a High Precision Event Timer (HPET) and the option "hpet"
     in the [dosbox] section, off by default. It needs ACPI. Linux and
     Windows Vista and later can use it as their clock and for their

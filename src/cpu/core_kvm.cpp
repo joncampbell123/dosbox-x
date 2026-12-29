@@ -101,10 +101,10 @@ static struct {
 	uint32_t	tlb_count = 0;		/* PAGING_ClearTLBCount when the registers were fetched */
 	bool		set_tsc = false;	/* the vCPU's TSC is to become the host's plus tsc_offset (KVM_SetTSC()) */
 	int64_t		tsc_offset = 0;
-	/* It does not count while a state is saved or loaded: it had tsc_value at the emulated time tsc_time, and
-	 * tsc_offset follows when the guest runs again (KVM_StartTSC()) */
+	/* It goes on with the emulated time while a state is saved or loaded and on the emulated core: it had tsc_value
+	 * at the emulated time tsc_time, and tsc_offset follows when the guest runs in KVM again (KVM_StartTSC()) */
 	bool		tsc_held = false;
-	int64_t		tsc_value = 0;
+	int64_t		tsc_value = 0,tsc_last = 0; /* what it had last: it never goes back */
 	pic_tickindex_t	tsc_time = 0;
 
 	/* Coalesced MMIO: writes to the video memory window are queued in this ring instead of
@@ -189,8 +189,6 @@ static struct {
 	/* with auto-adjusted cycles, KVM's (nanoseconds) and the emulated core's (instructions),
 	 * swapped when switching */
 	cpu_cycles_count_t	kvm_cyclemax = 0,emu_cyclemax = 0;
-
-	int64_t		tsc_offset = 0;	/* the guest's TSC less the host's, as KVM runs it */
 
 	uint64_t	stretches = 0;
 	pic_tickindex_t	emulated_ms = 0;	/* emulated time on the emulated core, for the statistics */
@@ -1630,10 +1628,13 @@ bool CPU_Core_KVM_OnDynamicCore(void) {
 	return kvm_vga.active && kvm_vga.dyn != 0;
 }
 
-/* The guest's TSC goes on at KVM's rate (the host's) on the emulated core too */
+/* The guest's TSC goes on at KVM's rate (the host's) on the emulated core too, but with the emulated time. That comes in
+ * bursts there: some emulated milliseconds in a fraction of one of the host's, then a sleep. With the host's TSC, Linux
+ * measured 0.4 to 2 GHz against the PIT on a host with 4 GHz. */
+static int64_t KVM_HeldTSC(void);
 static bool KVM_VGA_RDTSC(int64_t &tsc) {
-	if ((!kvm_vga.active && !kvm.x87) || cpudecoder != &CPU_Core_KVM_Run) return false;
-	tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
+	if (!kvm.tsc_held || (!kvm_vga.active && !kvm.x87) || cpudecoder != &CPU_Core_KVM_Run) return false;
+	tsc = KVM_HeldTSC();
 	return true;
 }
 
@@ -1680,14 +1681,14 @@ static bool KVM_WriteTSC(void) {
 static int64_t KVM_HeldTSC(void) {
 	static const int khz = ioctl(kvm.vcpu,KVM_GET_TSC_KHZ,0);
 	const pic_tickindex_t ms = PIC_FullIndex() - kvm.tsc_time;
-	return kvm.tsc_value + ((khz > 0 && ms > 0) ? (int64_t)(ms * (pic_tickindex_t)khz) : 0);
+	kvm.tsc_last = std::max(kvm.tsc_last,kvm.tsc_value + ((khz > 0 && ms > 0) ? (int64_t)(ms * (pic_tickindex_t)khz) : 0));
+	return kvm.tsc_last;
 }
 
 static void KVM_StartTSC(void) {
 	kvm.tsc_offset = KVM_HeldTSC() - (int64_t)__rdtsc();
 	kvm.tsc_held = false;
 	kvm.set_tsc = true;
-	if (kvm_vga.active || kvm.x87) kvm_vga.tsc_offset = kvm.tsc_offset;
 }
 
 bool KVM_GetTSC(int64_t &tsc) {
@@ -1696,10 +1697,6 @@ bool KVM_GetTSC(int64_t &tsc) {
 	if ((CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder) != &CPU_Core_KVM_Run || kvm.failed) return false;
 	if (kvm.tsc_held) {
 		tsc = KVM_HeldTSC();
-		return true;
-	}
-	if (kvm_vga.active || kvm.x87) {
-		tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
 		return true;
 	}
 	if (kvm.set_tsc) {
@@ -1711,7 +1708,7 @@ bool KVM_GetTSC(int64_t &tsc) {
 
 void KVM_SetTSC(int64_t tsc,double when) {
 	kvm.tsc_held = true;
-	kvm.tsc_value = tsc;
+	kvm.tsc_value = kvm.tsc_last = tsc;
 	kvm.tsc_time = (pic_tickindex_t)when;
 }
 
@@ -1745,10 +1742,9 @@ static void KVM_VGAStart(void) {
 	/* the trap flag single steps natively under KVM */
 	if (reg_flags & FLAG_TF) return;
 
-	/* the guest's TSC: KVM's, read with the host's */
-	int64_t tsc;
-	if (!KVM_GetTSC(tsc)) return;
-	kvm_vga.tsc_offset = tsc - (int64_t)__rdtsc();
+	/* the guest's TSC goes on from what it is in KVM, see KVM_VGA_RDTSC() */
+	KVM_HoldTSC();
+	if (!kvm.tsc_held) return;
 
 #if C_DYNAMIC_X86
 	if (kvm_vga.dyn == 1) CPU_Core_Dyn_X86_Cache_Init(true);
@@ -1903,11 +1899,10 @@ static bool KVM_X87Stopped(void) {
  * KVM has nothing for that. */
 static bool kvm_dnow_watch_gp = false; /* an exception came: the next one may do it in ring 0, see kvm_dnow */
 static void KVM_X87Start(void) {
-	int64_t tsc;
-	if (!KVM_GetTSC(tsc)) return;
 	CPU_SyncState();
 	if (kvm.failed || cpu_long.active) return;
-	kvm_vga.tsc_offset = tsc - (int64_t)__rdtsc();
+	KVM_HoldTSC();
+	if (!kvm.tsc_held) return;
 	CPU_RDTSCHook = KVM_VGA_RDTSC;
 	kvm.x87 = true;
 	kvm.x87_ts = -1;

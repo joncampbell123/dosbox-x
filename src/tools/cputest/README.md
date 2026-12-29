@@ -94,6 +94,7 @@ line per case, so two runs are compared by the md5 of the output.
 | RTC | rtc.asm (not generated) | the number of periodic RTC interrupts (IRQ 8) in 5 seconds of the BIOS timer at 1024, 512, 256, 64 and 8 Hz: "ok" or the count. 5 lines, all "ok" on all cores; takes 25 seconds, a busy host can lose some | 386, real mode |
 | PMTIMER | pmtimer.asm (not generated) | the ACPI timer (needs acpi=1.0 or later and the PCI bus) for 20 seconds: its count must not go backwards, its status bit must not come before the top bit of the count changes, its rate. "0 steps back", "0 early of 8 status bits" (sometimes 9), "rate ok" | 386, real mode |
 | TSCPIT | tscpit.asm (not generated) | the rate of the TSC against PIT channel 2 in the first 5 ms of polling it and over 0.9 s, for core=kvm with cycles=max (run it by hand): two numbers in MHz, less than a factor of 2 apart, and PASS |
+| TSCVGA | tscvga.asm (not generated) | the rate of the TSC against PIT channel 2 while the program draws in a 16-colour mode, for which core=kvm goes to an emulated core (run it by hand, about 5 s): lowest, average and highest MHz of 120 rounds, "went back 0" and PASS |
 
 `triple/run.sh [dosbox-x]` is separate: triple faults and CPU resets from protected mode (no IDT,
 stack page not present, reset from the #PF handler, INT on a bad stack), each with a return to
