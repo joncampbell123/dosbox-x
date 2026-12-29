@@ -17,6 +17,7 @@
  */
 
 #include <assert.h>
+#include <time.h> /* time(): not pulled in by other headers on Windows */
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
