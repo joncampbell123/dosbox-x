@@ -4654,6 +4654,31 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
 - Test: at ring 0, ADD and MOV across a boundary into a read-only and into a not present page, on
   all cores.
 
+**Page faults although the page tables allow the access** (0bf8a1e14, `ExceptionPageHandler` in
+`src/cpu/paging.cpp`).
+- Why: before the CPU reports a page fault, it reads the page tables again. A guest may therefore
+  give a page more rights (read-only to writable, supervisor to user) without INVLPG. AMD documents
+  this, Intel allows a page fault there, but it is rare. DOSBox-X uses the old TLB entry.
+  `hack_check()` looks at the page tables again, but only for writes of words and without PSE: it
+  was made for First Encounters. Windows 10 on `main-ai` makes pages of its compressed memory
+  writable and writes to them at once. It stopped with the blue screen
+  PAGE_FAULT_IN_NONPAGED_AREA (50h) on both dynamic cores, and restarted.
+- Checked on `master` with a build of 2026-12-24: `TLBUP` (see below) with `core=dynamic_x86`
+  raises page faults in all cases with more rights, with 4 KB and 4 MB pages.
+- How:
+  1. Do the check for reads and writes of all sizes, in the normal and in the "checked" functions,
+     and with PSE. For a 4 MB page compare the access bits of the page directory entry.
+  2. If the page tables give other rights than the TLB entry, or the page is not present any more,
+     clear the TLB and repeat the access. It then goes through the handler that reads the page
+     tables, and that raises the right page fault if there still is one.
+  3. In the "checked" functions repeat the access with the "checked" function and return its
+     result. `writew_checked()` uses `mem_writew()` now, which cannot report a page fault.
+  4. If the rights are the same, raise the page fault as now. This also prevents an endless loop.
+- Test: `src/tools/cputest/tlbup.asm`. The first three lines of each part must fault, the others
+  only where the new entry does not allow the access. A page fault with a 4 MB page ends DOSBox-X
+  on the normal core of `master` ("PSE and Exception not yet supported"): see 55a4b223e in
+  subsection 8. First Encounters was not tested.
+
 **A block exit loses the carry of EIP** (e6a84abd4, `core_dyn_x86/decoder.h`,
 `core_dynrec/decoder_basic.h`, `core_dynrec/decoder_opcodes.h`).
 - Why: the code at the end of a block adds to EIP with the operand size of the last opcode
