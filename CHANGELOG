@@ -1,4 +1,6 @@
 Next version:
+  - [AI] HX-DOS version: the last bit of sound no longer repeats for up
+    to a second when DOSBox-X exits.
   - [AI] Drive Z: is no longer limited to 500 files. With more than
     about 360 files in the "drivez" folder, AUTOEXEC.BAT was missing on
     drive Z:, so that DOSBox-X started with 'Bad command or filename -
