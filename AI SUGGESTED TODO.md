@@ -4549,9 +4549,9 @@ longer get the low and high byte of the count in the wrong order from then on."
 A selection from the `main-ai` commits after `a0d427709`: bugs in code that `master` has as well.
 **How they were checked:** the code of `master` at `43e7ccbd5` was compared with each fix on
 2026-12-28, and it still has the old behaviour. Unlike the four fixes of the previous section,
-they were not built or run on `master`. "Seen with" and the tests are from `main-ai`. The fixes do
-not depend on each other unless the text says so. Test programs named with a path are on
-`main-ai`.
+they were not built or run on `master` unless the text says so. "Seen with" and the tests are from
+`main-ai`. The fixes do not depend on each other unless the text says so. Test programs named with
+a path are on `main-ai`.
 
 Not covered: new features, the KVM core, and fixes that need code that only `main-ai` has.
 
@@ -4703,6 +4703,55 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
   interrupt disabled.
 - How: swap the two pops. Windows 3.1 in standard mode with `cputype=286` still has to work.
 
+**Dynamic cores: old code runs after memory was written directly** (1cc9b21eb, 56c186ebc,
+`src/hardware/memory.cpp`, `src/hardware/dma.cpp`, `src/cpu/callback.cpp`, `cache.h` of both
+dynamic cores).
+- Why: a page with translated code has a page handler that discards the translation when the guest
+  writes there. `phys_write*()` and writes through `MemBase` go around it. If a DMA transfer loads
+  other code to a place where code has run before, the old code runs again. The same happens to
+  callbacks that are written over others.
+- Checked on `master` with a build of 2026-12-24: `DMACODE` (see below) fails on `dynamic_x86` and
+  `dynamic_rec`, and passes on the normal core.
+- How:
+  1. Add a virtual function to `PageHandler` that does nothing by default and gets the first and
+     last offset in the page. The code page handlers of both cores discard all blocks that touch
+     the range. Return early if `write_map` is 0 for the whole range. Do not use `InvalidateRange()`
+     for a whole page: it adds up `write_map` for the range again in each step.
+  2. Add a function in `memory.cpp` that takes a physical address and a length, goes through the
+     pages, and calls the function above for each page whose handler has `PFLAG_HASCODE`.
+  3. Call it after a DMA transfer to memory (with decrementing addresses the range lies below the
+     start address), and after writing or removing a callback.
+  4. Call it at the other places that write code directly: LOADROM, BIOSTEST and PCjr cartridges,
+     the code blocks of IPX and VCPI, BOOT when it clears memory, and the BIOS at a reboot. Page
+     tables, fonts and sound buffers do not need it.
+- Test: `src/tools/cputest/dmacode/run.sh` with the path of the binary, line `DMACODE`. A Sound
+  Blaster DMA write changes an instruction that has run before.
+
+**Dynamic cores: the code cache is too small for Windows** (553c1824d, 6dd9d1093, 733034332,
+`core_dyn_x86.cpp`, `core_dynrec.cpp`, `cache.h` of both cores). Do the fix above first: with a
+larger cache old translations live longer, and Windows 98 then ended DOSBox-X at 64 MB.
+- Why: when the cache is full, each new block pushes out an older one. With 8 MB, one start of
+  Windows 98 filled the cache about 140 times, and nearly 90% of the translated blocks had been
+  translated before. Windows 10 does the same with 32 MB.
+- How:
+  1. On 64-bit hosts, 32 MB (`CACHE_TOTAL`), 2048 code pages (`CACHE_PAGES`, 512 are not enough
+     either) and four times the block records (`CACHE_BLOCKS`). Keep 8 MB on 32-bit hosts: address
+     space is short there, and ARM branches reach 32 MB.
+  2. Make block records and page handlers when they are needed first, and let `cache_reset()` clear
+     only the used ones. Else each reset gets four times as expensive, and some programs cause
+     thousands of them. Allocate the records with `calloc()`, so that unused ones take no memory.
+  3. For guests with more than 256 MB of memory, 256 MB on x86-64 hosts, with pages and records in
+     proportion. The cache is allocated before the guest's memory, so take the size from the
+     `memsize` and `memsizekb` settings. This uses up to about 350 MB more memory.
+  4. ARM64 hosts: direct branches reach 128 MB, for the cache and the helper functions together.
+     64 MB should fit, but this is not tested, and `main-ai` still has 32 MB there.
+- Results on `main-ai`: Windows 98 start to power-off 7 to 10% less host time with 32 MB
+  (`dynamic_x86`). Windows 10, time to the desktop with 256 instead of 32 MB: `dynamic_x86` 7:38 and
+  8:09 minutes instead of 12:44 and 14:10, `dynamic_rec` 6:33 instead of 7:52. No difference in Doom
+  and Quake. Other changes on `main-ai` play a part in these times, so measure again on `master`.
+- Test: the tests in `src/tools/cputest`, Windows 98 from start to power-off, and all of it once
+  more with a very small cache (0.5 MB, 24 pages), which makes errors in pushing out blocks show up.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
@@ -4852,6 +4901,16 @@ AH=B1h).
 - `ReadDmaByte()`: do not read from a masked DMA channel, treat it as no data. Now each sample
   writes a warning to the log.
 - The first two belong together.
+
+**HX-DOS version: the last bit of sound repeats at the exit** (1fe9658f2, `DIB_WaitDone()` in
+`vs/sdl/src/audio/windib/SDL_dibaudio.c`).
+- Why: SDL waits until its last two buffers are played. HX reports the second one as done only
+  after about a second, and its sound driver plays its 16 KB buffer again and again until then.
+- How: with `SDL_WIN32_HX_DOS` defined, call `waveOutReset()` there instead of waiting. Leave other
+  Windows builds as they are.
+- Test: play a steady tone in the HX-DOS version and exit while it plays. On `main-ai` it repeated
+  for 0.8 to 1 s in each run, and not at all after the change. This was tested inside the Linux
+  version, not on a real DOS PC.
 
 ### 6. CD-ROM and disk images
 
