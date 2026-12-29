@@ -2824,7 +2824,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     pushed out others; 30% of the time in translated code, about 60% translating. Now 256 MB (CACHE_LARGE_FACTOR) for
     guests with more than 256 MB of memory on 64-bit hosts: desktop after 7:38 and 8:09 minutes instead of 12:44 and
     14:10, 11 million blocks, up to about 350 MB more memory of the host. Doom, Quake and Windows 98 (128 and 300 MB):
-    no difference. dynamic_rec still has 32 MB.
+    no difference.
+  - [x] dynamic_rec: the same on x86-64 hosts. Desktop after 6:33 instead of 7:52 minutes, started together. Four sizes
+    together before that: 32 MB 8:34, 64 MB 8:20, 96 MB 7:46, 256 MB 7:36; blocks translated 102, 54, 36 and 11 million;
+    time spent translating 17%, 9%, 6% and 2%. Doom, Quake and Windows 98 (128 and 300 MB): no difference.
+  - [ ] dynamic_rec on ARM64 hosts still has 32 MB. CACHE_LARGE_FACTOR 2 (64 MB) should fit: the branches reach 128 MB
+    for the cache and the helper functions together (about 23 MB). To test on a Mac: "dual mapping method near __TEXT"
+    must still be in the log, CPU tests with 16 and 300 MB, a guest with more than 256 MB.
   - [ ] 256 MB is still too small for Windows 10: 95% of the blocks were pushed out, and the 16384 code pages ran out
     too. Smaller blocks would help more than a larger cache: a block had 1115 bytes on average for 5 instructions (16
     bytes) of the guest, and 62% of that hardly ever runs (3 memory accesses per block, each with all of it):
