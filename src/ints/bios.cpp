@@ -11383,7 +11383,7 @@ static unsigned char *ACPI_MADT(unsigned char *w,unsigned char *f) {
 	static constexpr unsigned int madt_len = 36+8+8+12+10+10+6;
 	ACPISysDescTableWriter madt;
 
-	madt.begin(w,f,madt_len).setSig("APIC").setRev(1);
+	madt.begin(w,f,madt_len).setSig("APIC").setRev(ACPI_version >= 0x300 ? 2 : 1);
 	host_writed(w+36,LAPIC_DEFAULT_BASE);
 	host_writed(w+40,1); // PCAT_COMPAT: there is a pair of 8259 too
 	unsigned char *p = w+44;
@@ -11731,6 +11731,7 @@ static void BuildSMBIOSTable(void) {
 
 void BuildACPITable(void) {
 	const bool acpi2 = ACPI_version >= 0x200; /* 64-bit tables */
+	const bool no_msi_flag = ACPI_version >= 0x30A; /* ACPI 3.0a: a flag for machines without message signaled interrupts */
 	const unsigned int rsdptr_len = acpi2 ? 36 : 20;
 	uint32_t rsdt_reserved = 16384;
 	unsigned char *w,*f;
@@ -11890,7 +11891,7 @@ void BuildACPITable(void) {
 			rsdt_tw_ofs += 4;
 		}
 
-		facp.begin(w,f,facp2 ? 244 : 116).setSig("FACP").setRev(facp2 ? 3 : 1);
+		facp.begin(w,f,facp2 ? 244 : 116).setSig("FACP").setRev(facp2 ? (ACPI_version >= 0x300 ? 4 : 3) : 1);
 		host_writed(w+36,acpiofs2phys( acpiptr2ofs( facs ) ) ); // FIRMWARE_CTRL (FACS table)
 		host_writed(w+40,acpiofs2phys( acpiptr2ofs( dsdt_base ) ) ); // DSDT
 		w[44] = 0; // dual PIC PC-AT type implementation, reserved in ACPI 2.0
@@ -11915,7 +11916,7 @@ void BuildACPITable(void) {
 		host_writed(w+112,(1u << 0u)/*WBINVD*/|(1u << 2u)/*PROC_C1*/|(1u << 5u)/*SLP_BUTTON: no fixed sleep button*/|(1u << 6u)/*FIX_RTC: no RTC wake status in PM1*/|
 			(facp2 ? (1u << 10u) : 0u)/*RESET_REG_SUP*/);
 		if (facp2) {
-			host_writew(w+109,(1u << 0u)/*LEGACY_DEVICES*/|(1u << 1u)/*8042*/); // IAPC_BOOT_ARCH
+			host_writew(w+109,(1u << 0u)/*LEGACY_DEVICES*/|(1u << 1u)/*8042*/|(no_msi_flag ? (1u << 3u) : 0u)/*MSI not supported*/); // IAPC_BOOT_ARCH
 			ACPI_WriteGASIO(w+116,ACPI_RESET_REG,1); // RESET_REG
 			w[128] = ACPI_RESET_VALUE; // RESET_VALUE
 			host_writed(w+132,host_readd(w+36)); // X_FIRMWARE_CTRL
@@ -12100,7 +12101,8 @@ private:
 			else if (s != "off") {
 				static const struct { const char *name; uint32_t version; } versions[] = {
 					{ "1.0",  0x100 }, { "1.0b", 0x10B },
-					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C }
+					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C },
+					{ "3.0",  0x300 }, { "3.0a", 0x30A }, { "3.0b", 0x30B }
 				};
 				for (const auto &v : versions) {
 					if (s == v.name) {
@@ -12117,7 +12119,7 @@ private:
 					}
 				}
 				if (ACPI_version == 0)
-					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. The newest one is acpi=2.0c",s.c_str());
+					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. The newest one is acpi=3.0b",s.c_str());
 			}
 		}
 

@@ -12,11 +12,17 @@ here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, '..', 'audiopci'))
 import apcitest as ap
 
+APIC = '\n[cpu]\ncputype=opteron' # the only table that it adds is the MADT
 PCI = '[ide, primary]\npci bus master=piix4\n'
 # settings, then irq, ports, KB of the tables, EBDA, and if a message has to say that a value cannot be used
 TESTS = [
     ('acpi=1.0b', 9, 0x820, 256, False, False),
     ('acpi=2.0c', 9, 0x820, 256, False, False),
+    ('acpi=3.0', 9, 0x820, 256, False, False),
+    ('acpi=3.0a\nacpi sci irq=11', 11, 0x820, 256, False, False),
+    ('acpi=3.0b\nacpi rsd ptr location=ebda', 9, 0x820, 256, True, False),
+    ('acpi=2.0c' + APIC, 9, 0x820, 256, False, False),
+    ('acpi=3.0b' + APIC, 9, 0x820, 256, False, False),
     ('acpi=1.0b\nacpi sci irq=10', 10, 0x820, 256, False, False),
     ('acpi=2.0c\nacpi sci irq=11\nacpi iobase=b000', 11, 0xB000, 256, False, False),
     ('acpi=1.0b\nacpi iobase=1000\nacpi rsd ptr location=ebda', 9, 0x1000, 256, True, False),
@@ -29,6 +35,9 @@ TESTS = [
     ('acpi=2.0c\ndos mem limit=600\nacpi rsd ptr location=ebda\nenable pci bus=false', 9, 0x820, 256, True, False),
     ('acpi=1.0b\nacpi iobase=c000\n[sblaster]\nsbtype=none\n[ac97]\ntype=ich\niobase=c000', 9, None, 256, False, None),
 ]
+
+# revisions of the FACP and the MADT, IAPC_BOOT_ARCH: bit 3 (no message signaled interrupts) is new in 3.0a
+REVISIONS = {'1.0': (1, 1, 0), '1.0b': (1, 1, 0), '2.0': (3, 1, 3), '2.0c': (3, 1, 3), '3.0': (4, 2, 3), '3.0a': (4, 2, 11), '3.0b': (4, 2, 11)}
 
 def start(a, d, core, settings, command, control=False):
     os.makedirs(d, exist_ok=True)
@@ -64,14 +73,19 @@ def run(a, d, core, test):
     out, log = text(d, 'OUT.TXT'), text(d, 'log')
     bad = check(out, 14)
     m = re.search(r'Setup: (.*)', out)
-    v = {k: int(x, 16) for k, x in re.findall(r'(\w+)=([0-9A-F]{8})', m.group(1))} if m else {}
-    if not v: return bad + ['no setup line']
+    v = {k: int(x, 16) for l in out.splitlines() if l.startswith('Setup: ') for k, x in re.findall(r'(\w+)=([0-9A-F]{8})', l)}
+    if len(v) < 10: return bad + ['no setup line']
     if ports is None: # the default if a card has the ports
         ports = 0x820
     if v['irq'] != irq: bad.append('IRQ %d' % v['irq'])
     if v['ports'] != ports: bad.append('ports %x' % v['ports'])
     if v['rsdt'] != 0xFFFF0000 - 0x4000: bad.append('RSDT at %x' % v['rsdt'])
     if 'Setting up version' in log and ('at 0x%x-' % (0xFFFF0000 - (kb << 10))) not in log: bad.append('not %d KB' % kb)
+    version = re.match(r'acpi=(\S+)', settings).group(1)
+    facp, madt, boot = REVISIONS[version]
+    want = (facp, madt if APIC in settings else 0, boot)
+    have = (v['facp'], v['madt'], v['boot'])
+    if have != want: bad.append('revisions of FACP and MADT, boot flags: %d, %d, %x' % have)
     top = v['int12'] << 10
     if v['e820'] > (0xA0000 if not ebda else top): bad.append('E820h has RAM up to %x' % v['e820'])
     if ebda and not (v['ebda'] << 4 == top and top <= v['rsdp'] < top + 1024): bad.append('no EBDA: %s' % m.group(1))

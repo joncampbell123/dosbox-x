@@ -584,6 +584,8 @@ Next version:
     DOSBox-X goes to an emulated core. Linux often measured a much too
     low CPU speed at its start because of it, and its clock could run
     too fast.
+  - [AI] The "acpi" setting now supports versions 3.0, 3.0a and 3.0b of
+    the specification. They used to leave ACPI off.
   - [AI] Added a High Precision Event Timer (HPET) and the option "hpet"
     in the [dosbox] section, off by default. It needs ACPI. Linux and
     Windows Vista and later can use it as their clock and for their

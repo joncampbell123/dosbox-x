@@ -1,4 +1,4 @@
-; ACPI test for DOS (acpi=1.0 to 2.0c): checks the tables, the PM1 registers, the PM timer and the SCI.
+; ACPI test for DOS (acpi=1.0 to 3.0b): checks the tables, the PM1 registers, the PM timer and the SCI.
 ; nasm -f bin -o ACPITEST.COM acpitest.asm
 ;   ACPITEST      run the checks, and write the tables to DSDT.AML and FACP.AML (for iasl -d)
 ;   ACPITEST W    enable ACPI, then wait up to 10 seconds for the power button
@@ -123,6 +123,7 @@
 	je .lay
 	mov dx,m_lay2
 .lay:	call result
+	call revs
 	cmp byte [mode],'R'
 	je reset
 	call hook
@@ -598,6 +599,34 @@ setup:	mov dx,[evt]			; the debug port of DOSBox-X (DBGV in the DSDT) writes to 
 	mov ah,9
 	int 21h
 	ret
+
+; after layout: revisions, for acpitest.py
+revs:	mov ebx,[facp2]			; revision and boot flags of the newest FACP
+	a32 movzx eax,byte [fs:ebx+8]
+	mov dx,m_sfacp
+	call hex
+	a32 movzx eax,word [fs:ebx+109]
+	mov dx,m_sboot
+	call hex
+	mov esi,[rsdt]			; revision of the MADT, 0 if there is none
+	a32 mov ecx,[fs:esi+4]
+	add ecx,esi
+	add esi,36
+	xor eax,eax
+.m:	cmp esi,ecx
+	jae .mend
+	a32 mov ebx,[fs:esi]
+	add esi,4
+	a32 cmp dword [fs:ebx],'APIC'
+	jne .m
+	a32 mov al,[fs:ebx+8]
+.mend:	mov dx,m_smadt
+	call hex
+	mov dx,m_crlf
+	mov ah,9
+	int 21h
+	ret
+
 ; the text at dx and eax in hexadecimal
 hex:	push eax
 	mov ah,9
@@ -632,8 +661,8 @@ result:	push ax
 
 ; al = 0 if the tables have the layout of their ACPI version. RSD PTR revision 0 is ACPI 1.0: FACP revision 1 with
 ; 116 bytes, DSDT revision 1. Revision 2 is ACPI 2.0: a longer RSD PTR, the same FACP in the RSDT, and in the XSDT a FACP
-; revision 3 with 244 bytes, whose 64-bit fields are the same as the 32-bit ones, a reset register, DSDT revision 2, FACS
-; version 1.
+; revision 3 (4 with ACPI 3.0) with 244 bytes, whose 64-bit fields are the same as the 32-bit ones, a reset register,
+; DSDT revision 2, FACS version 1.
 layout:	mov esi,[rsdp]
 	mov ebx,[facp]
 	mov edi,[dsdt]
@@ -703,9 +732,12 @@ layout:	mov esi,[rsdp]
 .tend:	lea eax,[ecx*8+36]
 	a32 cmp [fs:esi+4],eax
 	jne .bad
-	a32 cmp byte [fs:ebx+8],3	; FACP
+	a32 mov al,[fs:ebx+8]		; FACP
+	cmp al,3
+	je .rev
+	cmp al,4			; ACPI 3.0
 	jne .bad
-	a32 mov ecx,[fs:ebx+4]
+.rev:	a32 mov ecx,[fs:ebx+4]
 	cmp ecx,244
 	jne .bad
 	mov esi,ebx
@@ -886,6 +918,9 @@ m_sevt	db ' ports=$'
 m_smem	db ' int12=$'
 m_sram	db ' e820=$'
 m_sebd	db ' ebda=$'
+m_sfacp	db 'Setup: facp=$'
+m_sboot	db ' boot=$'
+m_smadt	db ' madt=$'
 m_crlf	db 13,10,'$'
 m_ok	db 'OK',13,10,'$'
 m_fail	db 'FAIL',13,10,'$'
