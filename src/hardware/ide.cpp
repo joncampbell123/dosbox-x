@@ -967,7 +967,8 @@ Bitu IDEATAPICDROMDevice::readable_sectors(Bitu lba,Bitu count) {
     CDROM_Interface *cdrom = getMSCDEXDrive();
     const bool user_data = atapi_cmd[0] == 0x28 || atapi_cmd[0] == 0xA8; /* data tracks only */
 
-    if (cdrom == NULL) return count;
+    /* a physical drive fails by itself, and each look at its table of contents is a command to it */
+    if (cdrom == NULL || cdrom->class_id != CDROM_Interface::INTERFACE_TYPE::ID_IMAGE) return count;
     for (Bitu i=0;i < count;i++) {
         const int mode = cdrom->GetSectorMode((unsigned long)(lba + i));
         if (mode < 0 || (mode == 0 && user_data) || (!no_ecc && cdrom->SectorHasBadEDC((unsigned long)(lba + i))))
@@ -2077,7 +2078,8 @@ void IDEATAPICDROMDevice::on_atapi_busy_time() {
             {
                 CDROM_Interface *cdrom = getMSCDEXDrive();
                 /* only the first sector can be one that is not in a data track, see readable_sectors() */
-                const int mode = cdrom != NULL ? cdrom->GetSectorMode((unsigned long)LBA) : 1;
+                const bool image = cdrom != NULL && cdrom->class_id == CDROM_Interface::INTERFACE_TYPE::ID_IMAGE;
+                const int mode = image ? cdrom->GetSectorMode((unsigned long)LBA) : 1;
                 if (mode <= 0) {
                     /* Logical Block Address out of range (between two sessions), Illegal Mode For This Track (CD-DA) */
                     set_sense_lba(0x05,mode < 0 ? 0x21 : 0x64,LBA);
