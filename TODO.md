@@ -1964,7 +1964,6 @@ table, field, flag, object and AML opcode.
   Tested: src/tools/acpitest on normal, both dynamic cores and KVM; Linux 6.18 (3.0
   and 3.0b on KVM, 3.0a on dynamic_x86) without ACPI errors, powers off; Windows 10
   (3.0b, HPET, KVM) starts, and powers off; Windows 7 Setup (3.0b, KVM) up to its first page.
-  Not tested: Windows XP with an APIC.
 - [x] 4.0 and 4.0a (2026-12-29): MADT revision 3 and FACS version 2, the FACP is the one
   of 3.0b. The flag 64BIT_WAKE_SUPPORTED_F is clear: there is no sleep state that wakes
   through the waking vector. The new tables and objects (hardware errors, power meters,
@@ -1983,8 +1982,11 @@ table, field, flag, object and AML opcode.
   Linux do not mind.
   Tested with that: ACPITEST on normal, both dynamic cores and KVM; Linux 3.0b, 5.0 and
   6.0 (KVM), 5.0a (dynamic_x86); Windows 10 with 4.0a, 5.0 and 6.0 (KVM, HPET) starts
-  and powers off; first page of Windows 7 Setup with 6.0. Not tested: Windows 8, 8.1, 11,
-  and Windows 98 to XP with 3.0 and later.
+  and powers off; first page of Windows 7 Setup with 6.0. On KVM with cputype=opteron,
+  2026-12-29: Setup from the CD up to its first page, Windows 8 with 5.0 and 6.0, 8.1
+  with 6.0, and XP SP3 with 6.0 (it uses the APIC: all of the 8259 is masked, not with
+  acpi=off). Not tested: Windows 11, 98 and 2000 with 3.0 and later, and complete
+  installations other than Windows 10.
 - With 2.0 there are two FACPs: the RSDT has the one of ACPI 1.0 (116 bytes), the
   XSDT the one of 2.0 (244 bytes). Keep that for later versions. The HAL of Windows
   2000 copies the FACP of the RSDT with the length in its header into a global of
