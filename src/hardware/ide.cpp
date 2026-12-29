@@ -681,7 +681,9 @@ public:
     virtual void prepare_read(Bitu offset,Bitu size);
     virtual void prepare_write(Bitu offset,Bitu size);
     virtual void set_sense(unsigned char SK,unsigned char ASC=0,unsigned char ASCQ=0,unsigned int len=0);
-    void set_sense_read_error(Bitu lba);
+    void set_sense_lba(unsigned char SK,unsigned char ASC,Bitu lba);
+    void set_sense_read_error(Bitu lba) { set_sense_lba(0x03,0x11,lba); } /* Medium Error: Unrecovered Read Error */
+    Bitu readable_sectors(Bitu lba,Bitu count);
     virtual bool common_spinup_response(bool trigger,bool wait);
     virtual void on_mode_select_io_complete();
     virtual void atapi_io_completion();
@@ -957,6 +959,21 @@ void IDEATAPICDROMDevice::mech_init() {
 double IDEATAPICDROMDevice::cd_speed_x(Bitu lba) {
     if (cur_speed <= 12) return (double)cur_speed;
     return (double)cur_speed * cd_radius(lba) / 58.0;
+}
+
+/* READ and READ CD transfer the sectors in front of one that cannot be read, and fail there: the
+ * number of sectors for the next data block, at least 1 (the block fails if that is the bad one) */
+Bitu IDEATAPICDROMDevice::readable_sectors(Bitu lba,Bitu count) {
+    CDROM_Interface *cdrom = getMSCDEXDrive();
+    const bool user_data = atapi_cmd[0] == 0x28 || atapi_cmd[0] == 0xA8; /* data tracks only */
+
+    if (cdrom == NULL) return count;
+    for (Bitu i=0;i < count;i++) {
+        const int mode = cdrom->GetSectorMode((unsigned long)(lba + i));
+        if (mode < 0 || (mode == 0 && user_data) || (!no_ecc && cdrom->SectorHasBadEDC((unsigned long)(lba + i))))
+            return i != 0 ? i : 1;
+    }
+    return count;
 }
 
 /* time at which n sectors from lba have been read, the access starting at time t */
@@ -2059,6 +2076,14 @@ void IDEATAPICDROMDevice::on_atapi_busy_time() {
         case 0xA8: /* READ(12) */
             {
                 CDROM_Interface *cdrom = getMSCDEXDrive();
+                /* only the first sector can be one that is not in a data track, see readable_sectors() */
+                const int mode = cdrom != NULL ? cdrom->GetSectorMode((unsigned long)LBA) : 1;
+                if (mode <= 0) {
+                    /* Logical Block Address out of range (between two sessions), Illegal Mode For This Track (CD-DA) */
+                    set_sense_lba(0x05,mode < 0 ? 0x21 : 0x64,LBA);
+                    atapi_fail();
+                    break;
+                }
                 /* a sector the drive cannot correct (bad EDC in the image) fails the read */
                 const long bad = no_ecc ? -1 : atapi_first_bad_sector(cdrom,LBA,TransferLength);
                 if (bad >= 0) {
@@ -2221,9 +2246,9 @@ void IDEATAPICDROMDevice::set_sense(unsigned char SK,unsigned char ASC,unsigned 
     sense[13] = ASCQ;
 }
 
-/* Medium Error: Unrecovered Read Error at this sector, which goes in the INFORMATION field */
-void IDEATAPICDROMDevice::set_sense_read_error(Bitu lba) {
-    set_sense(/*SK=*/0x03,/*ASC=*/0x11);
+/* an error at this sector, which goes in the INFORMATION field */
+void IDEATAPICDROMDevice::set_sense_lba(unsigned char SK,unsigned char ASC,Bitu lba) {
+    set_sense(SK,ASC);
     sense[0] |= 0x80;   /* VALID: the INFORMATION field holds the LBA */
     sense[3] = (unsigned char)(lba >> 24u);
     sense[4] = (unsigned char)(lba >> 16u);
@@ -2776,6 +2801,7 @@ void IDEATAPICDROMDevice::atapi_io_completion() {
                         if (fit == 0) fit = 1;
                         if (TransferLength > fit) TransferLength = fit;
                     }
+                    TransferLength = readable_sectors(LBA,TransferLength);
                     TransferLengthRemaining -= TransferLength;
 
                     count = 0x02;
@@ -3712,7 +3738,7 @@ int IDEATAPICDROMDevice::read_cd_sector(Bitu lba,unsigned char *out) {
 
     const int mode = cdrom->GetSectorMode((unsigned long)lba);
     if (mode < 0) {
-        set_sense(0x05,0x21); /* Logical Block Address out of range */
+        set_sense_lba(0x05,0x21,lba); /* Logical Block Address out of range */
         return -1;
     }
 
@@ -4138,6 +4164,7 @@ void IDEATAPICDROMDevice::atapi_cmd_completion() {
         Bitu fit = (dma_cmd ? (Bitu)sizeof(sector) : MIN((Bitu)sizeof(sector),(Bitu)host_maximum_byte_count)) / per;
         if (fit == 0) fit = 1;
         if (TransferLength > fit) TransferLength = fit;
+        TransferLength = readable_sectors(LBA,TransferLength);
         TransferLengthRemaining -= TransferLength;
         LBAnext = LBA;
     };
@@ -4307,7 +4334,7 @@ void IDEATAPICDROMDevice::atapi_cmd_completion() {
                     return;
                 }
                 if (cdrom->GetSectorMode((unsigned long)LBA) == 0) {
-                    set_sense(0x05,0x64); /* Illegal Mode For This Track (CD-DA) */
+                    set_sense_lba(0x05,0x64,LBA); /* Illegal Mode For This Track (CD-DA) */
                     atapi_fail();
                     return;
                 }

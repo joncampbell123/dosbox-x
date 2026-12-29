@@ -24,8 +24,9 @@ these (2048, 2336, 2352 and 2448 bytes, mode 1 and 2). `mdf-` mounts the .mdf fi
 two sessions, `mdsx-` and `mdfx-` are split into .mdf, .md1 and .md2, in the middle of a sector. `mdn-` (.mdf, .md1, .md2) and
 `mdl-` (.md0, .md1, .mdf) have only the data track and no .mds file with the names. One track has its pregap in the file (not with MDS), one has it not and has to read as silence, no track has a multiple of 4
 sectors (CHD pads them). `cdtrack.c` reads the table of contents and sectors at the start and end of each track with READ(10)
-and READ CD, which have to be those of the disc; a bad sector has to fail if the image has whole sectors. Takes about 10
-seconds.
+and READ CD, which have to be those of the disc; a bad sector has to fail if the image has whole sectors. Reads of
+several sectors that run into the bad sector or into the audio track have to return the sectors in front of it and then the
+error with its address, and one between the two sessions has to fail with 5/21h. Takes about 10 seconds.
 
 ## Another image in the drive
 

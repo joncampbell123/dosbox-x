@@ -154,6 +154,12 @@ Next version:
     Weitek's own test and diagnostic programs accept both. The setting
     and cputype can be changed at run time. It works on all cores, but
     is slow with core=kvm.
+  - [AI] ATAPI and SCSI CD-ROM drives: a read that runs from a data
+    track into an audio track no longer returns the audio as data. The
+    sectors in front of the first one that cannot be read are
+    transferred, then the command fails with the number of that sector,
+    also for a bad sector. READ(10) between two sessions fails with
+    "address out of range" instead of a medium error.
   - [AI] SCSI host adapter emulation: type=bt948 is a BusLogic BT-948
     (MultiMaster) on the PCI bus. It works like the aha1542b, but
     reaches all of the memory instead of the first 16 MB. Windows 98 and

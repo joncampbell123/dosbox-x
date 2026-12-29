@@ -7,7 +7,10 @@
 
 #define BASE 0x170
 typedef unsigned char u8;
-static u8 buf[2400], cdb[12];
+#ifndef BUFFER
+#define BUFFER 2400 /* a data block of the drive is as large as this at most */
+#endif
+static u8 buf[BUFFER], cdb[12];
 static unsigned got;
 
 static unsigned long ticks(void) { return *(volatile unsigned long __far *)MK_FP(0x40,0x6C); } /* 55 ms */

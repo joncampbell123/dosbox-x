@@ -144,10 +144,17 @@ class Disc:
             return self.user[lba], self.raw[lba] if self.whole else None
         if self.start3 - PREGAP3 <= lba < self.start3 or self.fmt.startswith('md') and DATA <= lba < self.start2:
             return '5/64', bytes(2352) # a pregap that is not in the file
-        if self.gap4 and self.start3 + TRACK3 <= lba < self.start4 - 150: return None, '5/21' # lead-out
+        if self.gap4 and self.start3 + TRACK3 <= lba < self.start4 - 150: return '5/21', '5/21' # lead-out
         for start, data in ((DATA, self.a2), (self.start3, self.a3), (self.start4, self.a4)):
             if start <= lba < start + len(data): return '5/64', data[lba - start]
         return '5/64', None
+
+    def runs(self):
+        """reads of several sectors: first, number, those that can be read, the error"""
+        r = [(DATA - 3, 8, 3, '5/64'), (DATA - 8, 8, 8, '')]
+        if self.whole: r += [(97, 8, 3, '3/11'), (100, 4, 0, '3/11')]
+        if self.gap4: r += [(self.start4 - self.gap4, 4, 0, '5/21')]
+        return r
 
 def result(name, lba, want):
     if isinstance(want, str): return '%s %d: sense %s' % (name, lba, want)
@@ -167,12 +174,15 @@ def test(a, work, exe, iso, fmt):
         lbas = [0, 16, 100] + list(range(60, 75)) + list(range(130, 145)) + [DATA - 1]
     elif fmt[3] == 'x': lbas += [d.start2 + 5, d.start2 + 60, d.start4 + 20]
     for l in lbas: want += [w and result(n, l, w) for n, w in zip(('READ', 'READ CD'), d.sector(l))]
+    runs = [] if d.data_only else d.runs()
+    for l, n, good, sense in runs:
+        want.append(result('READ', l, b''.join(d.user[l:l + good])).replace(':', '+%d:' % n) + (', sense %s at %d' % (sense, l + good) if sense else ''))
     want.append('DONE')
     conf = os.path.join(work, 'dosbox.conf')
     with open(conf, 'w') as f:
         f.write('[dosbox]\nmemsize=16\n[cpu]\ncputype=pentium\n[midi]\nmpu401=none\nmididevice=none\n'
                 '[ide, secondary]\ncd-rom instant mode=true\n[autoexec]\nimgmount d "%s" -t cdrom -ide 2m\n'
-                'mount c "%s"\nc:\ncdtrack %s > OUT.TXT\nexit\n' % (image, work, ' '.join(map(str, lbas))))
+                'mount c "%s"\nc:\ncdtrack %s > OUT.TXT\nexit\n' % (image, work, ' '.join(list(map(str, lbas)) + ['%d+%d' % r[:2] for r in runs])))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     with open(os.path.join(work, 'log'), 'w') as log:
         subprocess.run([os.path.abspath(a.dosbox), '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch',
