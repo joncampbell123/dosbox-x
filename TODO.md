@@ -1942,7 +1942,7 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 
 The setting decides which version of the specification is emulated, so
 everything the guest can see has to follow it (ACPI_version, 100h = 1.0,
-10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c). 1.0 and 1.0b differ only in the log so
+10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c, 300h to 30Bh = 3.0 to 3.0b). 1.0 and 1.0b differ only in the log so
 far, and so do 2.0 to 2.0c.
 
 Reference: `apis/acpi` in the decomp-doc repository, compiled from every
@@ -1953,8 +1953,19 @@ table, field, flag, object and AML opcode.
 - [x] 2.0 to 2.0c (2026-12-23): RSD PTR revision 2, XSDT, FACP revision 3 with the
   X_ fields, PM profile, boot flags and the reset register (port 834h, value 1),
   FACS version 1, DSDT revision 2.
-- [ ] 3.0 and later. Until a version is done, selecting it leaves ACPI off and
-  logs a warning.
+- [x] 3.0 to 3.0b (2026-12-29): FACP of the XSDT revision 4, MADT revision 2, and from
+  3.0a on the flag "MSI Not Supported" (no emulated device has message signaled
+  interrupts; Linux turns them off then). The flag USE_PLATFORM_CLOCK is left clear:
+  it would keep Windows from using the time stamp counter, its fastest clock. The new
+  objects are optional or for things that are not emulated (thermal zones, batteries,
+  PCI Express). The tables that Windows 98 to XP read are the same as with 2.0c, byte
+  by byte, without an APIC; with one only the revision of the MADT differs.
+  Tested: src/tools/acpitest on normal, both dynamic cores and KVM; Linux 6.18 (3.0
+  and 3.0b on KVM, 3.0a on dynamic_x86) without ACPI errors, powers off; Windows 10
+  (3.0b, HPET, KVM) starts, and powers off; Windows 7 Setup (3.0b, KVM) up to its first page.
+  Not tested: Windows XP with an APIC.
+- [ ] 4.0 and later. Until a version is done, selecting it leaves ACPI off and
+  logs a warning. 4.0 needs only MADT revision 3 and FACS version 2 in the tables.
 - With 2.0 there are two FACPs: the RSDT has the one of ACPI 1.0 (116 bytes), the
   XSDT the one of 2.0 (244 bytes). Keep that for later versions. The HAL of Windows
   2000 copies the FACP of the RSDT with the length in its header into a global of
