@@ -3459,9 +3459,15 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     LONG) are checked with SectorHasBadEDC since 2026-12-27, with the error
     codes of MSCDEX 2.23 (src/tools/mscdextest). In 31 raw images of games
     only The Sims has bad sectors.
-  - [ ] DOS files with bad sectors still read without an error (isoFile::Read).
-    Real DOS calls INT 24h. Left so on purpose: changed images (translated
-    games) have files with the wrong EDC. Do it if a protection needs it.
+  - [x] DOS files with bad sectors are read without an error (isoFile::Read).
+    Stays as it is, 2026-12-29: changed images (translated games) have files
+    with the wrong EDC. Do it if a protection needs it. Measured with MS-DOS
+    5.0 and MSCDEX 2.23: INT 24h once, AX=1E03h (drive D; Abort, Retry and Fail
+    allowed, not Ignore), DI=000Bh, also for a part of a file that is missing
+    from the image. INT 21h AH=3Fh then returns without carry, AX=0, and the
+    file position stays, even with good sectors in front of the bad one in the
+    same request (one read of 4000 bytes from the middle of a sector returned
+    the 2240 bytes in front of it).
   - [x] MODE SELECT of the read error recovery page (01h): the retry count
     and DCR are used since 2026-12-27 (src/tools/atapitest). TB and RC (the
     bad sector is transferred, then the error) are reported as not
