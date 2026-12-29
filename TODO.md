@@ -3017,6 +3017,9 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Unplugging the disk in Windows 10, the same day, with a test build: idle, while reading and while writing, on xHCI,
     EHCI and UHCI. Windows sees that it is gone, the copy ends with an error, and plugged in again it can be used;
     files copied after that were identical (xHCI, EHCI). OHCI: see below.
+  - Drive menu, 2026-12-28: "Unplug USB drive" and "Plug in USB drive" for every drive on a USB port, while the image
+    stays mounted. Tested with Windows 10 on xHCI (kvm, 3 times during a write), with save states, and the native menu
+    of the Windows build under Wine. The menu on macOS is not tested.
   - Windows XP to 7: not tested, NEC's driver was not at hand.
 - [ ] USB, left:
   - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
