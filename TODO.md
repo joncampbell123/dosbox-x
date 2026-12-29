@@ -1819,7 +1819,9 @@ table) through memory. Branch prediction is not the problem.
     1600 while 8400 plays overwrites what is being played, and it stays so. The interrupts come every 46.4 ms, with one
     write each. SDL blocks of 2048 or 4096 samples instead of 2940 do not help: 6 of 8 runs wrote to the half that plays.
     Not tried: starting the sound in another way (waveOutPause(), then waveOutRestart() with both blocks queued).
-  - [ ] At the exit the last block of sound repeats for up to a second.
+  - [x] At the exit the last block of sound repeated for up to a second: SDL waited for its last two buffers
+    (DIB_WaitDone), HX reports the second one as done only after a second, and its driver plays the 16 KB buffer again
+    and again until then. Now waveOutReset() in the HX-DOS version. Not tested on a real DOS PC.
 - [ ] HX-DOS, HX side (not DOSBox-X): in a waveOut test program a busy main
   thread halved how often WOM_DONE arrived (178 of 376 buffers in 8 s), and a
   main thread in timed waits on the audio thread crashed in HDPMI (exception
