@@ -2833,7 +2833,12 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     - [x] One slow path for the limit check and the access (dyn_access_*): 761 bytes, desktop after 5:44 instead of 6:54
       minutes, started together. Doom 957 -> 740 bytes. Video memory has no TLB pointer and always takes this path:
       without the quick compare at the start of dyn_access_limit_faults Doom was 2% slower.
-    - [ ] dyn_codepage_write_inline (94 bytes per block) as shared routines: estimated 80 bytes less.
+    - [x] The direct writes to code pages as shared routines, one for each combination of registers
+      (dyn_codepage_write_shared): 687 bytes, desktop after 5:28 instead of 5:50 minutes, started together. Doom 671
+      bytes, Doom and Quake as fast as before. A loop that writes nearly only to its own page is 7% slower for the call
+      (without direct writes a similar loop took 80% more host cycles, e1011c010).
+    - [ ] What is left in a block of Windows 10: exits 104 bytes, slow path 134, access 122, limit check 93,
+      instructions 59, start and end 108, stack address 47.
   - [x] cycles=max is much slower than cycles=fixed 400000 here: desktop after 15:13 and 15:07 minutes instead of 8:09
     (256 MB cache). Left as it is (2026-12-28). While Windows starts it mostly runs new code, and then about 70000
     cycles are all the host can do; the 360000 are only for code that is already translated. The cut to a third in
