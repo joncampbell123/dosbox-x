@@ -3,7 +3,7 @@
 
 Reads whole sectors (2352 bytes) through MSCDEX (CDRAW.EXE) from images that have only a part of them: an ISO file, and CUE
 sheets with 2048 and 2336 bytes a sector and a pregap that is not in the image. The rest has to be made up: sync, header,
-EDC and ECC. The ECC is checked with its syndromes, not calculated again.
+EDC and ECC. The ECC is checked with its syndromes, not calculated again. With 2336 bytes only sync and header are made up.
 Needs Open Watcom (WATCOM, or ~/src/open-watcom-v2/rel) and genisoimage."""
 import argparse, os, shutil, subprocess, sys, tempfile
 
@@ -22,10 +22,11 @@ def codeword(data):
     return s0 == 0 and s1 == 0
 
 def wrong(raw, lba, user, mode):
-    """what is wrong with a whole sector, or None (ECMA-130, 14 and annex A)"""
+    """what is wrong with a whole sector, or None (ECMA-130, 14 and annex A); user: 2048 bytes, or the 2336 of the image"""
     m, bcd = lba + 150, lambda n: n // 10 * 16 + n % 10
     if raw[:12] != b'\0' + b'\xff' * 10 + b'\0': return 'sync'
     if raw[12:16] != bytes([bcd(m // 4500), bcd(m // 75 % 60), bcd(m % 75), mode]): return 'header'
+    if len(user) == 2336: return None if raw[16:] == user else 'not that of the image'
     at = 16 if mode == 1 else 24
     if mode == 2 and (raw[16:20] != raw[20:24] or raw[18] & 0x20): return 'sub-header'
     if raw[at:at + 2048] != user: return 'data'
@@ -36,6 +37,8 @@ def wrong(raw, lba, user, mode):
     for q in range(52):
         diagonal = [e[(q // 2 * 86 + q % 2 + 88 * i) % 2236] for i in range(43)]
         if not codeword(diagonal + [e[2236 + q], e[2288 + q]]): return 'Q parity'
+
+def xa(body): return (body + edc(body).to_bytes(4, 'little')).ljust(2336, b'\x77')
 
 def make_cds(work):
     """list of (image, mode, user data of all sectors)"""
@@ -50,7 +53,10 @@ def make_cds(work):
     for mode, size in (1, 2048), (2, 2336):
         name = os.path.join(work, 'cd%d' % size)
         with open(name + '.bin', 'wb') as f:
-            for s in track1 + track2: f.write(s if size == 2048 else bytes([0, 0, 8, 0] * 2) + s + bytes(280))
+            if size == 2336: # as Video CDs have them: track 2 is of form 2, with 2324 bytes of data. No ECC, the drive does not look
+                track1 = [xa(bytes([1, 0, 8, 0] * 2) + s) for s in track1]
+                track2 = [xa(bytes([1, 1, 0x62, 15] * 2) + s + bytes([i]) * 276) for i, s in enumerate(track2)]
+            for s in track1 + track2: f.write(s)
         msf = lambda n: '%02d:%02d:%02d' % (n // 4500, n // 75 % 60, n % 75)
         with open(name + '.cue', 'w') as f:
             f.write('FILE "cd%d.bin" BINARY\n  TRACK 01 MODE%d/%d\n    INDEX 01 00:00:00\n  TRACK 02 MODE%d/%d\n    PREGAP %s\n'

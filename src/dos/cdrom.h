@@ -99,6 +99,8 @@ extern int CDROM_GetMountType(const char* path, int forceCD);
 
 //! \brief Make up a whole sector (RAW_SECTOR_SIZE bytes: sync, header, EDC, ECC) from its 2048 bytes of user data (ide.cpp)
 void CDROM_EncodeSector(uint8_t *raw, unsigned long lba, const uint8_t *data, bool mode2);
+//! \brief Make up the 16 bytes of sync and header of a data sector (ide.cpp)
+void CDROM_SectorHeader(uint8_t *raw, unsigned long lba, uint8_t mode);
 
 //! \brief Base CD-ROM interface class
 //!

@@ -918,6 +918,10 @@ bool CDROM_Interface_Image::ReadSector(uint8_t *buffer, bool raw, unsigned long 
 		memset(buffer, 0, (size_t)length);
 		return true;
 	}
+	if (raw && stored == 2336 && tracks[track].mode2) { // only sync and header are missing
+		CDROM_SectorHeader(buffer, sector, 2);
+		return tracks[track].file->read(buffer + 16, seek, stored);
+	}
 	if (raw && stored != RAW_SECTOR_SIZE) return false;
 	if (!raw) seek += UserDataOffset(stored, tracks[track].mode2);
 

@@ -1116,7 +1116,7 @@ static uint8_t cd_bcd(unsigned int v) {
 }
 
 /* sync and header of a data sector */
-static void cd_sector_header(uint8_t *raw,Bitu lba,uint8_t mode) {
+void CDROM_SectorHeader(uint8_t *raw,unsigned long lba,uint8_t mode) {
     const Bitu a = lba + 150u;
     raw[0] = 0x00;
     memset(raw + 1,0xFF,10);
@@ -1132,14 +1132,14 @@ void CDROM_EncodeSector(uint8_t *raw,unsigned long lba,const uint8_t *data,bool 
     cd_init_luts();
     memset(raw,0,2352);
     if (!mode2) {
-        cd_sector_header(raw,lba,1);
+        CDROM_SectorHeader(raw,lba,1);
         memcpy(raw + 16,data,2048);
         const uint32_t edc = cd_edc(raw,0x810);
         host_writed(raw + 0x810,edc);
         cd_ecc(raw,false);
     }
     else {
-        cd_sector_header(raw,lba,2);
+        CDROM_SectorHeader(raw,lba,2);
         /* sub-header (twice): file 0, channel 0, submode data, coding 0 */
         raw[18] = raw[22] = 0x08;
         memcpy(raw + 24,data,2048);

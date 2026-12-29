@@ -157,6 +157,9 @@ Next version:
   - [AI] CUE sheets: the files that a sheet names are looked for in the
     folder of the sheet first, then in the working directory. Another
     disc's file with the same name could be mounted without a message.
+  - [AI] CD images with 2336 bytes a sector (CUE, CHD, MDS): raw reads
+    return the sub-header, data and EDC of the image. They were made up,
+    so sectors with 2324 bytes of data (Video CD) were wrong.
   - [AI] MSCDEX: a read of data that goes past the end of the disc fails
     as a whole, as with Microsoft's MSCDEX. The sectors in front of the
     end were transferred before the error.

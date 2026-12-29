@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(here, '..', 'mscdextest'))
 from cdbad import edc
 
 DATA, PREGAP2, TRACK2, PREGAP3, TRACK3, TRACK4 = 202, 9, 101, 13, 102, 103 # sectors; no multiples of 4
+FORM2 = 110 # a sector of form 2 (2324 bytes of data), as Video CDs have them
 FORMATS = ['cue-mode1/2048', 'cue-mode1/2352', 'cue-mode2/2336', 'cue-mode2/2352', 'cue-mode1/2448',
            'chd-MODE1', 'chd-MODE1_RAW', 'chd-MODE2', 'chd-MODE2_FORM1', 'chd-MODE2_RAW',
            'mds-mode1/2048', 'mds-mode1/2352', 'mds-mode2/2336', 'mds-mode2/2352', 'mds-mode1/2448', 'mdf-mode1/2352', 'mds2-mode1/2352',
@@ -36,9 +37,15 @@ class Disc:
         with open(iso, 'rb') as f: data = f.read()
         data = data.ljust(DATA * 2048, b'\x5a')
         self.user = [data[i * 2048:i * 2048 + 2048] for i in range(DATA)]
+        form2 = b'form 2'.ljust(2324, b'\x66')
+        if self.mode2: self.user[FORM2] = form2[:2048]
         self.user[100] = b'bad sector'.ljust(2048, b'\x55')
         self.raw = [raw_sector(i, u, self.mode2) for i, u in enumerate(self.user)]
+        if self.mode2: # sub-header: file 1, channel 1, form 2 and real time video
+            body = bytes([1, 1, 0x62, 15] * 2) + form2
+            self.raw[FORM2] = self.raw[FORM2][:16] + body + edc(body).to_bytes(4, 'little')
         self.whole = self.kind.endswith(('2352', '2448', 'RAW'))
+        self.has_raw = self.whole or self.kind in ('MODE2/2336', 'MODE2') # but for sync and header
         if self.whole: self.raw[100] = self.raw[100][:2060] + b'\1\2\3\4' + self.raw[100][2064:2072] + b'\4\3\2\1' + self.raw[100][2076:]
         self.a2 = [audio(1, i) for i in range(PREGAP2)] + [audio(2, i) for i in range(TRACK2)]
         self.a3, self.a4 = [audio(3, i) for i in range(TRACK3)], [audio(4, i) for i in range(TRACK4)]
@@ -52,7 +59,7 @@ class Disc:
     def stored(self, i):
         """the data sector as the image has it"""
         if self.whole: return self.raw[i]
-        return self.raw[i][16:] if self.kind in ('MODE2/2336', 'MODE2') else self.user[i]
+        return self.raw[i][16:] if self.has_raw else self.user[i]
 
     def write(self, work):
         if self.fmt.startswith('chd'): return self.write_chd(work)
@@ -141,7 +148,7 @@ class Disc:
         """what READ and READ CD return: bytes, a sense code or None (not checked: made up by DOSBox-X)"""
         if lba < DATA:
             if lba == 100 and self.whole: return '3/11', '3/11'
-            return self.user[lba], self.raw[lba] if self.whole else None
+            return self.user[lba], self.raw[lba] if self.has_raw else None
         if self.start3 - PREGAP3 <= lba < self.start3 or self.fmt.startswith('md') and DATA <= lba < self.start2:
             return '5/64', bytes(2352) # a pregap that is not in the file
         if self.gap4 and self.start3 + TRACK3 <= lba < self.start4 - 150: return '5/21', '5/21' # lead-out
@@ -172,7 +179,8 @@ def test(a, work, exe, iso, fmt):
     if d.data_only:
         want = ['tracks: 0 01/4=0 AA/0=%d' % DATA]
         lbas = [0, 16, 100] + list(range(60, 75)) + list(range(130, 145)) + [DATA - 1]
-    elif fmt[3] == 'x': lbas += [d.start2 + 5, d.start2 + 60, d.start4 + 20]
+    if d.mode2: lbas.append(FORM2)
+    if fmt[3] == 'x': lbas += [d.start2 + 5, d.start2 + 60, d.start4 + 20]
     for l in lbas: want += [w and result(n, l, w) for n, w in zip(('READ', 'READ CD'), d.sector(l))]
     runs = [] if d.data_only else d.runs()
     for l, n, good, sense in runs:

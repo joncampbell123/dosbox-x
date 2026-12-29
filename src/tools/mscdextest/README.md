@@ -14,7 +14,8 @@ changed, such as translated games, often have the wrong EDC.
     cdraw.py [--dosbox PATH] [--keep]
 
 Reads whole sectors (2352 bytes) with READ LONG from images that have only a part of them: an ISO file, and CUE sheets with 2048
-and 2336 bytes a sector and a pregap that is not in the image. Sync, header, EDC and ECC have to be right. Microsoft's MSCDEX
+and 2336 bytes a sector and a pregap that is not in the image. Sync, header, EDC and ECC have to be right; with
+2336 bytes a sector all but sync and header has to be that of the image. Microsoft's MSCDEX
 returned the same bytes for all three images, measured as above.
 
 Both need Open Watcom and genisoimage and take a few seconds.
