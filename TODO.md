@@ -2837,9 +2837,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     0 restarts: dynamic_x86 15:28, dynamic_rec 17:16 minutes, on the M1 15:04 (32 MB cache). To find such dumps when
     Windows has not written MEMORY.DMP yet: look for PAGEDUMP in the page file.
   - [ ] First Encounters, the reason for the old check (word writes only), has not been tried with this.
-  - [ ] dynamic_rec on ARM64 hosts still has 32 MB. CACHE_LARGE_FACTOR 2 (64 MB) should fit: the branches reach 128 MB
-    for the cache and the helper functions together (about 23 MB). To test on a Mac: "dual mapping method near __TEXT"
-    must still be in the log, CPU tests with 16 and 300 MB, a guest with more than 256 MB.
+  - [x] dynamic_rec on ARM64 hosts: 64 MB (CACHE_LARGE_FACTOR 2). Not more, for the branches reach 128 MB for the cache
+    and the helper functions together: on the M1 they take 88 MB with it. From the start to power-off 13:23 instead of
+    15:04 minutes, started together, one pair of runs. 392 CPU tests with 16 and 300 MB give the same results. ARM64
+    hosts with Linux and Windows are not tested. Other 64-bit hosts keep 32 MB (PowerPC branches reach 32 MB).
   - [ ] 256 MB is still too small for Windows 10: 95% of the blocks were pushed out, and the 16384 code pages ran out
     too. Smaller blocks would help more than a larger cache: a block had 1115 bytes on average for 5 instructions (16
     bytes) of the guest, and 62% of that hardly ever runs (3 memory accesses per block, each with all of it):
