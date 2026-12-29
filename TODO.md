@@ -3496,9 +3496,12 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - [x] MSCDEX returned audio sectors as data too, 2026-12-29 (`ReadProgramSectors()`, INT 2Fh AX=1508h and READ LONG). Now as
     MSCDEX 2.23 with ATAPICD.SYS in MS-DOS 5.0: an error, after the good sectors in front. Test: src/tools/mscdextest. The
     CD-ROM drive on USB is the ATAPI one and was right already (Linux on UHCI, EHCI and xHCI).
+  - [x] MSCDEX, raw reads of data sectors that are not in the image as whole ones (ISO files, 2048 or 2336 bytes a sector, a
+    pregap that is not in the image) failed, 2026-12-29. Now made up with the ATAPI drive's `CDROM_EncodeSector()`, the same
+    bytes as with Microsoft's MSCDEX on that drive. For 2336 bytes a sector neither uses the sub-header and ECC that the image
+    has. Test: src/tools/mscdextest/cdraw.py.
   - [ ] MSCDEX, still different from Microsoft's: a cooked read past the end of the disc transfers the last sectors before the
-    error (the drive refuses the whole command), and a raw read of a data sector that is not in the image as a whole sector
-    fails (the pregap of a second session, ISO files), while the ATAPI drive makes up the rest of the sector.
+    error (the drive refuses the whole command).
   - [ ] Not tested, no drive at hand: physical CD-ROM drives. `readable_sectors()` in ide.cpp and MSCDEX leave the checks to
     the drive, since each question about a track is a command to it.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
