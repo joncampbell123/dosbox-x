@@ -3014,12 +3014,21 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     and compared on the disk, 100 MB compared on the CD-ROM, file system clean, switches off. Disk 8 and 6.5 MB/s, with
     `hard disk instant mode=true` in [usb1] about 140 and 115 MB/s. In the same way the disk on EHCI (about 17 MB/s) and
     the CD-ROM on OHCI (1.1 MB/s).
+  - Unplugging the disk in Windows 10, the same day, with a test build: idle, while reading and while writing, on xHCI,
+    EHCI and UHCI. Windows sees that it is gone, the copy ends with an error, and plugged in again it can be used;
+    files copied after that were identical (xHCI, EHCI). OHCI: see below.
   - Windows XP to 7: not tested, NEC's driver was not at hand.
 - [ ] USB, left:
   - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
-  - xHCI: NEC's driver with Windows XP to 7, and suspend and unplugging in Windows.
-  - EHCI: installed Windows systems other than 10 and 64-bit Vista, Windows 2000 SP4, and unplugging in Windows or
-    Linux.
+  - xHCI: NEC's driver with Windows XP to 7, and suspend in Windows.
+  - EHCI: installed Windows systems other than 10 and 64-bit Vista, Windows 2000 SP4, and unplugging in Linux.
+  - OHCI: Windows 10 (32-bit, kvm, 1 CPU) stopped with a blue screen (CEh, USBSTOR.SYS+3915h) in 2 of 3 runs, when the
+    disk was unplugged 2 s after it had been plugged in again and 60 MB were being written to it. No crash in about 11
+    shorter tests with writes and 10 with reads. The dumps: USBSTOR.SYS calls IoStartPacket for a write, and Windows
+    has unloaded the driver before that call returns. It looks like a race in Windows, for the controller does not
+    decide when a driver is unloaded, and usb_ohci.cpp has no visible mistake for a device that is gone. Not proven:
+    UHCI did not crash in 4 runs of the same sequence, so the timing here may make it more likely. QEMU 8.2 is no help,
+    it ends itself when the disk is unplugged during a transfer.
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
     `pci isa bridge=piix4` is added, with and without USB.
   - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
