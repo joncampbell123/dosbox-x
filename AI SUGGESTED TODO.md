@@ -4983,6 +4983,55 @@ AH=B1h).
   If the format is not in the list of geometries, take the geometry from the sector table of the
   image.
 
+**CUE sheets: a file of another disc is mounted** (b1151c31d,
+`CDROM_Interface_Image::GetRealFileName()`, `src/dos/cdrom_image.cpp`).
+- Why: a file that a sheet names without a path is looked for in the working directory first, and
+  next to the sheet only if it is not there. Names such as `track01.bin` are common: if another
+  disc's file with that name is in the working directory, it is mounted without a message.
+- How: look in the folder of the sheet first, then use the name as it is (a full path, or relative
+  to the working directory), then the DOS drives as now. The function does the same again with `/`
+  in place of `\` for sheets from Windows. Turn the order around there too.
+- Test: make two images with different volume labels and the same file name. Put one next to a CUE
+  sheet and start DOSBox-X in a folder with the other. `IMGMOUNT` the sheet: `VOL` has to show the
+  label of the first, also with `sub\name.bin` in the sheet. A full path, and a file that is only
+  in the working directory, have to work as before.
+
+**MSCDEX: audio sectors are returned as data** (6b52892bb, `src/dos/dos_mscdex.cpp`).
+- Why: INT 2Fh AX=1508h and READ LONG (80h) in cooked mode take 2048 bytes out of an audio sector
+  and report success. Microsoft's MSCDEX 2.23 with ATAPICD.SYS in MS-DOS 5.0 returns an error:
+  AL=15h with carry for 1508h, status 800Bh for READ LONG. Copy protections can depend on it.
+- How:
+  - Before a cooked read, look at the control field of each sector's track (bit 6 is set for
+    data). At the first audio sector, transfer the sectors in front of it and return the error.
+  - Do that only where a program reads sectors itself (1508h and READ LONG), not for the reads of
+    DOSBox-X's own ISO file system.
+  - Do it for images only. A physical drive returns the error by itself, and each question about
+    its tracks is a command to it.
+  - READ LONG has to look at the result of the read, see "READ LONG PREFETCH" above.
+  - `CDROM_Interface_Image::ReadSectors()` copies its whole buffer to the guest after an error,
+    with memory that was never set. Copy only the sectors that were read.
+- Test: `src/tools/mscdextest/cdbad.py` on `main-ai` has the results of Microsoft's MSCDEX. Its
+  lines with "audio" are for this. Those with a bad sector need the check of the EDC too, which
+  `master` does not have. Raw reads of audio have to work as before.
+
+**ATAPI CD-ROM: audio sectors are returned as data** (90c43cc19 and 540a75698, READ(10) and
+READ(12) in `src/hardware/ide.cpp`).
+- Why: the same as with MSCDEX, for guests with their own driver. With Linux as the guest, a file
+  read that ran from the data track into the audio track had wrong data and no error (seen on
+  `main-ai`, `master` has no check either).
+- How:
+  - If the first sector is audio, fail with sense 5/64h (illegal mode for this track). If it is
+    not on the disc, use 5/21h (address out of range) instead of 3/11h (unrecovered read error):
+    the MMC standard wants ILLEGAL REQUEST there.
+  - If a later sector is the first one that cannot be read, end the data block in front of it. The
+    next block then fails. So the guest gets the good sectors, as from a real drive.
+  - Put the address of the sector into the INFORMATION field: bytes 3 to 6 of the sense data,
+    highest byte first, and set bit 7 of byte 0.
+  - READ CD (BEh) can read audio, leave it as it is. Check images only, as above.
+- Test: `src/tools/atapitest/cdtrack.py` on `main-ai`, the lines `READ sector+number`. Also copy
+  files in Windows 98 from a disc with audio tracks, one of them at the very end of the data track:
+  Windows reads ahead and has to cope with the error.
+
 ### 7. DOS, IPX, save states, debugger and build
 
 **DOS: date but no time for a file extended with an FCB** (f4c83497c, `DOS_FCBIncreaseSize()`).
