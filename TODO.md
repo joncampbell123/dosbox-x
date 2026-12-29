@@ -1726,7 +1726,7 @@ table) through memory. Branch prediction is not the problem.
   saves the indirect call and the core.ea_seg store. After the fetch cache most
   of EA_32_05_n is its Fetchd; inlining GetEAa at its hundreds of uses would grow
   the loop a lot, so measure code size against the gain.
-- [ ] Win95 shutdown (ExitWindowsEx(EWX_SHUTDOWN), ~/emu/win95, found 2026-12-16).
+- [x] Win95 shutdown (ExitWindowsEx(EWX_SHUTDOWN), ~/emu/win95, found 2026-12-16).
   - [x] All cores (and the upstream build) ended in "E_Exit: IRET:Illegal
     descriptor type 0" (or 13): the VMM at 0028:C00013D1 IRETs to the 16-bit
     client's LDT code selector 1BEF, already freed. Fixed in 37510ab94: #GP(selector) as
@@ -3050,10 +3050,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     disk is unplugged during a transfer. Not tried on a real controller.
 - [x] OHCI, unplugging the disk while idle and plugging it in 8 s later (Windows 10, kvm, 2026-12-29): 40 of 40 times
   it was there again, and the 30 MB read from it were the same in every round, in about 30 s.
+- [x] Unplugging in Linux 6.18 (i386, 2026-12-29), on UHCI, OHCI, EHCI and xHCI, each with kvm, dynamic_x86, dynamic_rec
+  and normal: 144 times, a third each while idle, reading and writing. The transfer ended with "No such device", the
+  disk was gone 0.2 s later, and after plugging it in again reading, writing and comparing worked. No other
+  errors in the kernel's log, and Linux switched the PC off at the end.
 - [ ] USB, left:
   - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
   - xHCI: NEC's driver with Windows XP to 7, and suspend in Windows.
-  - EHCI: installed Windows systems other than 10 and 64-bit Vista, Windows 2000 SP4, and unplugging in Linux.
+  - EHCI: installed Windows systems other than 10 and 64-bit Vista, and Windows 2000 SP4.
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
     `pci isa bridge=piix4` is added, with and without USB.
   - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
