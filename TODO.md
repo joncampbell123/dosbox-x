@@ -3648,13 +3648,16 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
   if it was active at the first access, so with a disk in the drive at startup the
   first access after the first disk change fails once. With an empty drive at
   startup (`imgmount 0 empty a.img b.img`) all changes work.
-- Windows 2000/XP has no 720 KB drive type and takes such a drive for a 1.2 MB one,
-  where it steps two tracks at a time: only the first track can be read. DOSBox-X
-  reports the drive type that fits the disk in the drive at startup, so a 720 KB
-  image must not be there when Windows starts. A 720 KB disk put into a 1.44 MB
-  drive later works.
-- [ ] Decide whether the drive type should be a setting, or 1.44 MB for all 3.5"
-  disks up to that size: DOS and FORMAT use the type and geometry of INT 13h.
+- [x] Windows 2000/XP has no 720 KB drive type and takes such a drive for a 1.2 MB one,
+  where it steps two tracks at a time: only the first track of 720 KB disks can be read.
+  The drive type is that of the disk in the drive at startup, so a 640 or 720 KB disk now
+  counts as type 4 (1.44 MB). Windows XP takes the sectors per track of 1.44 MB disks from
+  the table at ES:DI of INT 13h AH=08h: it has 18 for such a drive, with 9 XP read garbage.
+  CL stays that of the disk: with 18 MS-DOS 5.0 does not format 720 KB disks, also not with
+  /F:720. No setting for the type: nobody needed another one so far.
+  Tested 2026-12-29: XP SP2 Setup (Recovery Console, reading) with and without ACPI, Windows
+  98, FORMAT of MS-DOS 5.0, 3.21 and 4.0; test src/tools/floppytype. FORMAT of MS-DOS 3.3 hung
+  in the test setup (input from a file, CTTY COM1), also before the change: not looked into.
 - [x] Windows 98, one of the two "Standard IDE/ESDI Hard Disk Controller" entries has code 10: not ACPI, but
   `int13fakev86io=false` in [ide, primary], which was the default until 2026-12-28. Windows 95 the same.
 - With its own IDE driver Windows 98 copies files more slowly than through the BIOS (30 MB: dynamic_x86 45 against 35 s,
