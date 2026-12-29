@@ -2830,6 +2830,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - [x] dynamic_rec: the same on x86-64 hosts. Desktop after 6:33 instead of 7:52 minutes, started together. Four sizes
     together before that: 32 MB 8:34, 64 MB 8:20, 96 MB 7:46, 256 MB 7:36; blocks translated 102, 54, 36 and 11 million;
     time spent translating 17%, 9%, 6% and 2%. Doom, Quake and Windows 98 (128 and 300 MB): no difference.
+  - [x] Restarts before the desktop, found on 2026-12-28 on both dynamic cores, on x86-64 and on the M1: blue screens
+    PAGE_FAULT_IN_NONPAGED_AREA (50h). The memory compression of Windows makes a read-only page writable and writes to
+    it at once, and the TLB still had the old entry. Now ExceptionPageHandler (paging.cpp) reads the page tables again
+    first, as the CPU does (0bf8a1e14, test: TLBUP). From the start to power-off, 1500 MB, cycles=fixed 400000, all with
+    0 restarts: dynamic_x86 15:28, dynamic_rec 17:16 minutes, on the M1 15:04 (32 MB cache). To find such dumps when
+    Windows has not written MEMORY.DMP yet: look for PAGEDUMP in the page file.
+  - [ ] First Encounters, the reason for the old check (word writes only), has not been tried with this.
   - [ ] dynamic_rec on ARM64 hosts still has 32 MB. CACHE_LARGE_FACTOR 2 (64 MB) should fit: the branches reach 128 MB
     for the cache and the helper functions together (about 23 MB). To test on a Mac: "dual mapping method near __TEXT"
     must still be in the log, CPU tests with 16 and 300 MB, a guest with more than 256 MB.
