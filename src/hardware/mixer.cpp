@@ -612,15 +612,30 @@ double MixerChannel::timeSinceLastSample(void) {
     return ((double)delta) / mixer.freq;
 }
 
+/* delta * pos / den, rounded toward zero. Without a 64-bit divide instruction
+ * the integer division is a library call of a hundred instructions and more, for
+ * each output sample of each channel. As doubles it is exact for this purpose: with
+ * samples of 16 bits (|delta| below 2^20) and pos < den < 2^32 the product
+ * fits in 53 bits, and a quotient that is not whole is further from the next
+ * whole number than the division can round. */
+static inline int interpolateDelta(const int32_t delta, const unsigned int pos, const unsigned int den) {
+    if (delta == 0 || pos == 0) return 0;
+#if defined(__arm__) && defined(__ARM_FP) && (__ARM_FP & 8)
+    if (delta > -0x100000 && delta < 0x100000)
+        return (int)(((double)delta * (double)pos) / (double)den);
+#endif
+    return (int)(((int64_t)delta * (int64_t)pos) / (int64_t)den);
+}
+
 inline bool MixerChannel::runSampleInterpolation(const Bitu upto) {
     if (msbuffer_o >= upto)
         return false;
 
     while (freq_fslew < freq_d) {
-        int sample = last[0] + (int)(((int64_t)delta[0] * (int64_t)freq_fslew) / (int64_t)freq_d);
+        int sample = last[0] + interpolateDelta(delta[0], freq_fslew, freq_d);
         msbuffer[msbuffer_o][0] = sample * volmul[0];
         if (!raw.empty()) raw[msbuffer_o * 2] = sample;
-        sample = last[1] + (int)(((int64_t)delta[1] * (int64_t)freq_fslew) / (int64_t)freq_d);
+        sample = last[1] + interpolateDelta(delta[1], freq_fslew, freq_d);
         msbuffer[msbuffer_o][1] = sample * volmul[1];
         if (!raw.empty()) raw[msbuffer_o * 2 + 1] = sample;
 
