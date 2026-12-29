@@ -512,6 +512,7 @@ private:
 	static TrackFile* OpenImage(const std::vector<std::string> &names);
 	static std::vector<std::vector<std::string>> FindMdfParts(const std::string &name);
 	bool  DetectSectorType(Track &track) const;
+	void  LogIfPartMissing(const char *path);
 	bool  LoadMdsTracks(const std::vector<uint8_t> &mds, const std::string &mdsname, const std::string &mdfname, bool &refused);
 	bool  GetRealFileName(std::string& filename, std::string& pathname) const;
 	bool  GetCueKeyword(std::string &keyword, std::istream &in) const;

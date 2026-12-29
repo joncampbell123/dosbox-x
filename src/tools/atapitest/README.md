@@ -29,6 +29,14 @@ several sectors that run into the bad sector or into the audio track have to ret
 error with its address, and one between the two sessions has to fail with 5/21h. The working directory has other files with the
 names that are in the CUE sheet: those next to the sheet have to be used. Takes about 10 seconds.
 
+## Images without their end
+
+    cdshort.py [--dosbox PATH] [--keep]
+
+Mounts ISO, CUE, CHD, MDS and MDF images of which 0 to 500 sectors at the end are missing: with more than 150 there has to be a
+message in the log. Up to 150 are often only padding, which complete images do not have either (Windows 98). Needs genisoimage,
+takes a few seconds.
+
 ## Another image in the drive
 
     cdswap.py [--dosbox PATH] [--core CORE] [--keep]

@@ -552,6 +552,21 @@ CDROM_Interface_Image::~CDROM_Interface_Image()
 	}
 }
 
+// Files past the end of an incomplete image are read as if they were shorter: say so in the log. The padding at the end of
+// the file system, up to 150 sectors, is not in many complete images (Windows 98).
+void CDROM_Interface_Image::LogIfPartMissing(const char *path)
+{
+	const uint32_t base = GetFileSystemBase();
+	const int track = GetTrack(base) - 1;
+	uint8_t pvd[COOKED_SECTOR_SIZE];
+	if (track < 0 || tracks[track].attr != 0x40 || !ReadSector(pvd, false, base + 16) || memcmp(pvd, "\1CD001", 6) != 0) return;
+	const uint32_t size = pvd[80] | (uint32_t)pvd[81] << 8 | (uint32_t)pvd[82] << 16 | (uint32_t)pvd[83] << 24;
+	const uint32_t end = tracks[track].start + tracks[track].length;
+	// in a later session the size can count from the start of the disc or of the session: take the smaller result
+	if ((uint64_t)size > (uint64_t)end + 150u)
+		LOG_MSG("CDROM: %s: the data track ends at sector %u, but its file system at %u: is a part of the image missing?", path, end, size);
+}
+
 extern bool qmount;
 bool CDROM_Interface_Image::SetDevice(const char* path, int forceCD)
 {
@@ -566,6 +581,7 @@ bool CDROM_Interface_Image::SetDevice(const char* path, int forceCD)
 		uint16_t size = (uint16_t)strlen(buf);
 		DOS_WriteFile(STDOUT, (uint8_t*)buf, &size);
 	}
+	if (result) LogIfPartMissing(path);
 
     int datatracks=0, audiotracks=0;
     for(const auto& track : tracks) {
@@ -1170,15 +1186,6 @@ bool CDROM_Interface_Image::LoadIsoFile(const char* filename)
 
     int64_t len=track.file->getLength();
 	track.length = (int)(len / track.sectorSize);
-	const char *ext = strrchr(filename, '.');
-	if (ext != NULL && (!strcasecmp(ext, ".mdf") || !strcasecmp(ext, ".md0"))) { // a part of it may be missing
-		uint8_t pvd[84];
-		const int offset = UserDataOffset(track.sectorSize == 2448 ? RAW_SECTOR_SIZE : track.sectorSize, track.mode2);
-		if (track.file->read(pvd, 16 * (int64_t)track.sectorSize + offset, sizeof(pvd)) && !memcmp(pvd, "\1CD001", 6)) {
-			const uint32_t size = pvd[80] | (uint32_t)pvd[81] << 8 | (uint32_t)pvd[82] << 16 | (uint32_t)pvd[83] << 24;
-			if (size > track.length) LOG_MSG("CDROM: %s has %u sectors, but its file system has %u: is a part missing?", filename, track.length, size);
-		}
-	}
 	// LOG_MSG("LoadIsoFile: %s, track 1, 0x40, sectorSize=%d, mode2=%s", filename, track.sectorSize, track.mode2 ? "true":"false");
 
 	tracks.push_back(track);
