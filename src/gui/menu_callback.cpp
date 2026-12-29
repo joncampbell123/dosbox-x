@@ -34,6 +34,7 @@
 #include "regs.h"
 #include "cpu.h"
 #include "ide.h"
+#include "usb.h"
 #include "../dos/drives.h"
 #include "../ints/int10.h"
 #include "paging.h"
@@ -658,6 +659,24 @@ bool drive_boot_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
     return true;
 }
 
+/* USB drives: pull the plug, or put it in again. The guest's driver notices it */
+bool drive_usbplug_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
+    (void)menu;//UNUSED
+
+    const IDEMenuPlace *place = IDE_MenuPlaceOf(menuitem->get_name());
+    if (place == NULL || place->spec != "usb") return false;
+
+    const int port = place->index - IDE_USB_FIRST;
+    const bool unplug = !USB_DriveUnplugged(port);
+    if (unplug && USB_DriveInUse(port) &&
+        !systemmessagebox(MSG_Get("WARNING"),formatString(MSG_Get("USB_UNPLUG_CONFIRM"),place->opts.c_str()).c_str(),"yesno","warning",1))
+        return true;
+    USB_UnplugDrive(port,unplug);
+    LOG_MSG("USB: the drive on port %s is %s",place->opts.c_str(),USB_DriveUnplugged(port) ? "unplugged" : "plugged in");
+    DOS_EnableDriveIDEMenu((unsigned int)place->index,0);
+    return true;
+}
+
 const DOSBoxMenu::callback_t drive_callbacks[] = {
 #if defined(WIN32)
     drive_mountauto_menu_callback,
@@ -680,6 +699,8 @@ const DOSBoxMenu::callback_t drive_callbacks[] = {
     drive_boot_menu_callback,
     drive_bootimg_menu_callback,
     drive_saveimg_menu_callback,
+    drive_usbplug_menu_callback,
+    drive_usbplug_menu_callback,
     NULL
 };
 
@@ -801,6 +822,8 @@ const char *drive_opts[][2] = {
     { "boot",                   "Boot from drive" },
     { "bootimg",                "Boot from disk image" },
     { "saveimg",                "Save to disk image" },
+    { "usbunplug",              "Unplug USB drive" },
+    { "usbplug",                "Plug in USB drive" },
     { NULL, NULL }
 };
 
@@ -3833,6 +3856,8 @@ void AllocCallback1() {
                     const std::string name = std::string("drive_") + c + "_" + drive_opts[i][0];
                     if ((!strcmp(drive_opts[i][0], "boot")||!strcmp(drive_opts[i][0], "bootimg")||!strcmp(drive_opts[i][0], "div3"))&&(c!='A'&&c!='C'&&c!='D'))
                         continue;
+                    if (!strncmp(drive_opts[i][0], "usb", 3)) /* only in the menus of the USB ports */
+                        continue;
                     if (!strcmp(drive_opts[i][1], "--"))
                         mainMenu.alloc_item(DOSBoxMenu::separator_type_id,name);
                     else
@@ -3840,7 +3865,7 @@ void AllocCallback1() {
                 }
             }
 
-            /* CD-ROM drives without a drive letter */
+            /* CD-ROM drives without a drive letter, USB drives */
             for (const auto &place : IDE_MenuPlaces()) {
                 mainMenu.alloc_item(DOSBoxMenu::submenu_type_id,place.name).set_text(place.text);
 

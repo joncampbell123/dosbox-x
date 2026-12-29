@@ -42,6 +42,12 @@ int USB_ParsePort(const std::string &s);
 /* a device that is not a drive is on this port */
 bool USB_PortTaken(int place);
 
+/* The Drive menu: the user pulls the plug of the drive on this port, or puts it in again. The image stays mounted, and DOSBox-X
+ * itself (a drive letter, INT 13h) still has it. In use: a driver of the guest has set the device up. */
+void USB_UnplugDrive(int place,bool unplug);
+bool USB_DriveUnplugged(int place);
+bool USB_DriveInUse(int place);
+
 /* usb_tablet.cpp: pointing device with absolute coordinates. Active: a driver of the guest uses it, it gets the mouse
  * events. Exclusive: and the PS/2 mouse and the others do not (usb.cpp).
  * x, y: 0 to 1, a part of the guest's screen. button: 0 left, 1 right, 2 middle */
@@ -118,8 +124,10 @@ public:
 	void bus_reset(void);
 	virtual void state(USBState &s);
 
-	enum : uint8_t { KIND_NONE = 0, KIND_STORAGE, KIND_TABLET };	/* also in save states */
+	enum : uint8_t { KIND_NONE = 0, KIND_STORAGE, KIND_TABLET, KIND_UNPLUGGED };	/* also in save states, the last one only there */
 	virtual uint8_t kind(void) const = 0;
+
+	bool is_configured(void) const { return configuration != 0; }
 
 	const USBSpeed speed;
 	uint8_t address = 0;
@@ -207,6 +215,7 @@ public:
 	virtual void update_irq(void) = 0;
 
 	void check_ports(void);				/* are the devices those of the drives */
+	void unplug_drive(unsigned int port,bool unplug);
 	void set_irq(bool level);
 	void state_devices(USBState &s);
 
@@ -219,6 +228,7 @@ public:
 	int tablet_port = -1;				/* from 0, -1 = none */
 	bool tablet_exclusive = true;
 	USBDevice *device[USB_MAX_PORTS] = {};
+	bool unplugged[USB_MAX_PORTS] = {};		/* by the user, the drive is still there */
 
 protected:
 	void schedule(unsigned int kind,double ms);

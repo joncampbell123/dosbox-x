@@ -6370,6 +6370,7 @@ void DOSBOX_SetupConfigSections(void) {
         }
         Pstring->Set_help("USB host controller to emulate. IMGMOUNT attaches CD-ROM and hard disk images to it as USB storage devices\n"
                 "with -usb, the number of the controller (1 for [usb1], 2 for [usb2]) and that of the port, from 1: -usb 1:2\n"
+                "The Drive menu can unplug them and plug them in again while the guest runs.\n"
                 "  none: no USB controller.\n"
                 "  uhci: USB 1.1, as in the Intel PIIX4, with 2 ports. The guest's driver has more work with it.\n"
                 "  ohci: USB 1.1, NEC uPD9210, with up to 8 ports.\n"

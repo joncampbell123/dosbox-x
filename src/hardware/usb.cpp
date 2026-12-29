@@ -488,6 +488,7 @@ void USBController::write_guest(uint32_t to,const uint8_t *data,uint32_t n) {
 
 uint8_t USBController::kind_on(unsigned int port) const {
 	if ((int)port == tablet_port) return USBDevice::KIND_TABLET;
+	if (unplugged[port]) return USBDevice::KIND_NONE;
 	return IDE_SCSI_Present(USB_DRIVE_ID(index * USB_MAX_PORTS + port)) ? USBDevice::KIND_STORAGE : USBDevice::KIND_NONE;
 }
 
@@ -509,8 +510,19 @@ void USBController::check_ports(void) {
 	}
 }
 
+void USBController::unplug_drive(unsigned int port,bool unplug) {
+	const unsigned int id = USB_DRIVE_ID(index * USB_MAX_PORTS + port);
+
+	if (port >= ports || unplugged[port] == unplug || !IDE_SCSI_Present(id)) return;
+	if (unplug) IDE_SCSI_ResetDrive(id); /* it has no power any more: the command it works on ends */
+	unplugged[port] = unplug;
+	check_ports();
+}
+
 void USBController::TargetChanged(unsigned int id) {
-	(void)id;
+	/* another drive that is attached to the port later is plugged in */
+	const unsigned int port = (id - USB_DRIVE_ID(0)) % USB_MAX_PORTS;
+	if (!IDE_SCSI_Present(id)) unplugged[port] = false;
 	/* a save state attaches the images it was saved with, before it restores the ports */
 	if (!SaveState_IsLoading()) check_ports();
 }
@@ -518,11 +530,13 @@ void USBController::TargetChanged(unsigned int id) {
 void USBController::state_devices(USBState &s) {
 	for (unsigned int p=0;p < ports;p++) {
 		const uint8_t now = device[p] != NULL ? device[p]->kind() : (uint8_t)USBDevice::KIND_NONE;
-		uint8_t kind = now;
+		uint8_t kind = unplugged[p] ? (uint8_t)USBDevice::KIND_UNPLUGGED : now;
 		s.num(kind);
 		if (s.loading()) {
-			if (kind > USBDevice::KIND_TABLET) s.fail();
+			if (kind > USBDevice::KIND_UNPLUGGED) s.fail();
 			if (!s.good()) return;
+			unplugged[p] = kind == USBDevice::KIND_UNPLUGGED && IDE_SCSI_Present(USB_DRIVE_ID(index * USB_MAX_PORTS + p));
+			if (kind == USBDevice::KIND_UNPLUGGED) kind = USBDevice::KIND_NONE;
 			if (kind != now) plug(p,kind);
 		}
 		if (device[p] != NULL) device[p]->state(s);
@@ -696,6 +710,26 @@ int USB_ParsePort(const std::string &s) {
 bool USB_PortTaken(int place) {
 	const unsigned int c = (unsigned int)place / USB_MAX_PORTS;
 	return place >= 0 && c < USB_MAX_CONTROLLERS && controllers[c] != NULL && controllers[c]->tablet_port == place % USB_MAX_PORTS;
+}
+
+static USBController *controller_of(int place) {
+	return place >= 0 && place < IDE_USB_CONTROLLERS ? controllers[place / USB_MAX_PORTS] : NULL;
+}
+
+void USB_UnplugDrive(int place,bool unplug) {
+	USBController *u = controller_of(place);
+	if (u != NULL) u->unplug_drive((unsigned int)place % USB_MAX_PORTS,unplug);
+}
+
+bool USB_DriveUnplugged(int place) {
+	const USBController *u = controller_of(place);
+	return u != NULL && u->unplugged[place % USB_MAX_PORTS];
+}
+
+bool USB_DriveInUse(int place) {
+	const USBController *u = controller_of(place);
+	const USBDevice *d = u != NULL ? u->device[place % USB_MAX_PORTS] : NULL;
+	return d != NULL && d->is_configured();
 }
 
 extern unsigned int mouse_notify_mode;
@@ -872,6 +906,7 @@ private:
 			/* the drives may not be those of the state */
 			controllers[c]->check_ports();
 		}
+		DOS_EnableDriveIDEMenuAll(); /* some may be unplugged now */
 	}
 
 	static void io(USBState &s,unsigned int c) {

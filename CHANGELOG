@@ -126,6 +126,13 @@ Next version:
     there is an Extended BIOS Data Area at the top of conventional
     memory (INT 15h AH=C1h). The defaults are the same as before. The
     debug port of the DSDT (I/O base + 20h) writes to the log.
+  - [AI] Drive menu: every drive on a USB port has an entry ("USB 1:2")
+    with "Unplug USB drive" and "Plug in USB drive", also hard disks and
+    drives with a drive letter. They work while a guest system runs,
+    which notices it as with a real drive. The image stays mounted.
+    DOSBox-X asks first if the guest uses the drive, because data that
+    it has not written yet are lost. Save states keep that a drive is
+    unplugged.
   - [AI] Drive menu: CD-ROM drives without a drive letter on SCSI, SATA
     and USB have an entry too, like those on IDE, to mount another
     image, swap or unmount it. The guest system is told that the disc

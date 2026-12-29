@@ -834,6 +834,7 @@ public:
     void drive_changed() {
         if (sata != NULL) sata->DriveChanged(sata_port());
         else if (usb() && scsi != NULL) scsi->TargetChanged(USB_DRIVE_ID(interface_index - IDE_USB_FIRST));
+        if (usb()) DOS_EnableDriveIDEMenu(interface_index,0);
     }
     void bm_request(IDEDevice *dev);    /* the device has DMA data ready, or wants data */
     void bm_device_irq();               /* a device on this channel raised its interrupt */
@@ -10203,7 +10204,7 @@ void BIOS_Post_register_IDE() {
     IDE_BM_BiosSetup();
 }
 
-/* ---- the Drive menu: CD-ROM drives without a drive letter ---- */
+/* ---- the Drive menu: CD-ROM drives without a drive letter, and all USB drives ---- */
 
 const std::vector<IDEMenuPlace> &IDE_MenuPlaces(void) {
 	static std::vector<IDEMenuPlace> places;
@@ -10244,7 +10245,12 @@ static bool ide_menu_command(const std::string &command) {
 	return command == "mountimg" || command == "mountimgs" || command == "unmount" || command == "swap";
 }
 
+static bool usb_menu_command(const std::string &command) {
+	return command == "usbunplug" || command == "usbplug";
+}
+
 bool IDE_MenuPlaceHas(const IDEMenuPlace &place,const std::string &command) {
+	if (usb_menu_command(command)) return place.spec == "usb";
 	/* those of IDE have all commands of a drive letter, the language files have translations of them */
 	return place.spec == "ide" || ide_menu_command(command);
 }
@@ -10255,11 +10261,19 @@ static void ide_menu_enable(const IDEMenuPlace &place) {
 	IDEATAPICDROMDevice *cdrom = (dev != NULL && dev->type == IDE_TYPE_CDROM) ? dynamic_cast<IDEATAPICDROMDevice*>(dev) : NULL;
 
 	if (!mainMenu.item_exists(place.name)) return;
-	mainMenu.get_item(place.name).hide(cdrom == NULL || cdrom->mscdex).refresh_item(mainMenu);
+	const bool usb = place.spec == "usb";
+	const bool disc_menu = cdrom != NULL && !cdrom->mscdex; /* else the disc is changed in the menu of the drive letter */
+	mainMenu.get_item(place.name).hide(usb ? dev == NULL : !disc_menu).refresh_item(mainMenu);
 	for (size_t i=0;drive_opts[i][0] != NULL;i++) {
 		const std::string name = place.name + "_" + drive_opts[i][0];
-		if (strcmp(drive_opts[i][1],"--") != 0 && mainMenu.item_exists(name))
-			mainMenu.get_item(name).enable(cdrom != NULL && ide_menu_command(drive_opts[i][0])).refresh_item(mainMenu);
+		if (strcmp(drive_opts[i][1],"--") == 0 || !mainMenu.item_exists(name)) continue;
+		if (usb_menu_command(drive_opts[i][0])) {
+			const bool unplugged = USB_DriveUnplugged(place.index - IDE_USB_FIRST);
+			mainMenu.get_item(name).enable(dev != NULL && unplugged == !strcmp(drive_opts[i][0],"usbplug")).refresh_item(mainMenu);
+			continue;
+		}
+		if (usb) mainMenu.get_item(name).hide(!disc_menu);
+		mainMenu.get_item(name).enable(cdrom != NULL && ide_menu_command(drive_opts[i][0])).refresh_item(mainMenu);
 	}
 }
 

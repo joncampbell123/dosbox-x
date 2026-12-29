@@ -11660,6 +11660,7 @@ void DOS_SetupPrograms(void) {
     MSG_Add("QUIT_DISABLED","Quitting from DOSBox-X with this is currently disabled.");
     MSG_Add("QUIT_CONFIRM","This will quit from DOSBox-X.\nAre you sure?");
     MSG_Add("QUIT_GUEST_DISABLED","You cannot quit DOSBox-X while running a guest system.");
+    MSG_Add("USB_UNPLUG_CONFIRM", "The guest system uses the drive on USB port %s. As with a real one, data that\nit has not written yet are lost if the drive is unplugged now. Remove it safely\nin the guest system first.\n\nUnplug it now?");
     MSG_Add("QUIT_GUEST_CONFIRM", "You are currently running a guest system.\nAre you sure to quit anyway now?");
     MSG_Add("QUIT_FILE_OPEN_DISABLED","You cannot quit DOSBox-X while one or more files are open.");
     MSG_Add("QUIT_FILE_OPEN_CONFIRM", "It may be unsafe to quit from DOSBox-X right now\n"

@@ -31,7 +31,7 @@ void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms);
 void DOS_EnableDriveIDEMenuAll(void);
 
 /* The Drive menu has a submenu for each place where a CD-ROM drive can be attached without a drive letter:
- * IDE, SCSI, SATA, USB. It is hidden while there is no such drive. */
+ * IDE, SCSI, SATA, USB. It is hidden while there is no such drive. That of a USB port is there for every drive, to unplug it. */
 struct IDEMenuPlace {
 	std::string		name;			/* menu item, "IDEDrive1m", "SCSIDrive3". The commands in it have "_" and theirs after it */
 	std::string		text;
