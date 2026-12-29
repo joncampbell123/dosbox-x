@@ -968,7 +968,8 @@ throttles the guest by duty cycle.
   host's stack is not in the state, so a state saved in that call and loaded outside of it ended the shell's loop at
   once, and the other way round the program ended into a loop that nothing left. With KVM most of the time goes into
   callbacks, so it hit often. Now `DOSBOX_WhenSettled()` (dosbox.h) delays the hotkey, menu and BREAK until no such call
-  runs, 100 ms at most. Test: `src/tools/savestatetest`.
+  runs, 100 ms at most (a second since 2026-12-29: a beep takes 300 to 500 ms, and 14 of 24 states were saved in the middle
+  of one). Test: `src/tools/savestatetest`.
 - [x] Left of it: a state of a program that waits for a key in INT 21h. It now holds the machine as it was just before the
   call, with what has been typed of a line (`DOS_RestartInputCall`, dos.cpp), and loading a state from outside of such
   calls leaves those of the replaced program with an exception (`DOSBOX_LeaveNestedCalls()`, dosbox.cpp).
