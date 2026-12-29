@@ -3512,6 +3512,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     with Microsoft's: the drive refuses the whole command. Test: cdbad.py, no known difference in these reads is left.
   - [ ] Not tested, no drive at hand: physical CD-ROM drives. `readable_sectors()` in ide.cpp and MSCDEX leave the checks to
     the drive, since each question about a track is a command to it.
+  - [x] A message in the log for images of all formats without their end, 2026-12-29 (`LogIfPartMissing()`): the size of the
+    file system against the end of the data track. 8 of 124 local images are smaller than their file system, 7 of them by only
+    1 or 150 sectors; in the 2 of those that were looked at no file is past the end. So only from 151 on. Files on such a disc
+    still read as if they were shorter. Test: src/tools/atapitest/cdshort.py.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
     (version 5, not compressed).
 
