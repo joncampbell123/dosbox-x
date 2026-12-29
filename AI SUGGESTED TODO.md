@@ -5075,6 +5075,37 @@ READ(12) in `src/hardware/ide.cpp`).
   the end, with Microsoft's too.
 - Test: `src/tools/mscdextest/cdbad.py` on `main-ai`, the lines with "past the end".
 
+**CD images: no message if the end is missing** (8c7f03d57, `src/dos/cdrom_image.cpp`).
+- Why: an incomplete image (an interrupted copy or download) is mounted without a message. Files past
+  its end are then too short or give read errors, which looks like a bug of DOSBox-X.
+- How: when an image has been mounted, read sector 16 of the file system. If it is an ISO 9660
+  volume descriptor (type 1, `CD001`), compare the size of the volume (32 bits at offset 80, in
+  sectors) with the end of the data track, and write a line to the log if the track is shorter.
+  - Allow 150 sectors: many complete images do not have the padding at the end of the file system
+    (Windows 98).
+  - With several sessions, look at the file system of the last one. Its size can count from the
+    start of the disc or of the session: use the end of the track counted from the start of the
+    disc, so that a complete image never gets the message.
+  - It should stay a message. The files that are there can be used.
+- Test: `src/tools/atapitest/cdshort.py` on `main-ai`, or cut 151 sectors from the end of an ISO file
+  that was made without padding (`genisoimage -no-pad`). 150 sectors must give no message.
+
+**Floppy drives: a 720 KB disk makes a 720 KB drive** (5bee89cbb, `src/ints/bios_disk.cpp`).
+- Why: the drive type of INT 13h AH=08h and of the CMOS (register 10h) comes from the disk in the
+  drive, and is 3 (720 KB) for 640 and 720 KB disks. Windows keeps the type from its start. Windows
+  XP takes type 3 for a 1.2 MB drive, steps two tracks at a time and cannot read 720 KB disks past
+  the first track, also not those inserted later.
+- How:
+  - Use type 4 (1.44 MB) for the 640 and 720 KB entries of `DiskGeometryList`.
+  - In `updateFloppyDPT()`, put at least 18 as the last sector of the track for such a drive if the
+    sectors have 512 bytes. AH=08h returns this table in ES:DI, and Windows XP takes the sectors per
+    track of 1.44 MB disks from it: with type 4 and 9 sectors it reads garbage from them.
+  - Leave the sectors in CL as they are, those of the disk. A real drive would say 18 there too, but
+    then `FORMAT` of MS-DOS 5.0 does not format 720 KB disks any more, also not with `/F:720`.
+- Test: `src/tools/floppytype/floppytype.py` on `main-ai`, and `FORMAT` of a 720 KB disk in DOS.
+- Seen with Windows XP on `main-ai`. There its floppy driver needed other changes of the floppy
+  controller first (7bf0e77fe), so on `master` this alone may not be enough for Windows XP.
+
 ### 7. DOS, IPX, save states, debugger and build
 
 **DOS: date but no time for a file extended with an FCB** (f4c83497c, `DOS_FCBIncreaseSize()`).
