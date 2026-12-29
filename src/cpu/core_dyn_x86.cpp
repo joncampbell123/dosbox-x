@@ -37,6 +37,7 @@
 
 #include "callback.h"
 #include "cpu.h"
+#include "control.h"
 #include "cpu_state.h"
 #include "debug.h"
 #include "logging.h"
@@ -51,11 +52,15 @@
 # define CACHE_TOTAL	(1024*1024*32)
 # define CACHE_PAGES	(2048)
 # define CACHE_BLOCKS	(256*1024)
+/* Windows 10 translated the same code again and again with 32 MB: eight times as much for a guest with a lot of memory */
+# define CACHE_LARGE_FACTOR	(8)
 #else
 # define CACHE_TOTAL	(1024*1024*8)
 # define CACHE_PAGES	(512)
 # define CACHE_BLOCKS	(64*1024)
+# define CACHE_LARGE_FACTOR	(1)
 #endif
+#define CACHE_LARGE_MEMORY	(256)		/* MB of guest memory above which the cache is larger */
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
 #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)
