@@ -2216,15 +2216,14 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->SetMinMax(-1,100000);
     Pint->Set_help( "I/O delay for 32-bit transfers. -1 to use default, 0 to disable.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pstring = secprop->Add_string("acpi", Property::Changeable::OnlyAtStart,"off");
     Pstring->Set_values(acpisettings);
-    Pstring->Set_help("ACPI emulation, and what version of the specification to follow.\n"
-            "WARNING: This option is very experimental at this time and should not be enabled unless you're willing to accept the consequences.\n"
-            "         Intended for use with ACPI-aware OSes including Linux and Windows 98/ME/2000/XP. This option will also slightly reduce available\n"
-            "         system memory to make room for the ACPI tables, just as real BIOSes do, and reserve an IRQ for ACPI functions.\n"
-            "         Choose the setting before you install Windows and keep it: Windows 2000/XP may not boot anymore when ACPI is turned on or\n"
-            "         off later. See also the \"bios date\" option.");
+    Pstring->Set_help("ACPI emulation, and what version of the specification to follow. For Linux and Windows 98 or later. Not used for PC-98.\n"
+            "1.0b or 2.0 is a good choice for Windows 98 to XP, 2.0 or later for Windows Vista and later, and Linux.\n"
+            "Choose the setting before you install Windows and keep it: Windows 2000/XP may not boot anymore when ACPI is turned on or\n"
+            "off later. See also the \"bios date\" option.\n"
+            "This option slightly reduces the available system memory to make room for the ACPI tables, just as real BIOSes do, and\n"
+            "reserves an IRQ for ACPI functions (see \"acpi sci irq\").");
 
     Pstring = secprop->Add_string("bios date", Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_help("Date of the system BIOS that the guest sees at F000:FFF5, as MM/DD/YY. Not used for PC-98.\n"
