@@ -830,11 +830,16 @@ bool CMscdex::ReadSectorsMSF(uint8_t subUnit, bool raw, uint32_t start, uint16_t
 #if !defined(OSFREE)
 // A program reads sectors itself. Copy protections do, and expect an error from sectors that are bad on the CD. The
 // sectors of files and directories are not checked: a changed image, such as a translated game, often has the wrong EDC.
+// Audio cannot be read as data either. The sectors in front of the one that fails are transferred. MSCDEX 2.23 with
+// ATAPICD.SYS does all of this too. A physical drive fails by itself.
 bool CMscdex::ReadProgramSectors(uint8_t subUnit, bool raw, uint32_t sector, uint16_t num, PhysPt data) {
 	if (subUnit>=numDrives) return false;
-	for (uint16_t i=0; i < num; i++) {
-		if (cdrom[subUnit]->SectorHasBadEDC(sector+i)) {
-			LOG(LOG_MISC,LOG_DEBUG)("MSCDEX: sector %lu is bad",(unsigned long)(sector+i));
+	const bool image = cdrom[subUnit]->class_id == CDROM_Interface::INTERFACE_TYPE::ID_IMAGE;
+	for (uint16_t i=0; image && i < num; i++) {
+		const bool audio = !raw && cdrom[subUnit]->GetSectorMode(sector+i) == 0;
+		if (audio || cdrom[subUnit]->SectorHasBadEDC(sector+i)) {
+			LOG(LOG_MISC,LOG_DEBUG)("MSCDEX: sector %lu is %s",(unsigned long)(sector+i),audio ? "audio" : "bad");
+			if (i != 0) ReadSectors(subUnit,raw,sector,i,data);
 			return dinfo[subUnit].lastResult = false;
 		}
 	}

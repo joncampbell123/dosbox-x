@@ -154,6 +154,10 @@ Next version:
     Weitek's own test and diagnostic programs accept both. The setting
     and cputype can be changed at run time. It works on all cores, but
     is slow with core=kvm.
+  - [AI] MSCDEX: a DOS program that reads sectors of an audio track as
+    data gets an error, as with Microsoft's MSCDEX, instead of the
+    audio. If a sector cannot be read, those in front of it are
+    transferred.
   - [AI] ATAPI and SCSI CD-ROM drives: a read that runs from a data
     track into an audio track no longer returns the audio as data. The
     sectors in front of the first one that cannot be read are

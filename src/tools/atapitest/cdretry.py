@@ -44,7 +44,7 @@ def main():
         env = dict(os.environ, WATCOM=watcom, INCLUDE=os.path.join(watcom, 'h'),
                    PATH=os.pathsep.join([os.path.join(watcom, 'binl64'), os.path.join(watcom, 'binl'), os.environ['PATH']]))
         subprocess.run(['wcl', '-bt=dos', '-ml', '-q', os.path.join(here, 'cdretry.c')], cwd=work, env=env, check=True)
-        bad = make_cd(work) + 2
+        bad = make_cd(work)[0] + 2
         conf = os.path.join(work, 'dosbox.conf')
         with open(conf, 'w') as f:
             f.write('[dosbox]\nmemsize=16\n[cpu]\ncore=%s\ncputype=pentium\n[midi]\nmpu401=none\nmididevice=none\n'
