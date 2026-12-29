@@ -1073,6 +1073,10 @@ Next version:
     The BIOS sets the interrupts of PCI devices and of ACPI to level. The
     ES1371 repeated the same fraction of a second, or did not play, in
     Windows 2000 and XP installed without ACPI.
+  - [AI] Dynamic core for x86 (dynamic_x86), 64-bit builds: the
+    translated code is about 12% smaller for guests with paging, because
+    a memory access has one check and one exit for page faults and other
+    exceptions. Windows 10 starts a little faster.
   - [AI] Dynamic core for x86 (dynamic_x86), 64-bit builds: with more
     than 256 MB of guest memory, the cache for translated code has 256
     MB instead of 32 MB. Windows 10 translated the same code again and

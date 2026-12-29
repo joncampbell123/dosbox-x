@@ -385,7 +385,7 @@ static INLINE void dyn_set_eip_last(void) {
 }
 
 
-enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault, coproc_exception, sti_irq};
+enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault, mem_exception, coproc_exception, sti_irq};
 
 
 static struct {
@@ -436,6 +436,12 @@ static BlockReturnDynX86 DynRunPageFault(uint32_t eip_add,uint32_t cycle_sub,uin
 	CPU_ExceptionCatchReset(EXCEPTION_PF, core_dyn.pagefault_faultcode);
 	dosbox_allow_nonrecursive_page_fault = saved_allow;
 	return BR_Normal;
+}
+
+/* a memory access failed: a page fault (core_dyn.pagefault) or another exception (cpu.exception) */
+static BlockReturnDynX86 DynRunMemException(uint32_t eip_add,uint32_t cycle_sub,uint32_t pf_restore,uint32_t dflags) {
+	if (core_dyn.pagefault) return DynRunPageFault(eip_add,cycle_sub,pf_restore,dflags);
+	return DynRunException(eip_add,cycle_sub,dflags);
 }
 
 #ifdef DYN_DEBUG_PAGEFAULT
@@ -614,6 +620,23 @@ static void dyn_check_pagefault(void) {
 	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
+/* after a memory access with one of the *_checked_pagefault functions (*_checked without paging): they
+ * return true in AL for a page fault too, so one check and one way out of the block do for both */
+static void dyn_check_mem_exception_al(void) {
+#if C_TARGETCPU == X86_64
+	dyn_check_bool_exception_al();
+	if (use_dynamic_core_with_paging) {
+		save_info[used_save_info-1].type=mem_exception;
+#ifdef DYN_DEBUG_PAGEFAULT
+		save_info[used_save_info-1].debug_message=decode.debug_message;
+#endif
+	}
+#else
+	if (use_dynamic_core_with_paging) dyn_check_pagefault();
+	dyn_check_bool_exception_al();
+#endif
+}
+
 static void dyn_save_stack_for_pagefault(void) {
 	gen_save_host(&core_dyn.pagefault_old_stack, DREG(ESP), 4);
 	decode.pf_restore.data.stack = 1;
@@ -753,6 +776,7 @@ static void dyn_fill_blocks(void) {
 				gen_return_fast(BR_Normal,true);
 				break;
 			case page_fault:
+			case mem_exception:
 				dyn_loadstate(&save_info[sct].state);
 				decode.cycles=save_info[sct].cycles;
 				dyn_save_critical_regs();
@@ -763,8 +787,11 @@ static void dyn_fill_blocks(void) {
 #ifdef DYN_DEBUG_PAGEFAULT
 				gen_call_function((void *)&DynDebugPageFault,"%Id%Ip",save_info[sct].eip_change,save_info[sct].debug_message);
 #endif
-				if (cpu.code.big) gen_call_function((void *)&DynRunPageFault,"%Id%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
-				else gen_call_function((void *)&DynRunPageFault,"%Iw%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
+				{
+				void * const func=save_info[sct].type==page_fault ? (void *)&DynRunPageFault : (void *)&DynRunMemException;
+				if (cpu.code.big) gen_call_function(func,"%Id%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
+				else gen_call_function(func,"%Iw%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
+				}
 				gen_return_fast(BR_Normal,true);
 				break;
 			case cycle_check:
@@ -1307,22 +1334,22 @@ static void dyn_stack_limit_check(DynReg * addr,const unsigned int size,const bo
 	dyn_seglimit_emit(addr,size,write,ss,(void*)&dyn_stack_limit_slow,(Bitu)size);
 }
 bool mem_unalignedreadw_checked_pagefault(const PhysPt address,uint16_t * const val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_unalignedreadw_checked(address, val);
 	});
 }
 bool mem_unalignedreadd_checked_pagefault(const PhysPt address,uint32_t * const val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_unalignedreadd_checked(address, val);
 	});
 }
 bool mem_unalignedwritew_checked_pagefault(const PhysPt address,uint16_t const val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_unalignedwritew_checked(address, val);
 	});
 }
 bool mem_unalignedwrited_checked_pagefault(const PhysPt address,uint32_t const val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_unalignedwrited_checked(address, val);
 	});
 }
@@ -1347,32 +1374,32 @@ static bool mem_writeb_checked_dcx64(PhysPt address, Bitu val) {
 }
 
 static bool mem_readd_checked_dcx64_pagefault(PhysPt address, uint32_t* dst) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return get_tlb_readhandler(address)->readd_checked(address, dst);
 	});
 }
 static bool mem_readw_checked_dcx64_pagefault(PhysPt address, uint16_t* dst) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return get_tlb_readhandler(address)->readw_checked(address, dst);
 	});
 }
 static bool mem_writed_checked_dcx64_pagefault(PhysPt address, Bitu val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return get_tlb_writehandler(address)->writed_checked(address, (uint32_t)val);
 	});
 }
 static bool mem_writew_checked_dcx64_pagefault(PhysPt address, Bitu val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return get_tlb_writehandler(address)->writew_checked(address, (uint16_t)val);
 	});
 }
 static bool mem_readb_checked_dcx64_pagefault(PhysPt address, uint8_t* dst) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return get_tlb_readhandler(address)->readb_checked(address, dst);
 	});
 }
 static bool mem_writeb_checked_dcx64_pagefault(PhysPt address, Bitu val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return get_tlb_writehandler(address)->writeb_checked(address, (uint8_t)val);
 	});
 }
@@ -1436,8 +1463,7 @@ static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=fal
 	x64gen.regs[reg_args[1]]->Clear();
 	gen_load_imm(ARG1_REG, (Bitu)dst->data);
 	gen_call_ptr(NULL, tmp);
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	dyn_check_mem_exception_al();
 	dyn_idle_slowread_mark();
 
 	dyn_synchstate(&callstate);
@@ -1484,8 +1510,7 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	gen_load_imm(ARG1_REG, (Bitu)(high?((uint8_t*)dst->data)+1:dst->data));
 	gendst->Clear();
 	gen_call_ptr((void*)(use_dynamic_core_with_paging ? mem_readb_checked_dcx64_pagefault : mem_readb_checked_dcx64));
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	dyn_check_mem_exception_al();
 	dyn_idle_slowread_mark();
 
 	dyn_synchstate(&callstate);
@@ -1585,8 +1610,7 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 	}
 	gen_load_arg_reg(1, val, dword ? "d":"w");
 	gen_call_ptr(NULL, tmp);
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	dyn_check_mem_exception_al();
 	dyn_synchstate(&callstate);
 	gen_fill_jump(jmp_loc);
 	if (cp_done) gen_fill_jump(cp_done);
@@ -1636,8 +1660,7 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	}
 	gen_load_arg_reg(1, val, high ? "h":"l");
 	gen_call_ptr((void*)(use_dynamic_core_with_paging ? mem_writeb_checked_dcx64_pagefault : mem_writeb_checked_dcx64));
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	dyn_check_mem_exception_al();
 
 	dyn_synchstate(&callstate);
 	gen_fill_jump(jmp_loc);
@@ -2193,8 +2216,7 @@ static void dyn_mov_ebib(void) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea();
 		gen_call_write(DREG(EA),decode_fetchb(),1);
-		if (use_dynamic_core_with_paging) dyn_check_pagefault();
-		dyn_check_bool_exception_al();
+		dyn_check_mem_exception_al();
 	} else {
 		gen_dop_byte_imm(DOP_MOV,&DynRegs[decode.modrm.rm&3],decode.modrm.rm&4,decode_fetchb());
 	}
@@ -2354,8 +2376,7 @@ static void dyn_mov_eviv(void) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea();
 		gen_call_write(DREG(EA),decode.big_op ? decode_fetchd() : decode_fetchw(),decode.big_op?4:2);
-		if (use_dynamic_core_with_paging) dyn_check_pagefault();
-		dyn_check_bool_exception_al();
+		dyn_check_mem_exception_al();
 	} else {
 		gen_dop_word_imm(DOP_MOV,decode.big_op,&DynRegs[decode.modrm.rm],decode.big_op ? decode_fetchd() : decode_fetchw());
 	}

@@ -224,7 +224,8 @@ static struct dyn_dh_fpu_struct {
 extern bool use_dynamic_core_with_paging;
 static bool dyn_translated_with_paging = false;	/* its value when the code in the cache was translated */
 
-#define DYN_PAGEFAULT_CHECK(x) { \
+/* runs x, which returns the result; a page fault sets core_dyn.pagefault and returns fault_result */
+#define DYN_PAGEFAULT_CHECK_RET(x,fault_result) { \
 	try { \
 		x; \
 	} catch (const GuestPageFaultException &pf) { \
@@ -232,23 +233,26 @@ static bool dyn_translated_with_paging = false;	/* its value when the code in th
 		core_dyn.pagefault = true; \
 		DYN_PF_LOG_MSG("Caught pagefault at %s:%d (%s)", __FILE__, __LINE__, __FUNCTION__); \
 	} \
-	return 0; \
+	return fault_result; \
 }
+#define DYN_PAGEFAULT_CHECK(x) DYN_PAGEFAULT_CHECK_RET(x,0)
+/* for the memory accesses: true for a page fault as for any other exception, see dyn_check_mem_exception_al() */
+#define DYN_PAGEFAULT_CHECK_MEM(x) DYN_PAGEFAULT_CHECK_RET(x,true)
 
 static INLINE bool mem_writeb_checked_pagefault(const PhysPt address,const uint8_t val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_writeb_checked(address, val);
 	});
 }
 
 static INLINE bool mem_writew_checked_pagefault(const PhysPt address,const uint16_t val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_writew_checked(address, val);
 	});
 }
 
 static INLINE bool mem_writed_checked_pagefault(const PhysPt address,const uint32_t val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_writed_checked(address, val);
 	});
 }
