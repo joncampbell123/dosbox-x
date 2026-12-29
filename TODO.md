@@ -2826,7 +2826,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     14:10, 11 million blocks, up to about 350 MB more memory of the host. Doom, Quake and Windows 98 (128 and 300 MB):
     no difference. dynamic_rec still has 32 MB.
   - [ ] 256 MB is still too small for Windows 10: 95% of the blocks were pushed out, and the 16384 code pages ran out
-    too. A block seems to take about 1 KB: smaller blocks would help more than a larger cache.
+    too. Smaller blocks would help more than a larger cache: a block had 1115 bytes on average for 5 instructions (16
+    bytes) of the guest, and 62% of that hardly ever runs (3 memory accesses per block, each with all of it):
+    - [x] One check and one exit for page faults and other exceptions of a memory access (dyn_check_mem_exception_al):
+      about 990 bytes, desktop after 6:55 instead of 7:26 minutes, started together.
+    - [ ] One slow path for the limit check and the access (now 117 + 151 bytes per block, and exits of 94 + 103 bytes):
+      estimated 150 to 200 bytes less.
+    - [ ] dyn_codepage_write_inline (94 bytes per block) as shared routines: estimated 80 bytes less.
   - [x] cycles=max is much slower than cycles=fixed 400000 here: desktop after 15:13 and 15:07 minutes instead of 8:09
     (256 MB cache). Left as it is (2026-12-28). While Windows starts it mostly runs new code, and then about 70000
     cycles are all the host can do; the 360000 are only for code that is already translated. The cut to a third in
