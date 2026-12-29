@@ -1000,3 +1000,8 @@ throttles the guest by duty cycle.
       failed), as expected if Windows uses the page right after it maps it
       again, without an exit in between.
     - Not tested: an image patched with patcher9x under load.
+- [ ] Linux 6.18 (pentium_iii, ACPI 2.0c, 256 MB, type=bt948 with a CD-ROM), 2026-12-29: 1 start printed nothing on the serial
+  console in 60 s (kernel with loglevel=1, so the test program had not got to its first line). It stopped before the driver of
+  the SCSI card used its ports; 1814 HLT, 9100 reads of port 61h, 9120 of the ACPI timer. Not seen in 175 other starts.
+  - Not the cause: INT3. The one that is counted is Linux's self-test (in most starts it runs on the emulated core), and
+    1562 of them at code that Linux was patching (sched_schedstats switched all the time) were passed on correctly.

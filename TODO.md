@@ -3485,8 +3485,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     ~/emu/dostest/box) are version 2 with one data track.
   - [x] Files beyond 4 GB of a DVD image had wrong data in DOS (32-bit positions on the disc in isoFile), and with UDF
     the position in the file was wrong after a read, 2026-12-28. Test: src/tools/isotest.
-  - [ ] READ(10) in the lead-out between two sessions fails with 3/11, READ
-    CD with 5/21; what real drives return is not known.
+  - [x] READ(10) in the lead-out between two sessions failed with 3/11, READ CD with 5/21: both 5/21 since 2026-12-29, with
+    the address in the INFORMATION field. MMC-1 (draft 10a) wants ILLEGAL REQUEST there, cdemu returns 5/21 too; what real
+    drives return is not known (5/64 is possible as well).
+  - [x] A READ that ran from a data track into an audio track returned the audio as data, without an error, 2026-12-29. Now a
+    data block ends in front of the first sector that cannot be read (`readable_sectors()` in ide.cpp), and the next one
+    fails: 5/64 for audio, 5/21 between sessions, 3/11 for a bad sector. Before, the good sectors of the same data block were
+    lost. Tests: src/tools/atapitest/cdtrack.py; Linux 6.18 on IDE, SATA and SCSI (test program in
+    ~/.cache/dosbox-x-ai-kvm-tools/cdgap); Windows 98 copies a file that ends with the last sector in front of an audio track.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
     (version 5, not compressed).
 
