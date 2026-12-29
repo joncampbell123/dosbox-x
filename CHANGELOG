@@ -1101,6 +1101,10 @@ Next version:
     again and took about twice as long to reach the desktop with
     dynamic_x86, and slightly longer with dynamic_rec. It uses up to
     about 350 MB more memory of the host.
+  - [AI] core=dynamic_rec on ARM64 hosts (Apple Silicon): the cache for
+    translated code has 64 MB instead of 32 MB if the guest has more
+    than 256 MB of memory. Windows 10 needed 13:23 instead of 15:04
+    minutes from start to power-off.
   - [AI] -time-limit: the time no longer starts over when the guest
     restarts, and loading a save state no longer changes it. A guest
     that crashed and restarted again and again was never stopped.

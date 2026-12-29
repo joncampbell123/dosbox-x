@@ -59,10 +59,13 @@ extern bool enable_fpu;
 # define CACHE_TOTAL	(1024*1024*32)
 # define CACHE_PAGES	(2048)
 # define CACHE_BLOCKS	(512*1024)
-/* A larger cache for a guest with a lot of memory (Windows 10), as in core_dyn_x86.cpp. ARM branches reach
- * 128 MB, for the cache and the helper functions together (dynamic_alloc_common.h): not more than 2 there */
+/* A larger cache for a guest with a lot of memory (Windows 10), as in core_dyn_x86.cpp. ARM64 branches reach
+ * 128 MB, for the cache and the helper functions together (dynamic_alloc_common.h): not more than 2 there.
+ * PowerPC branches reach 32 MB. */
 # if defined(__x86_64__) || defined(_M_X64)
 #  define CACHE_LARGE_FACTOR	(8)
+# elif defined(__aarch64__) || defined(_M_ARM64)
+#  define CACHE_LARGE_FACTOR	(2)
 # else
 #  define CACHE_LARGE_FACTOR	(1)
 # endif
