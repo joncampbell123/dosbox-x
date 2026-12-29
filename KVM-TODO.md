@@ -978,12 +978,17 @@ throttles the guest by duty cycle.
   AH=06h/0Bh), its registers are in the state too, and `DOS_FinishLostCall()` does it again when the nested call returns.
   Others (screen output, disk delays, a second nested call in the first) still fit in the same call only: SAVESTATE says so,
   and loading them outside of a nested call is refused, unless `forceloadstate=true`.
-- [ ] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
-  - Once "E_Exit: BIOS error: POST function called while in protected/vm86
+- [x] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
+  - [x] Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
     Not seen again in about 40 starts with the bridge, nor in as many without.
     Possibly the kernel stack overflow by nested timer interrupts at very few
     cycles found on 2026-12-22 (see EMU10K1-TODO.md, Windows 98 on a busy host).
+    Closed on 2026-12-29, reopen it if it comes back: 0 of 50 starts (26 with
+    the bridge), 0 of 18 with 6 machines on 2 host CPUs, 0 of 8 with 300 to 1000
+    cycles. The floor of the automatic cycles went from 200 to 2000 after it was
+    seen (3b22770b7). That this was the cause is not proven: few cycles alone did
+    not bring it back. 2 of the 68 starts did not shut down, see below.
   - [x] 3 of 64 starts (2 with the bridge, 1 without) had not shut down after
     150 s. **Not a DOSBox-X fault: a program crashes at the start, with the
     signature of Windows 98's missing TLB flush** (the image is not patched
