@@ -2812,7 +2812,22 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   the SMBIOS tables, and reads past its buffer if GetSystemFirmwareTable() returns 0 (setuperr.log: 0xc0000005).
 - SMBIOS 2.4 tables, BuildSMBIOSTable() in bios.cpp, option `smbios`. To check them: MEMDUMPBIN F000:0 10000 in the
   debugger, put 960 KB of zeros before it, `dmidecode -d file`. Linux 6.18 reads them too.
-- [ ] Not tested: 64-bit Windows 10, sound and network in Windows 10, other CPU cores, updates.
+- [x] Sound and network in Windows 10 (2026-12-28, the same installation, core=kvm), with its own drivers. [ne2000] card
+  type=rtl8139 (the only one of our cards that it has a driver for): 20 MB in each direction over TCP twice without a wrong
+  byte, 6 to 7.5 MB/s, 20 of 20 pings with 20000 bytes, no errors in netstat. [hdaudio] type=ich6: 20 s of playback are the
+  same as the wave file except for the first 10 ms, 5 s of recording at the same time without breaks.
+- [x] The same disk on the dynamic core (dynamic_x86, 2026-12-28): works, but slowly. cycles=max: no desktop after 22
+  and after 19:48 minutes. cycles=fixed 400000: 12:44 and 14:10 minutes (KVM about 1 minute). Network (with the 256 MB
+  cache below): no wrong byte, 1.4 to 3.7 MB/s, 20 of 20 large pings. Playback (32 MB) the same as the file except for
+  one gap of 23 ms when the recording stopped. Two causes:
+  - [ ] The code cache of 32 MB is far too small: in 7:40 minutes 69 million blocks were translated, nearly all of them
+    pushed out others. With 256 MB (16384 pages, 2048*1024 blocks) 11 million, and the desktop after 7:38 instead of 14:10
+    minutes, started at the same time; 340 MB more resident memory. That is still too small: 95% of the blocks were pushed
+    out. A block seems to take about 1 KB. Profile with 32 MB in the slow part: 30% translated code, about 60% translating.
+  - [ ] cycles=max settles at 30000 to 200000 cycles with a busy guest, although the core does at least 360000, and leaves
+    40% of the host time unused. Probably increaseticks(): each step that takes more than 15 ms cuts the cycles down to as
+    little as a third. Not proven.
+- [ ] Not tested: 64-bit Windows 10, the other CPU cores, updates, a real network.
 - [x] Windows 11 25H2 (64-bit only) did not boot (user, 2026-12-27). Its kernel looks for CMPXCHG16B, LAHF/SAHF in 64-bit
   mode and SSE4.2 in CPUID and uses POPCNT without looking, which the Opteron does not have (triple fault after the logo).
   New: cputype=core_i7, the first Core i7 (Nehalem). It has no AVX, and AMD's CPUs with SSE4.2 do. Setup starts with
@@ -2860,6 +2875,7 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - An installation of Windows 2000 without PCI bus gets it without a new Setup: expand pci.sys, pciide.sys, intelide.sys
   and pciidex.sys from driver.cab, set the Start value of pci, pciide and intelide to 0, and add *PNP0A03, PCI#CC_0601,
   PCI#CC_0101, PCI#VEN_8086&DEV_7110/7111 and Primary/Secondary_IDE_Channel to CriticalDeviceDatabase. Otherwise 7Bh.
+- [x] Windows 10 22H2 (32-bit): see "Windows 10 Setup".
 - [ ] Not tested: Windows 98 and XP, pcap and slirp.
 - [x] Linux (core=kvm, cputype=opteron, cycles=max) measured its TSC much too fast at the start ("Fast TSC calibration
   using PIT", 18 to 22 GHz on a host with 4 GHz, in 10 of 12 starts on an idle host). See "RDTSC" in KVM-TODO.md.
