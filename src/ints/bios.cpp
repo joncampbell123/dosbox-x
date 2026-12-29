@@ -11383,7 +11383,7 @@ static unsigned char *ACPI_MADT(unsigned char *w,unsigned char *f) {
 	static constexpr unsigned int madt_len = 36+8+8+12+10+10+6;
 	ACPISysDescTableWriter madt;
 
-	madt.begin(w,f,madt_len).setSig("APIC").setRev(ACPI_version >= 0x300 ? 2 : 1);
+	madt.begin(w,f,madt_len).setSig("APIC").setRev(ACPI_version >= 0x400 ? 3 : (ACPI_version >= 0x300 ? 2 : 1));
 	host_writed(w+36,LAPIC_DEFAULT_BASE);
 	host_writed(w+40,1); // PCAT_COMPAT: there is a pair of 8259 too
 	unsigned char *p = w+44;
@@ -11791,7 +11791,7 @@ void BuildACPITable(void) {
 		ACPI_buffer_global_lock = acpiptr2ofs(facs+0x10);
 		host_writed(facs+0x10,0); // global lock
 		host_writed(facs+0x14,0); // S4BIOS_REQ not supported
-		if (acpi2) facs[0x20] = 1; // version: with the 64-bit waking vector at 0x18
+		if (acpi2) facs[0x20] = ACPI_version >= 0x400 ? 2 : 1; // version: with the 64-bit waking vector at 0x18, 2 also with flags of the guest at 0x24
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACS at 0x%lx len 0x%lx",(unsigned long)acpiofs2phys( acpiptr2ofs( facs ) ),(unsigned long)facs_size);
 	}
 
@@ -12102,7 +12102,8 @@ private:
 				static const struct { const char *name; uint32_t version; } versions[] = {
 					{ "1.0",  0x100 }, { "1.0b", 0x10B },
 					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C },
-					{ "3.0",  0x300 }, { "3.0a", 0x30A }, { "3.0b", 0x30B }
+					{ "3.0",  0x300 }, { "3.0a", 0x30A }, { "3.0b", 0x30B },
+					{ "4.0",  0x400 }, { "4.0a", 0x40A }
 				};
 				for (const auto &v : versions) {
 					if (s == v.name) {
@@ -12119,7 +12120,7 @@ private:
 					}
 				}
 				if (ACPI_version == 0)
-					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. The newest one is acpi=3.0b",s.c_str());
+					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. The newest one is acpi=4.0a",s.c_str());
 			}
 		}
 
