@@ -722,8 +722,10 @@ cache stubs 4%. Candidates, largest first:
     time, 8%. 2 million random blits (all mixes, overlaps, scissors, 8/15/16/32 bpp) gave the same
     video memory as the pixel loop. Still pixel by pixel: color compare, video memory as the mix
     select, 4 bpp, the 8514/A and Mach8/Mach32, pattern fills, rectangle fills.
-  - [ ] Other waits of the BIOS and DOS that loop on CALLBACK_Idle() could use CALLBACK_IdleUntil()
-    too, where the end time is known: INT 10h (int10_char.cpp), dev_con.h (two).
+  - [x] The other waits of the BIOS and DOS with a known end time use CALLBACK_IdleUntil() too, 2026-12-29:
+    the beep (int10_char.cpp, dev_con.h for PC-98) and slow scrolling on PC-98 (dev_con.h). Host CPU time
+    for 40 beeps, 13.3 s: cycles=max 11.7 -> 0.6 s, 100000 cycles 8.3 -> 0.6, 3000 cycles 0.9 -> 0.6. Same
+    length, timer ticks and tone; also in V86 mode (EMM386) and with core=kvm (20 beeps: 6.3 -> 0.5 s).
   - [x] 32-bit x86 hosts, found with the 32-bit build of 2026-12-20: dynamic_rec crashed at MUL/IMUL
     of a dword since f8e8bfbf7 (stack cleanup of a fastcall helper), and dynamic_x86 did not check
     the segment limit of 64/80-bit FPU operands. Run src/tools/cputest/run.sh on a 32-bit build
