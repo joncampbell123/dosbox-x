@@ -1553,6 +1553,36 @@ static bool dyn_codepage_write_inline(int addr,int val,int tmp,int tmp2,unsigned
 	return true;
 }
 
+/* The same as a shared routine for these registers, made when it is needed first: nearly every write needs
+ * this code, few run it. The routine returns with the carry flag set when it has stored the value. */
+static bool dyn_codepage_write_shared(int addr,int val,int tmp,int tmp2,unsigned int size,bool high,uint8_t** done) {
+	static std::unordered_map<uint32_t,uint8_t*> routines;
+	static Bitu used=0;
+
+	const uint32_t key=(uint32_t)(addr | (val<<4) | (tmp<<8) | (tmp2<<12)) | (size<<16) | (high?0x80000u:0u);
+	uint8_t* &routine=routines[key];
+	if (!routine) {
+		if (used+128 > CACHE_SHARED) return dyn_codepage_write_inline(addr,val,tmp,tmp2,size,high,done);
+		uint8_t* const pos=cache.pos;
+		uint8_t* const start=cache.pos=cache_code_shared+used;
+		uint8_t* stored=nullptr;
+		if (!dyn_codepage_write_inline(addr,val,tmp,tmp2,size,high,&stored)) {
+			cache.pos=pos;
+			return false;
+		}
+		cache_addw(0xc3f8);			// clc; ret
+		gen_fill_jump(stored);
+		cache_addw(0xc3f9);			// stc; ret
+		used+=((Bitu)(cache.pos-start)+15u)&~(Bitu)15u;
+		cache.pos=pos;
+		routine=start;
+	}
+	cache_addb(0xe8);				// call routine
+	cache_addd((uint32_t)(routine-(cache.pos+4)));
+	*done=gen_create_branch_long(BR_B);
+	return true;
+}
+
 static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=false,bool stack=false) {
 	DynState callstate;
 	uint8_t tmp;
@@ -1594,7 +1624,7 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 	uint8_t* slow_jmp = gen_create_short_jump();
 	gen_fill_branch(nomap);
 	uint8_t* cp_done=nullptr;
-	dyn_codepage_write_inline(gendst->index,genval->index,tmp,tmp2,dword?4u:2u,false,&cp_done);
+	dyn_codepage_write_shared(gendst->index,genval->index,tmp,tmp2,dword?4u:2u,false,&cp_done);
 	gen_fill_short_jump(slow_jmp);
 
 	if (gendst->index != ARG0_REG) {
@@ -1606,7 +1636,7 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 	else dyn_access_call(dword ? (void*)&dyn_access_writed : (void*)&dyn_access_writew,limit);
 	dyn_synchstate(&callstate);
 	gen_fill_jump(jmp_loc);
-	if (cp_done) gen_fill_jump(cp_done);
+	if (cp_done) gen_fill_branch_long(cp_done);
 }
 
 static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=false) {
@@ -1653,7 +1683,7 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	}
 	gen_fill_branch(nomap);
 	uint8_t* cp_done=nullptr;
-	dyn_codepage_write_inline(gendst->index,genval->index,tmp,tmp2,1u,high,&cp_done);
+	dyn_codepage_write_shared(gendst->index,genval->index,tmp,tmp2,1u,high,&cp_done);
 	if (slow_jmp) gen_fill_short_jump(slow_jmp);
 
 	if (gendst->index != ARG0_REG) {
@@ -1665,7 +1695,7 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 
 	dyn_synchstate(&callstate);
 	gen_fill_jump(jmp_loc);
-	if (cp_done) gen_fill_jump(cp_done);
+	if (cp_done) gen_fill_branch_long(cp_done);
 }
 
 #endif

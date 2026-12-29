@@ -18,6 +18,7 @@
 
 #include <stdarg.h>
 #include <string.h>
+#include <unordered_map>
 
 #include "config.h"
 

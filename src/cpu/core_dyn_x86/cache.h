@@ -582,16 +582,27 @@ static uint8_t * cache_code_start_ptr=NULL;
 static uint8_t * cache_code=NULL;
 static uint8_t * cache_code_link_blocks=NULL;
 
+#if defined(__LP64__) || defined(_WIN64)
+/* room for the shared routines of dyn_codepage_write_shared, a multiple of the page size. They stay
+ * when the cache is reset */
+# define CACHE_SHARED	(65536)
+#else
+# define CACHE_SHARED	(0)
+#endif
+static uint8_t * cache_code_shared=NULL;
+
 static bool cache_initialized = false;
 
 #include "cpu/dynamic_alloc_common.h"
 
 static void cache_ensure_allocation(void) {
 	if (cache_code_start_ptr==NULL) {
-        cache_dynamic_common_alloc(CACHE_TOTAL*cache_factor+CACHE_MAXSIZE); /* sets cache_code_start_ptr/cache_code */
+        cache_dynamic_common_alloc(CACHE_TOTAL*cache_factor+CACHE_MAXSIZE+CACHE_SHARED); /* sets cache_code_start_ptr/cache_code */
  
 		cache_code_link_blocks=cache_code;
 		cache_code+=PAGESIZE_TEMP;
+		cache_code_shared=cache_code;
+		cache_code+=CACHE_SHARED;
 	}
 }
 
