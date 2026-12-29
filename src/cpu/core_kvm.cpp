@@ -1529,6 +1529,82 @@ static void KVM_KeepUp(uint64_t mark,uint64_t ran,cpu_cycles_count_t charged) {
 	}
 }
 
+/* KVM exits for each element of a REP OUTS (it batches REP INS) and enters the guest again for the next one: about 10 us
+ * for each word, 0.2 MB/s to a network card. After a few of them the rest is done here, up to the end of the page that the
+ * instruction reads from, while there is emulated time left, which the I/O delay takes. The guest has just used that page
+ * and the port, so neither can fault. The last element is left to KVM, which ends the instruction. */
+static void KVM_RepOut(void) {
+	struct kvm_run *run = kvm.run;
+	static uint64_t last_rip = 0,last_rcx = 0;
+	static unsigned int last_port = 0,times = 0;
+	if (!kvm.sync_regs || run->io.direction != KVM_EXIT_IO_OUT || run->io.count != 1) {
+		times = 0;
+		return;
+	}
+	const uint64_t rip = run->s.regs.regs.rip,rcx = run->s.regs.regs.rcx;
+	const unsigned int port = run->io.port,size = run->io.size;
+	if (rip == last_rip && port == last_port && rcx + 1u == last_rcx) times++;
+	else times = 0;
+	last_rip = rip;
+	last_rcx = rcx;
+	last_port = port;
+	if (times < 3 || (rcx & 0xffffu) < 8u || CPU_Cycles <= 0 || KVM_InLongMode()) return;
+	times = 0;
+
+	CPU_SyncRegisters(); /* finishes this element */
+	if (kvm.failed || (reg_flags & FLAG_TF) || reg_dx != port) return;
+
+	/* is it REP OUTS, or a loop with OUT? */
+	bool rep = false,a32 = cpu.code.big,o32 = cpu.code.big;
+	SegNames seg = ds;
+	uint8_t op = 0;
+	for (uint32_t i=0;i < 15;i++) {
+		if (mem_readb_checked((PhysPt)(SegPhys(cs) + reg_eip + i),&op)) return;
+		if (op == 0xF2 || op == 0xF3) rep = true;
+		else if (op == 0x66) o32 = !cpu.code.big;
+		else if (op == 0x67) a32 = !cpu.code.big;
+		else if (op == 0x26) seg = es;
+		else if (op == 0x2E) seg = cs;
+		else if (op == 0x36) seg = ss;
+		else if (op == 0x3E) seg = ds;
+		else if (op == 0x64) seg = fs;
+		else if (op == 0x65) seg = gs;
+		else break;
+	}
+	if (!rep || (op != 0x6E && op != 0x6F) || size != (op == 0x6E ? 1u : o32 ? 4u : 2u)) return;
+
+	const uint32_t mask = a32 ? 0xffffffffu : 0xffffu;
+	const uint32_t step = (uint32_t)(cpu.direction * (int)size);
+	uint32_t index = reg_esi & mask,count = reg_ecx & mask;
+	/* the element before this one, which the guest has read */
+	const uint32_t page = (uint32_t)(SegPhys(seg) + ((index - step) & mask)) >> 12u;
+	while (count > 1 && CPU_Cycles > 0) {
+		const uint32_t lin = (uint32_t)SegPhys(seg) + index;
+		if ((lin >> 12u) != page || ((lin + size - 1u) >> 12u) != page) break;
+		if (Segs.expanddown[seg] || index > mask - (size - 1u) || index + size - 1u > SegLimit(seg)) break;
+		if (size == 1) {
+			uint8_t v;
+			if (mem_readb_checked(lin,&v)) break;
+			IO_WriteB_Checked(port,v);
+		}
+		else if (size == 2) {
+			uint16_t v;
+			if (mem_readw_checked(lin,&v)) break;
+			IO_WriteW_Checked(port,v);
+		}
+		else {
+			uint32_t v;
+			if (mem_readd_checked(lin,&v)) break;
+			IO_WriteD_Checked(port,v);
+		}
+		index = (index + step) & mask;
+		count--;
+		CPU_Cycles--;
+	}
+	reg_esi = (reg_esi & ~mask) | index;
+	reg_ecx = (reg_ecx & ~mask) | count;
+}
+
 /* Run the instruction that KVM could not emulate on the normal core, which accesses MMIO
  * through the page handlers, then go on in KVM. Without KVM_CAP_EXIT_ON_EMULATION_FAILURE, KVM
  * has queued a #UD for the guest, which is taken back first. (Without the capability KVM exits
@@ -2714,6 +2790,7 @@ static Bits KVM_Run(void) {
 				kvm.io++;
 				kvm.pending = true;
 				KVM_HandleIO();
+				KVM_RepOut();
 				break;
 			case KVM_EXIT_MMIO:
 				kvm.mmio++;
