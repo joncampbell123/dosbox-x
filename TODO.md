@@ -3498,8 +3498,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     CD-ROM drive on USB is the ATAPI one and was right already (Linux on UHCI, EHCI and xHCI).
   - [x] MSCDEX, raw reads of data sectors that are not in the image as whole ones (ISO files, 2048 or 2336 bytes a sector, a
     pregap that is not in the image) failed, 2026-12-29. Now made up with the ATAPI drive's `CDROM_EncodeSector()`, the same
-    bytes as with Microsoft's MSCDEX on that drive. For 2336 bytes a sector neither uses the sub-header and ECC that the image
-    has. Test: src/tools/mscdextest/cdraw.py.
+    bytes as with Microsoft's MSCDEX on that drive. Test: src/tools/mscdextest/cdraw.py.
+  - [x] Raw reads of images with 2336 bytes a sector made up the sub-header, EDC and ECC that the image has: sectors of form 2
+    (2324 bytes of data, Video CD) were wrong, 2026-12-29. Now `ReadSector()` makes up only sync and header. The EDC of such
+    images is not checked: `SectorHasBadEDC()` looks at whole sectors only. Tests: atapitest/cdtrack.py, mscdextest/cdraw.py.
   - [x] MSCDEX, a cooked read past the end of the disc transferred the last sectors before the error, 2026-12-29. Now nothing, as
     with Microsoft's: the drive refuses the whole command. Test: cdbad.py, no known difference in these reads is left.
   - [ ] Not tested, no drive at hand: physical CD-ROM drives. `readable_sectors()` in ide.cpp and MSCDEX leave the checks to
