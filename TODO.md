@@ -3500,8 +3500,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     pregap that is not in the image) failed, 2026-12-29. Now made up with the ATAPI drive's `CDROM_EncodeSector()`, the same
     bytes as with Microsoft's MSCDEX on that drive. For 2336 bytes a sector neither uses the sub-header and ECC that the image
     has. Test: src/tools/mscdextest/cdraw.py.
-  - [ ] MSCDEX, still different from Microsoft's: a cooked read past the end of the disc transfers the last sectors before the
-    error (the drive refuses the whole command).
+  - [x] MSCDEX, a cooked read past the end of the disc transferred the last sectors before the error, 2026-12-29. Now nothing, as
+    with Microsoft's: the drive refuses the whole command. Test: cdbad.py, no known difference in these reads is left.
   - [ ] Not tested, no drive at hand: physical CD-ROM drives. `readable_sectors()` in ide.cpp and MSCDEX leave the checks to
     the drive, since each question about a track is a command to it.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
