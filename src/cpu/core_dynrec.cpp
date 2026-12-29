@@ -38,6 +38,7 @@
 #include "callback.h"
 #include "regs.h"
 #include "mem.h"
+#include "control.h"
 #include "cpu.h"
 #include "cpu_state.h"
 #include "debug.h"
@@ -58,11 +59,20 @@ extern bool enable_fpu;
 # define CACHE_TOTAL	(1024*1024*32)
 # define CACHE_PAGES	(2048)
 # define CACHE_BLOCKS	(512*1024)
+/* A larger cache for a guest with a lot of memory (Windows 10), as in core_dyn_x86.cpp. ARM branches reach
+ * 128 MB, for the cache and the helper functions together (dynamic_alloc_common.h): not more than 2 there */
+# if defined(__x86_64__) || defined(_M_X64)
+#  define CACHE_LARGE_FACTOR	(8)
+# else
+#  define CACHE_LARGE_FACTOR	(1)
+# endif
 #else
 # define CACHE_TOTAL	(1024*1024*8)
 # define CACHE_PAGES	(512)
 # define CACHE_BLOCKS	(128*1024)
+# define CACHE_LARGE_FACTOR	(1)
 #endif
+#define CACHE_LARGE_MEMORY	(256)		/* MB of guest memory above which the cache is larger */
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
 #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)

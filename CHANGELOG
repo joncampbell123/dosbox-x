@@ -1079,11 +1079,12 @@ Next version:
     page faults and other exceptions, and one slow path for the segment
     limit and the access; writes to pages with translated code use
     shared routines. Windows 10 starts faster.
-  - [AI] Dynamic core for x86 (dynamic_x86), 64-bit builds: with more
-    than 256 MB of guest memory, the cache for translated code has 256
-    MB instead of 32 MB. Windows 10 translated the same code again and
-    again and took about twice as long to reach the desktop. It uses up
-    to about 350 MB more memory of the host.
+  - [AI] Dynamic cores, 64-bit builds for x86 processors: with more than
+    256 MB of guest memory, the cache for translated code has 256 MB
+    instead of 32 MB. Windows 10 translated the same code again and
+    again and took about twice as long to reach the desktop with
+    dynamic_x86, and slightly longer with dynamic_rec. It uses up to
+    about 350 MB more memory of the host.
   - [AI] -time-limit: the time no longer starts over when the guest
     restarts, and loading a save state no longer changes it. A guest
     that crashed and restarted again and again was never stopped.

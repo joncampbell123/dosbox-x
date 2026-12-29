@@ -182,7 +182,7 @@ static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
 		return false;
 	}
 	// find a free CodePage
-	if (!cache.free_pages && cache.pages_made<CACHE_PAGES) {
+	if (!cache.free_pages && cache.pages_made<CACHE_PAGES*cache_factor) {
 		cache.free_pages=new CodePageHandlerDynRec();
 		cache.free_pages->next=nullptr;
 		cache.pages_made++;
