@@ -157,6 +157,8 @@ Next version:
   - [AI] CUE sheets: the files that a sheet names are looked for in the
     folder of the sheet first, then in the working directory. Another
     disc's file with the same name could be mounted without a message.
+  - [AI] The beep of the BIOS and DOS (character 07h) and slow scrolling
+    on PC-98 no longer use a whole host CPU while they wait.
   - [AI] CD images: a message in the log if the end of an image seems to
     be missing (its file system is more than 150 sectors longer), for
     all image formats. It was only there for MDF files without an MDS

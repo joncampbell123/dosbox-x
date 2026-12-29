@@ -74,8 +74,8 @@ static void PC98_ScrollDelay(const bool set_speed,const unsigned int times=1) {
     if (rounds <= 1 || CPU_CycleMax <= 0) return;
 
     const double ms = ((double)rounds * 2.0 * (double)times) / (double)CPU_CycleMax;
-    const double start = PIC_FullIndex();
-    while ((PIC_FullIndex() - start) < ms) CALLBACK_Idle();
+    const double endtime = PIC_FullIndex() + ms;
+    while (CALLBACK_IdleUntil(endtime));
 }
 extern bool CheckHat(uint8_t code);
 extern bool isDBCSCP();
@@ -1034,9 +1034,8 @@ private:
 				IO_Write(0x73,div>>8);
 				// enable speaker
 				IO_Write(0x35,IO_Read(0x35) & ~0x08);
-				double start,dur = BeepDuration();
-				start = PIC_FullIndex();
-				while ((PIC_FullIndex() - start) < dur) CALLBACK_Idle();
+				const double endtime = PIC_FullIndex() + BeepDuration();
+				while (CALLBACK_IdleUntil(endtime));
 				IO_Write(0x35,IO_Read(0x35) |  0x08);
 			}
 			else { /* Let INT 10h do it for us */
