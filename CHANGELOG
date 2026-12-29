@@ -867,6 +867,12 @@ Next version:
     after a disk change. A command to a drive without a disk now waits,
     as there are no index pulses, and Windows 98 says that the drive is
     not ready.
+  - [AI] A 3.5" floppy drive with a 640KB or 720KB disk in it is now
+    reported as a 1.44MB drive by INT 13h and the CMOS, not as a 720KB
+    drive. Windows takes the drive type when it starts: Windows XP could
+    then not read 720KB disks past their beginning, neither that disk
+    nor one inserted later. FORMAT of DOS works as before. Test:
+    src/tools/floppytype.
   - [AI] An empty floppy drive (IMGMOUNT 0 empty) is now reported as a
     1.44MB drive by INT 13h and the CMOS, not as no drive. Windows 2000
     and XP did not have a drive A: if it was empty when they started.
