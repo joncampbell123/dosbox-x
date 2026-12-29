@@ -2820,10 +2820,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   and after 19:48 minutes. cycles=fixed 400000: 12:44 and 14:10 minutes (KVM about 1 minute). Network (with the 256 MB
   cache below): no wrong byte, 1.4 to 3.7 MB/s, 20 of 20 large pings. Playback (32 MB) the same as the file except for
   one gap of 23 ms when the recording stopped. Two causes:
-  - [ ] The code cache of 32 MB is far too small: in 7:40 minutes 69 million blocks were translated, nearly all of them
-    pushed out others. With 256 MB (16384 pages, 2048*1024 blocks) 11 million, and the desktop after 7:38 instead of 14:10
-    minutes, started at the same time; 340 MB more resident memory. That is still too small: 95% of the blocks were pushed
-    out. A block seems to take about 1 KB. Profile with 32 MB in the slow part: 30% translated code, about 60% translating.
+  - [x] The code cache of 32 MB was far too small: in 7:40 minutes 69 million blocks were translated, nearly all of them
+    pushed out others; 30% of the time in translated code, about 60% translating. Now 256 MB (CACHE_LARGE_FACTOR) for
+    guests with more than 256 MB of memory on 64-bit hosts: desktop after 7:38 and 8:09 minutes instead of 12:44 and
+    14:10, 11 million blocks, up to about 350 MB more memory of the host. Doom, Quake and Windows 98 (128 and 300 MB):
+    no difference. dynamic_rec still has 32 MB.
+  - [ ] 256 MB is still too small for Windows 10: 95% of the blocks were pushed out, and the 16384 code pages ran out
+    too. A block seems to take about 1 KB: smaller blocks would help more than a larger cache.
   - [ ] cycles=max settles at 30000 to 200000 cycles with a busy guest, although the core does at least 360000, and leaves
     40% of the host time unused. Probably increaseticks(): each step that takes more than 15 ms cuts the cycles down to as
     little as a third. Not proven.
