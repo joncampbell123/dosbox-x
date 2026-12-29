@@ -1943,7 +1943,7 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 The setting decides which version of the specification is emulated, so
 everything the guest can see has to follow it (ACPI_version, 100h = 1.0,
 10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c, 300h to 30Bh = 3.0 to 3.0b,
-400h and 40Ah = 4.0 and 4.0a). 1.0 and 1.0b differ only in the log so
+400h and 40Ah = 4.0 and 4.0a, 500h, 50Ah and 600h = 5.0, 5.0a and 6.0). 1.0 and 1.0b differ only in the log so
 far, and so do 2.0 to 2.0c.
 
 Reference: `apis/acpi` in the decomp-doc repository, compiled from every
@@ -1972,8 +1972,19 @@ table, field, flag, object and AML opcode.
   Windows 98 to XP see the new version of the FACS, nothing else is new for them
   without an APIC; not tested with 4.0. Tested as 3.0 above: ACPITEST, Linux (4.0 on
   KVM, 4.0a on dynamic_x86), Windows 10 and the first page of Windows 7 Setup (4.0a).
-- [ ] 5.0 and later. Until a version is done, selecting it leaves ACPI off and
-  logs a warning. 5.0 has a longer FACP (268 bytes, revision 5).
+- [x] 5.0, 5.0a and 6.0 (2026-12-29): FACP revision 5 with 268 bytes, or 6 with 276. The
+  new fields are zero: the sleep registers are for machines without the PM1 registers,
+  the hypervisor name is for hypervisors. MADT and FACS as in 4.0.
+- [x] The access size in the register descriptions (GAS) of the FACP was 0, undefined. It
+  is set from 3.0 on, 2.0 has no such field. With a FACP of revision 5 or later the HAL
+  of Windows 10 takes 0 as byte access, too small for PM1 (hal.dll 22H2, C0000001h). It
+  then never sets up the 8259, whose timer interrupt arrives as vector 8: bug check 7Fh,
+  a "double fault", in an endless loop at the logo (4 of 4 starts). Windows 7 Setup and
+  Linux do not mind.
+  Tested with that: ACPITEST on normal, both dynamic cores and KVM; Linux 3.0b, 5.0 and
+  6.0 (KVM), 5.0a (dynamic_x86); Windows 10 with 4.0a, 5.0 and 6.0 (KVM, HPET) starts
+  and powers off; first page of Windows 7 Setup with 6.0. Not tested: Windows 8, 8.1, 11,
+  and Windows 98 to XP with 3.0 and later.
 - With 2.0 there are two FACPs: the RSDT has the one of ACPI 1.0 (116 bytes), the
   XSDT the one of 2.0 (244 bytes). Keep that for later versions. The HAL of Windows
   2000 copies the FACP of the RSDT with the length in its header into a global of
