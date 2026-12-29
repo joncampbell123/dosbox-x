@@ -2011,9 +2011,11 @@ table, field, flag, object and AML opcode.
 - [x] The link devices are fixed to the IRQ of dosbox.conf. Real ones
   (_PRS/_SRS/_DIS on the PIRQ registers) are not needed, no more than the PIRQ
   registers themselves (see "The PIRQ registers of the bridge").
-- [ ] Put the registers where the chipset has them when PIIX4 is emulated:
-  the PIIX4 power management function (8086:7113) with its PMBASE register.
-  Only the PIIX4 IDE function (7111) exists now.
+- Not planned (user, 2026-12-29): the registers where the chipset has them when
+  PIIX4 is emulated, with the power management function (8086:7113) and its PMBASE
+  register. No guest is known to need it: Windows and Linux take the addresses from
+  the FACP, and in Linux 6.18 only a quirk (reserves the ports) and the SMBus
+  driver look for that function.
 - [x] No duplicate devices: the PnP BIOS reports the same motherboard devices
   as the DSDT, but Windows 98, 2000 and XP list each of them once.
 - [x] How each version decides to use ACPI: Windows 98 setup needs
