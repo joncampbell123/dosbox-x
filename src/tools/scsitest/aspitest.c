@@ -161,6 +161,7 @@ static u32 wrong_words(void far *p,u32 first,u16 n) {
 
 /********************************************************** posting */
 static volatile u16 posts,post_flags,chain_left;
+static int buslogic;				/* BTDOSM.SYS: does not post a command that was aborted */
 static struct srb far * volatile post_srb[16];
 
 static void __far __cdecl __loadds __saveregs post(struct srb far *s) {
@@ -230,6 +231,7 @@ int main(void) {
 	check("one host adapter",b[8],1);
 	check("its SCSI ID",b[9],7);
 	string16("manager",b+10); string16("adapter",b+26);
+	buslogic = !_fmemcmp(b+10,"BL ASPI",7);
 	say("info  parameters");
 	for (i=0;i < 16;i++) say(" %02X",b[42+i]);
 	say("\n");
@@ -411,7 +413,7 @@ int main(void) {
 	aspi(q);
 	check("abort: status",q->status,1);
 	wait(s);
-	wait_posts(1);
+	if (!buslogic || s->status != 2) wait_posts(1);
 	say("info  the aborted command: status %X, adapter %X, target %X, %u posts\n",s->status,s->hastat,s->tstat,posts);
 	_fmemset(q,0,sizeof(*q)); q->cmd = 3; *(struct srb far * far *)((u8 far *)q + 8) = s;
 	aspi(q);

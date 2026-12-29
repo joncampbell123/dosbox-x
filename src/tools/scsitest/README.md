@@ -12,9 +12,15 @@ without a page list, and interrupts.
 `disk1520pnp` is the Plug & Play card: the program finds it with the ISA Plug & Play protocol, moves it to other
 resources, and moves the data with the 32-bit data port of the AIC-6360.
 
+`bt948.c` tests the BusLogic BT-948: the PCI configuration space, the registers in I/O space, in memory and at the ISA
+address, the adapter commands that the AHA-1542 does not have, mailboxes with 32-bit addresses, data above 16 MB, long
+scatter/gather lists and strict round robin. `--test disk1542 --type bt948` tests its mode with the structures of the
+AHA-1542.
+
 `aspitest.c` tests an ASPI manager under DOS: the one built into DOSBox-X (`aspi` in the [scsi] section), or with
-`--driver FILE` Adaptec's ASPI4DOS.SYS (`--type aha1542b`, the default) or ASPI2DOS.SYS (`--type aha1520`). What the
-managers may do differently is printed as "info", so the outputs can be compared.
+`--driver FILE` Adaptec's ASPI4DOS.SYS (`--type aha1542b`, the default) or ASPI2DOS.SYS (`--type aha1520`), or
+BusLogic's BTDOSM.SYS (`--type bt948`). What the managers may do differently is printed as "info", so the outputs can
+be compared.
 
 `aspiwin.c` is the same in short for Windows 3.1 (WINASPI.DLL). It is not run by the script: the build and the start are
 in the file. It needs a Windows with WINASPI.DLL and VASPID.386, and the CD-ROM image that `scsitest.py --keep` leaves.
@@ -22,7 +28,7 @@ in the file. It needs a Windows with WINASPI.DLL and VASPID.386, and the CD-ROM 
 `scsitest.py` builds one of them with Open Watcom, makes a CD-ROM image with known contents and an empty hard
 disk image, and runs the program in DOSBox-X without a window:
 
-    scsitest.py [--test aspi|cdrom|disk1542|disk1520|disk1520pnp|disk974] [--core normal|dynamic|kvm] [--savestate]
+    scsitest.py [--test aspi|cdrom|disk1542|disk1520|disk1520pnp|disk974|bt948] [--core normal|dynamic|kvm] [--savestate]
                 [--type CARD] [--driver FILE] [--timeout SECONDS]
 
 `--savestate` saves a state while the program moves a lot of data and loads it again (needs a build with the

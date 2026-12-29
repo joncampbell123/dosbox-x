@@ -6252,7 +6252,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
     {
-        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", "am53c974", nullptr };
+        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", "am53c974", "bt948", nullptr };
         Pstring->Set_values(scsitypes);
         Pstring->SetBasic(true);
     }
@@ -6270,7 +6270,11 @@ void DOSBOX_SetupConfigSections(void) {
             "            [cpu] section).\n"
             "  am53c974: AMD PCscsi, a PCI bus master. Windows 98, 2000 and XP detect it by themselves, during their\n"
             "            installation too, and come with a driver, as does Linux. Needs the PCI bus (enable pci bus in the\n"
-            "            [dosbox] section). Not available in PC-98 mode. The card's BIOS is not emulated.");
+            "            [dosbox] section). Not available in PC-98 mode. The card's BIOS is not emulated.\n"
+            "  bt948: BusLogic BT-948, a PCI bus master that carries out whole commands, like the aha1542b but without its limit\n"
+            "            of 16 MB. Windows 98 and 2000 and Linux (BusLogic) come with a driver for it, the driver for DOS is\n"
+            "            BTDOSM.SYS. Windows XP has none. Needs the PCI bus. Not available in PC-98 mode. The card's BIOS is not\n"
+            "            emulated.");
 
     Pstring = secprop->Add_string("aspi",Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_values(truefalseautoopt);
@@ -6291,7 +6295,9 @@ void DOSBOX_SetupConfigSections(void) {
             "  aha1542b: 330, 334 (default), 230, 234, 130 or 134. The real card's default is 330, which the MPU-401 MIDI\n"
             "            interface uses too.\n"
             "  aha1520, aha1520pnp: 340 (default) or 140.\n"
-            "  am53c974: always the default, the guest can move the card.");
+            "  am53c974: always the default, the guest can move the card.\n"
+            "  bt948: 0 for the PCI address only, which the guest can move. With one of the addresses of the aha1542b the card\n"
+            "            is there too, for drivers that look for a card on the ISA bus.");
 
     Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
     {
