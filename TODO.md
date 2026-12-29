@@ -1999,7 +1999,7 @@ table, field, flag, object and AML opcode.
 - The word and dword address space descriptors have a length field in every
   version. The layout in the text of 1.0 has none, but its size for the word
   descriptor (13) includes it. Without it Windows 2000 and XP stop with A5h.
-- [ ] Table layouts per version:
+- [x] Table layouts per version:
 
   | `acpi=`      | RSDP revision | Root tables | FADT revision, length |
   |--------------|---------------|-------------|-----------------------|
@@ -2010,8 +2010,8 @@ table, field, flag, object and AML opcode.
   | 5.0, 5.0a    | 2             | RSDT + XSDT | 5, 268                |
   | 6.0          | 2             | RSDT + XSDT | 6.0, 276              |
 
-- [ ] FADT flags and fields only from the version that added them: DCK_CAP
-  1.0b, the reset register and the 64-bit X_ fields 2.0 (done), and so on.
+- [x] FADT flags and fields only from the version that added them: DCK_CAP
+  1.0b, the reset register and the 64-bit X_ fields 2.0, and so on.
 - [ ] AML: the writer must not emit opcodes that the selected version does not
   have (the opcode enums in bios.cpp already note the version). DSDT revision
   1 means 32-bit integers, 2 means 64-bit ones (2.0).
@@ -2150,8 +2150,8 @@ table, field, flag, object and AML opcode.
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
   the normal, dynamic and KVM cores.
-- [ ] When this works, remove the "very experimental" warning from the
-  `acpi` help text and decide whether the default should change.
+- [x] The "very experimental" warning is gone from the `acpi` help text,
+  2026-12-29. The default stays `off`.
 
 
 # S3 emulation
@@ -3505,7 +3505,7 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # SCSI host adapter emulation ([scsi])
 
-An Adaptec AHA-1542B, an AHA-1520 (AIC-6260) or an AMD Am53C974 with CD-ROM drives and hard disks
+An Adaptec AHA-1542B, an AHA-1520 (AIC-6260), an AMD Am53C974 or a BusLogic BT-948 with CD-ROM drives and hard disks
 (src/hardware/scsi.cpp, issue #4837). The drives are those of ide.cpp, on IDE
 controllers without registers.
 
@@ -3527,7 +3527,22 @@ controllers without registers.
     SRB command 7Fh, routines for protected mode, INT 2Fh AX=1605h, 1683h and 1685h.
 - [ ] ASPI, left: scatter/gather and the residual length (neither driver above has them, later ones do), CDBs longer than
   12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups 3.11 (not tested).
-- [ ] BusLogic cards, which are close to the AHA-1542.
+- [x] type=bt948: BusLogic BT-948, PCI 104B:1040 (slot 11, I/O D900h, memory F0300000h), 2026-12-29. A narrow card with
+  firmware 5.07B: it has the 8 SCSI IDs of our bus, and all BusLogic drivers below know it. `iobase` gives it an ISA
+  address too (off by default, as on the real card). A subclass of the AHA-1542 in scsi.cpp.
+  - Tests: `scsitest.py --test bt948` and `--test disk1542 --type bt948`, all cores, save states.
+  - Linux 6.18 (BusLogic.c; KVM and dynamic_x86): 48 MB written and read by three programs at once with the CD-ROM.
+  - Windows 98 finds it and installs BUSLOGIC.MPD; 20 MB to and from the SCSI disk and the 71 CAB files of its CD compare
+    equal (KVM and dynamic_x86).
+  - Windows 2000 Setup from its four floppies, ACPI 1.0b, KVM: finds the empty SCSI disk and reads the SCSI CD, stopped at
+    the license. Windows XP has no driver for the card.
+  - DOS: BTDOSM.SYS 4.32a, `scsitest.py --test aspi --type bt948 --driver BTDOSM.SYS`. It does not post an aborted command.
+- [ ] BT-948, not emulated or not tested: target mode, SCAM, commands 03h and 83h (a SCSI command without a mailbox), the
+  BIOS, Windows NT 3.1 to 4.0 (they would need `iobase=330`), a complete installation of Windows 2000. The revision, the
+  size of the memory space (4 KB) and the checksum of the AutoSCSI settings are assumptions, no document was at hand.
+- [ ] Windows 98, not related to SCSI: CHOICE.COM hangs in a DOS box if a key that is not in its list is pressed while it
+  waits (`choice /c:y /t:y,25`, three Enter keys by AUTOTYPE; 4 of 4 starts, KVM and dynamic_x86). Windows runs on.
+  Without the key it ends by itself (2 of 2). Not known whether a real PC does the same: the beep may be the reason.
 - [x] The Drive menu has entries for CD-ROM drives without a drive letter on SCSI,
   SATA and USB too, 2026-12-27 (`IDE_MenuPlaces()` in ide.cpp), with the four
   commands that such a drive can have. A new image (menu, `IMGMOUNT ... -replace`)
