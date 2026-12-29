@@ -5106,6 +5106,58 @@ READ(12) in `src/hardware/ide.cpp`).
 - Seen with Windows XP on `main-ai`. There its floppy driver needed other changes of the floppy
   controller first (7bf0e77fe), so on `master` this alone may not be enough for Windows XP.
 
+**Floppy controller: Windows 98 overwrites the boot sector of the disk** (7bf0e77fe,
+`src/ints/bios_int13.cpp`, `src/hardware/floppy.cpp`, `src/dosbox.cpp`).
+- Seen on `master` (build of 04e7e2f35, 2026-12-29) with `enable=true` in `[fdc, primary]`: Windows 98
+  starts, and sector 0 of the disk in drive A: then has the interrupt vectors in it. After that
+  `dir a:` did not finish within four minutes. `int13fakev86io=true` makes no difference: the floppy
+  controller reads that setting but nothing uses it. With `enable=false`, the default, the disk is safe
+  and files can be copied from it.
+- Why: the 32-bit floppy driver (HSFLOP.PDR) has to find out which BIOS drive belongs to the
+  controller. It traps the digital output register (3F2h) and calls INT 13h AH=03h, a write, in
+  virtual 8086 mode. A BIOS turns the motor on first. The driver sees that port write, takes the drive
+  from its bits and leaves the BIOS call for good, so nothing is written. DOSBox-X does the disk access
+  without any port write, so the write is carried out.
+- How:
+  - For AH=02h to 05h on a floppy drive that is assigned to the controller, called in virtual 8086
+    mode, let guest code write the digital output register before the disk access: motor of the drive
+    on, DMA and interrupt enabled, not in reset, drive selected.
+  - It cannot be a nested call into the guest as for the hard disk (`int13fakev86io` of the IDE
+    controller), because the driver never returns to it. Continue the INT 13h at a second callback
+    instead: a few bytes of code that save AX and DX, do the OUT, restore them, and then call the
+    normal handler. Allocate that callback in a way that does not change the numbers of the others,
+    save states depend on them.
+  - Make `int13fakev86io` of `[fdc, primary]` do this, and turn it on by default: without it the disk
+    is damaged. With it off, `main-ai` overwrites the boot sector too.
+- Test: put a copy of a 1.44 MB image into A:, start Windows 98 and compare sector 0 with the original.
+  Only 8 bytes at offset 3 may differ: Windows writes an identification there.
+- Until this is fixed, a warning in the help text of `enable` would help.
+
+**Floppy controller: what the drivers of Windows need besides that** (7bf0e77fe,
+`src/hardware/floppy.cpp`, `src/ints/imagedisk_emptydrive.cpp`).
+- These were found on `main-ai`, where the controller had been rewritten before (timing, multi-track
+  transfers, data rates). `master` has the simpler one. By its code it has all of the points below, but
+  they were not tried there, and there may be more.
+- The sector number in the result of a read or write: `master` returns the first sector of the
+  command. By the data sheet (82077AA, table 5-6) it is the one after the last sector transferred, and
+  1 if that was the end of track sector of the command. Windows 2000/XP (FLPYDISK.SYS) always gives the
+  last sector it transfers as the end of track, and takes anything but 1 for an error.
+- Multi-track transfers (bit 7 of the command, a TODO in the code): after the last sector of side 0
+  go on with sector 1 of side 1. `master` starts again with sector 1 of the same side.
+- Failed commands: the interrupt code in ST0 (bits 7 and 6) has to be 01 (abnormal termination).
+  `master` returns 10, which means an invalid command.
+- Data rate: writes to 3F7h (and 3F4h) are ignored. Windows finds out what disk is in the drive by
+  trying the data rates, so a read at the wrong one has to fail: 500 kbit/s for 1.2 and 1.44 MB, 250 or
+  300 for 360 and 720 KB, 1000 for 2.88 MB disks. Exception: OS/2 1.0 reads 1.44 MB disks at
+  250 kbit/s. Allow that until the guest has read such a disk at 500 kbit/s that it selected itself
+  (not INT 13h).
+- No disk in the drive: a controller waits for index pulses, which do not come. Do not end the command,
+  so that the guest runs into its timeout and says that the drive is not ready.
+- An empty drive (`IMGMOUNT 0 empty`) has BIOS drive type 0, which means no drive. Windows 2000/XP then
+  has no drive A: until it is restarted. Return 4 (1.44 MB), as its geometry says.
+- Test: Windows XP Setup from the CD, Recovery Console (`R`): `dir a:` and `more` of a file near the end
+  of the disk, with 1.44 MB and 720 KB disks, also after a disk change. OS/2 1.0 still has to start.
+
 ### 7. DOS, IPX, save states, debugger and build
 
 **DOS: date but no time for a file extended with an FCB** (f4c83497c, `DOS_FCBIncreaseSize()`).
