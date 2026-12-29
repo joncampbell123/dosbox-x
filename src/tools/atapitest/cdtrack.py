@@ -178,6 +178,10 @@ def test(a, work, exe, iso, fmt):
     for l, n, good, sense in runs:
         want.append(result('READ', l, b''.join(d.user[l:l + good])).replace(':', '+%d:' % n) + (', sense %s at %d' % (sense, l + good) if sense else ''))
     want.append('DONE')
+    other = os.path.join(work, 'other') # the working directory: files of another disc with the same names
+    os.mkdir(other)
+    for name in ('cd.bin', 'cd2.bin'):
+        with open(os.path.join(other, name), 'wb') as f: f.write(b'\x99' * 3000000)
     conf = os.path.join(work, 'dosbox.conf')
     with open(conf, 'w') as f:
         f.write('[dosbox]\nmemsize=16\n[cpu]\ncputype=pentium\n[midi]\nmpu401=none\nmididevice=none\n'
@@ -186,7 +190,7 @@ def test(a, work, exe, iso, fmt):
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     with open(os.path.join(work, 'log'), 'w') as log:
         subprocess.run([os.path.abspath(a.dosbox), '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch',
-                        '-time-limit', '30'], cwd=work, env=env, stdout=log, stderr=log, timeout=60)
+                        '-time-limit', '30'], cwd=other, env=env, stdout=log, stderr=log, timeout=60)
     got = []
     if os.path.exists(os.path.join(work, 'OUT.TXT')):
         with open(os.path.join(work, 'OUT.TXT')) as f: got = f.read().splitlines()

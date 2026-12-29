@@ -154,6 +154,9 @@ Next version:
     Weitek's own test and diagnostic programs accept both. The setting
     and cputype can be changed at run time. It works on all cores, but
     is slow with core=kvm.
+  - [AI] CUE sheets: the files that a sheet names are looked for in the
+    folder of the sheet first, then in the working directory. Another
+    disc's file with the same name could be mounted without a message.
   - [AI] MSCDEX: a DOS program that reads sectors of an audio track as
     data gets an error, as with Microsoft's MSCDEX, instead of the
     audio. If a sector cannot be read, those in front of it are

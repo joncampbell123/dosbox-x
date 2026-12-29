@@ -2296,16 +2296,17 @@ bool CDROM_Interface_Image::HasAudioTrack(void) const
 
 bool CDROM_Interface_Image::GetRealFileName(string &filename, string &pathname) const
 {
-	// check if file exists
 	struct stat test;
-	if (stat(filename.c_str(), &test) == 0) {
-		return true;
-	}
 
-	// check if file with path relative to cue file exists
+	// check if file with path relative to cue file exists, before the working directory: another
+	// disc's file with the same name, track01.bin for example, can be there
 	string tmpstr(pathname + "/" + filename);
 	if (stat(tmpstr.c_str(), &test) == 0) {
 		filename = tmpstr;
+		return true;
+	}
+	// check if file exists (a full path, or relative to the working directory)
+	if (stat(filename.c_str(), &test) == 0) {
 		return true;
 	}
 	// finally check if file is in a dosbox local drive
@@ -2338,14 +2339,14 @@ bool CDROM_Interface_Image::GetRealFileName(string &filename, string &pathname) 
 		if (copy[i] == '\\') copy[i] = '/';
 	}
 
-	if (stat(copy.c_str(), &test) == 0) {
-		filename = copy;
-		return true;
-	}
-
 	tmpstr = pathname + "/" + copy;
 	if (stat(tmpstr.c_str(), &test) == 0) {
 		filename = tmpstr;
+		return true;
+	}
+
+	if (stat(copy.c_str(), &test) == 0) {
+		filename = copy;
 		return true;
 	}
 #endif

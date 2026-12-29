@@ -26,7 +26,8 @@ two sessions, `mdsx-` and `mdfx-` are split into .mdf, .md1 and .md2, in the mid
 sectors (CHD pads them). `cdtrack.c` reads the table of contents and sectors at the start and end of each track with READ(10)
 and READ CD, which have to be those of the disc; a bad sector has to fail if the image has whole sectors. Reads of
 several sectors that run into the bad sector or into the audio track have to return the sectors in front of it and then the
-error with its address, and one between the two sessions has to fail with 5/21h. Takes about 10 seconds.
+error with its address, and one between the two sessions has to fail with 5/21h. The working directory has other files with the
+names that are in the CUE sheet: those next to the sheet have to be used. Takes about 10 seconds.
 
 ## Another image in the drive
 
