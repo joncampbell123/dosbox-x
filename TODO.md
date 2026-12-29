@@ -3536,9 +3536,15 @@ controllers without registers.
     equal (KVM and dynamic_x86).
   - Windows 2000 Setup from its four floppies, ACPI 1.0b, KVM: finds the empty SCSI disk and reads the SCSI CD, stopped at
     the license. Windows XP has no driver for the card.
+  - Windows NT 3.1 Advanced Server with `iobase=330` (KVM) and 334 (dynamic_x86), 2026-12-29: BUSLOGIC.SYS finds the card,
+    complete installation from the SCSI CD to the SCSI disk, starts from it, also after the cores were swapped. The 206 files
+    of the text mode part, a copy of I386 (1211 files, 30 MB) and a 16 MB file compare equal; shuts down.
+    With `iobase=0` its loader does not find the disk ("Could not read from the selected boot disk").
+    fsck reports a cluster chain that is too long for WINNT\NETLOGON.CHG, the same one on both: a file that NT allocates in
+    advance, probably not our matter.
   - DOS: BTDOSM.SYS 4.32a, `scsitest.py --test aspi --type bt948 --driver BTDOSM.SYS`. It does not post an aborted command.
 - [ ] BT-948, not emulated or not tested: target mode, SCAM, commands 03h and 83h (a SCSI command without a mailbox), the
-  BIOS, Windows NT 3.1 to 4.0 (they would need `iobase=330`), a complete installation of Windows 2000. The revision, the
+  BIOS, Windows NT 3.5 to 4.0 (probably with `iobase=330`), a complete installation of Windows 2000. The revision, the
   size of the memory space (4 KB) and the checksum of the AutoSCSI settings are assumptions, no document was at hand.
 - [x] CHOICE.COM seemed to hang in a DOS box of Windows 98 (`choice /c:y /t:y,25` in a batch file started by `run=`), not our
   bug, 2026-12-29: after a key that is not in its list it beeps and waits for the next one without the time limit (code at
