@@ -3493,6 +3493,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     fails: 5/64 for audio, 5/21 between sessions, 3/11 for a bad sector. Before, the good sectors of the same data block were
     lost. Tests: src/tools/atapitest/cdtrack.py; Linux 6.18 on IDE, SATA and SCSI (test program in
     ~/.cache/dosbox-x-ai-kvm-tools/cdgap); Windows 98 copies a file that ends with the last sector in front of an audio track.
+  - [x] MSCDEX returned audio sectors as data too, 2026-12-29 (`ReadProgramSectors()`, INT 2Fh AX=1508h and READ LONG). Now as
+    MSCDEX 2.23 with ATAPICD.SYS in MS-DOS 5.0: an error, after the good sectors in front. Test: src/tools/mscdextest. The
+    CD-ROM drive on USB is the ATAPI one and was right already (Linux on UHCI, EHCI and xHCI).
+  - [ ] MSCDEX, still different from Microsoft's: a cooked read past the end of the disc transfers the last sectors before the
+    error (the drive refuses the whole command), and a raw read of a data sector that is not in the image as a whole sector
+    fails (the pregap of a second session, ISO files), while the ATAPI drive makes up the rest of the sector.
+  - [ ] Not tested, no drive at hand: physical CD-ROM drives. `readable_sectors()` in ide.cpp and MSCDEX leave the checks to
+    the drive, since each question about a track is a command to it.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
     (version 5, not compressed).
 
