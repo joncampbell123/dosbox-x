@@ -474,7 +474,7 @@ bool DOSBOX_LeaveNestedCalls(void) {
 
 /* false if there is nothing to do yet */
 static bool DOSBOX_RunSettled(void) {
-    if (!DOSBOX_CanSaveState() && GetTicks() - settle_since < 100) return false;
+    if (!DOSBOX_CanSaveState() && GetTicks() - settle_since < 1000) return false;
     std::vector<void (*)(void)> calls;
     calls.swap(settle_calls);
     for (auto fn : calls) (*fn)();

@@ -7,17 +7,18 @@ loading a state leaves the calls of the program it replaces.
 
     savestatetest.py [--dosbox PATH] [--core CORE ...] [--what XY ...] [--extra LINES] [--pc98] [--keep]
 
-Each run saves a state at a random time, loads it in the same DOSBox-X and in a new one, and checks that the program goes on
-where it was saved, that its input call returns the right keys, and that DOSBox-X comes back to the DOS prompt. X is what
-`savestat.c` does while the state is saved, Y while it is loaded: `d` reads the time in a loop, `8`, `1`, `3`, `a` and `c`
-wait for a key in INT 21h AH=08h, 01h, 3Fh, 0Ah and 0Ch, `p` and `b` are `3` and `a` with one key typed already. `--pc98`
-runs it in PC-98 mode, with three more letters for the line template of AH=0Ah: `e` after ESC S (F1), `f` after ESC, `g`
-after ESC T (F2), which waits for a character. With `i` as a third letter the state is saved at a breakpoint in the
-program's timer interrupt handler. `odi` saves at one in an INT 10h hook during screen output, where the call cannot be done
-again: that state must only load at that stop. With `P` for Y the new DOSBox-X loads the state at the DOS prompt, with
-`forceloadstate=true`. With `B` it has booted another system from a floppy disk image, and resets the machine to get its own
-DOS back for the state. `--extra` adds configuration lines, for example `'[dos]\ndos idle api=true'` or
-`'[dos]\nems=emm386'`. Four runs at a time, about 15 seconds for each four.
+Each run saves a state at a random time, loads it in the same DOSBox-X and in a new one, and checks that the program
+goes on where it was saved, that its input call returns the right keys, and that DOSBox-X comes back to the DOS prompt.
+X is what `savestat.c` does while the state is saved, Y while it is loaded: `d` reads the time in a loop, `8`, `1`, `3`,
+`a` and `c` wait for a key in INT 21h AH=08h, 01h, 3Fh, 0Ah and 0Ch, `p` and `b` are `3` and `a` with one key typed
+already, `s` beeps, where each beep is a call of 300 to 500 ms. `--pc98` runs it in PC-98 mode, with three more letters
+for the line template of AH=0Ah: `e` after ESC S (F1), `f` after ESC, `g` after ESC T (F2), which waits for a character.
+With `i` as a third letter the state is saved at a breakpoint in the program's timer interrupt handler. `odi` saves at
+one in an INT 10h hook during screen output, where the call cannot be done again: that state must only load at that
+stop. With `P` for Y the new DOSBox-X loads the state at the DOS prompt, with `forceloadstate=true`. With `B` it has
+booted another system from a floppy disk image, and resets the machine to get its own DOS back for the state. `--extra`
+adds configuration lines, for example `'[dos]\ndos idle api=true'` or `'[dos]\nems=emm386'`. Four runs at a time, about
+15 seconds for each four.
 
 Needs a DOSBox-X with the debugger and Open Watcom (`WATCOM`, default `~/src/open-watcom-v2/rel`).
 

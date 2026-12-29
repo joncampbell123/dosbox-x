@@ -9,6 +9,7 @@
  *   f  PC-98, AH=0Ah: ESC has been typed, the letter of the template command will be
  *   g  PC-98, AH=0Ah: ESC T has been typed (copy up to a character), the character will be
  *   o  first letter only: write text in INT 21h AH=09h, with INT 10h hooked
+ *   s  beep again and again (INT 21h AH=02h), a third or half of a second each time
  *   w  as the first letter: only wait for a state to be loaded */
 /* With a third letter, i, the file ADDR.TXT has the address of an interrupt handler for a breakpoint. */
 #include <conio.h>
@@ -79,6 +80,11 @@ static void read_time(unsigned tenths) {
 	while (count - start < n) _dos_gettime(&t);
 }
 
+static void beeps(unsigned tenths) {
+	const unsigned start = count,n = rate(tenths);
+	while (count - start < n) bdos(0x02,7,0);
+}
+
 static void keys_after(unsigned n,const char *keys) {
 	_disable();
 	strcpy((char*)typed,keys);
@@ -147,6 +153,7 @@ static int run(char first,char second) {
 			}
 		}
 		else if (first == 'd') read_time(10);
+		else if (first == 's') beeps(10);
 		else {
 			keys_after(rate(16),first == 'e' ? "\x1BU\r" : first == 'f' ? "U\r" : first == 'g' ? "c\r" : (first == '3' || first == 'a' || first == 'b' || first == 'p') ? "x\r" : "x");
 			if (!input(first)) {
@@ -161,6 +168,7 @@ static int run(char first,char second) {
 		mark("LOAD.NOW");
 	}
 	if (second == 'd') read_time(100);
+	else if (second == 's') beeps(100);
 	else input(second); /* the keys do not come */
 	return 1;
 }
