@@ -3540,9 +3540,10 @@ controllers without registers.
 - [ ] BT-948, not emulated or not tested: target mode, SCAM, commands 03h and 83h (a SCSI command without a mailbox), the
   BIOS, Windows NT 3.1 to 4.0 (they would need `iobase=330`), a complete installation of Windows 2000. The revision, the
   size of the memory space (4 KB) and the checksum of the AutoSCSI settings are assumptions, no document was at hand.
-- [ ] Windows 98, not related to SCSI: CHOICE.COM hangs in a DOS box if a key that is not in its list is pressed while it
-  waits (`choice /c:y /t:y,25`, three Enter keys by AUTOTYPE; 4 of 4 starts, KVM and dynamic_x86). Windows runs on.
-  Without the key it ends by itself (2 of 2). Not known whether a real PC does the same: the beep may be the reason.
+- [x] CHOICE.COM seemed to hang in a DOS box of Windows 98 (`choice /c:y /t:y,25` in a batch file started by `run=`), not our
+  bug, 2026-12-29: after a key that is not in its list it beeps and waits for the next one without the time limit (code at
+  0460h), and by then the desktop has the focus, so no key arrives. With Alt+Tab to the DOS box "y" ends it. In tests,
+  let AUTOTYPE press no key after the logon.
 - [x] The Drive menu has entries for CD-ROM drives without a drive letter on SCSI,
   SATA and USB too, 2026-12-27 (`IDE_MenuPlaces()` in ide.cpp), with the four
   commands that such a drive can have. A new image (menu, `IMGMOUNT ... -replace`)
