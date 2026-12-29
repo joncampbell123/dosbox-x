@@ -6271,9 +6271,9 @@ void DOSBOX_SetupConfigSections(void) {
             "            installation too, and come with a driver, as does Linux. Needs the PCI bus (enable pci bus in the\n"
             "            [dosbox] section). Not available in PC-98 mode. The card's BIOS is not emulated.\n"
             "  bt948: BusLogic BT-948, a PCI bus master that carries out whole commands, like the aha1542b but without its limit\n"
-            "            of 16 MB. Windows 98 and 2000 and Linux (BusLogic) come with a driver for it, the driver for DOS is\n"
-            "            BTDOSM.SYS. Windows XP has none. Needs the PCI bus. Not available in PC-98 mode. The card's BIOS is not\n"
-            "            emulated.");
+            "            of 16 MB. Windows 98 and 2000 and Linux (BusLogic) come with a driver for it, as does Windows NT 3.1, which\n"
+            "            needs a setting of \"iobase\". The driver for DOS is BTDOSM.SYS. Windows XP has none. Needs the PCI bus. Not\n"
+            "            available in PC-98 mode. The card's BIOS is not emulated.");
 
     Pstring = secprop->Add_string("aspi",Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_values(truefalseautoopt);
@@ -6296,7 +6296,7 @@ void DOSBOX_SetupConfigSections(void) {
             "  aha1520, aha1520pnp: 340 (default) or 140.\n"
             "  am53c974: always the default, the guest can move the card.\n"
             "  bt948: 0 for the PCI address only, which the guest can move. With one of the addresses of the aha1542b the card\n"
-            "            is there too, for drivers that look for a card on the ISA bus.");
+            "            is there too, for drivers that look for a card on the ISA bus, as Windows NT 3.1 does (330 or 334).");
 
     Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
     {
