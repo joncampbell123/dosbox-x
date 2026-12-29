@@ -1,8 +1,8 @@
 #ifndef DOSBOX_APIC_H
 #define DOSBOX_APIC_H
 
-/* The local APIC of the CPU and the I/O APIC, see apic.cpp. IOAPIC_Raise() and IOAPIC_Lower() are for pic.cpp only: the
- * devices use the functions in pic.h for both kinds of interrupt controllers. */
+/* The local APIC of the CPU and the I/O APIC, see apic.cpp. IOAPIC_Raise() and IOAPIC_Lower() are for pic.cpp and for
+ * the HPET, which has pins above 15: the other devices use the functions in pic.h for both kinds of interrupt controllers. */
 
 #include <stdint.h>
 

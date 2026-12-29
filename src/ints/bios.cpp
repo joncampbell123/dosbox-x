@@ -60,6 +60,7 @@ extern bool PS1AudioCard;
 #include "version_string.h"
 #include "floppy.h"
 #include "weitek.h"
+#include "hpet.h"
 
 #define DOSBOX_INCLUDE
 #include "iglib.h"
@@ -10575,6 +10576,7 @@ class ACPIAMLWriter {
 		ACPIAMLWriter &rtDMA(const unsigned char bitmask,const unsigned char flags);
 		ACPIAMLWriter &rtMemRange24(const unsigned int flags,const unsigned int minr,const unsigned int maxr,const unsigned int alignr,const unsigned int rangr);
 		ACPIAMLWriter &rtMemRange32(const unsigned int flags,const unsigned int minr,const unsigned int maxr,const unsigned int alignr,const unsigned int rangr);
+		ACPIAMLWriter &rtMemFixed32(const unsigned int flags,const uint32_t base,const uint32_t length);
 		ACPIAMLWriter &rtIO(const unsigned int flags,const uint16_t minport,const uint16_t maxport,const uint8_t alignment,const uint8_t rlength);
 		ACPIAMLWriter &rtIRQ(const uint16_t bitmask/*bits [15:0] correspond to IRQ 15-0*/,const bool pciStyle=false);
 		ACPIAMLWriter &rtIRQNoFlags(const uint16_t bitmask);
@@ -10879,6 +10881,14 @@ ACPIAMLWriter &ACPIAMLWriter::rtMemRange32(const unsigned int flags,const unsign
 	host_writed(w,maxr); w += 4;
 	host_writed(w,alignr); w += 4;
 	host_writed(w,rangr); w += 4;
+	return *this;
+}
+
+ACPIAMLWriter &ACPIAMLWriter::rtMemFixed32(const unsigned int flags,const uint32_t base,const uint32_t length) {
+	rtHdrLarge(6/*32-bit fixed memory range format*/,9/*length*/);
+	*w++ = (unsigned char)flags;
+	host_writed(w,base); w += 4;
+	host_writed(w,length); w += 4;
 	return *this;
 }
 
@@ -11341,9 +11351,9 @@ static void ACPI_DSDT_PCI(ACPIAMLWriter &aml) {
 			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000A0000,0x000BFFFF,true);
 			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000C0000,0x000DFFFF,true);
 			{
-				/* everything from the end of RAM to the ACPI tables, or to the APICs */
+				/* everything from the end of RAM to the ACPI tables, or to the APICs and the HPET */
 				const uint64_t top = (uint64_t)MEM_TotalPages() * 4096u;
-				const uint32_t end = apic_present ? IOAPIC_BASE : ACPI_BASE;
+				const uint32_t end = apic_present ? IOAPIC_BASE : hpet_present ? HPET_BASE : ACPI_BASE;
 				if (top < end) aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,(uint32_t)top,end-1u,true);
 			}
 			aml.rtEnd();
@@ -11410,6 +11420,21 @@ static unsigned char *ACPI_MADT(unsigned char *w,unsigned char *f) {
 
 	assert(p == w+madt_len);
 	return madt.finish();
+}
+
+/* HPET description table (IA-PC HPET specification 1.0a, 3.2.4) */
+static unsigned char *ACPI_HPET(unsigned char *w,unsigned char *f) {
+	ACPISysDescTableWriter hpet;
+
+	hpet.begin(w,f,56).setSig("HPET").setRev(1);
+	host_writed(w+36,HPET_ID);
+	w[40] = 0; w[41] = 64; w[42] = 0; w[43] = 0; // generic address: in memory, 64-bit registers
+	host_writed(w+44,HPET_BASE);
+	host_writed(w+48,0);
+	w[52] = 0; // the first one, _UID of the device in the DSDT
+	host_writew(w+53,(uint16_t)(100000000000ull / HPET_CLOCK_FS)); // shortest period in ticks: 0.1 ms
+	w[55] = 1; // the rest of the 4 KB page has nothing in it
+	return hpet.finish();
 }
 
 /* Generic Address Structure (ACPI 2.0): a register block in I/O space */
@@ -11824,6 +11849,16 @@ void BuildACPITable(void) {
 				ACPI_DSDT_PCI(aml);
 			else
 				ACPI_DSDT_ISA(aml);
+			if (hpet_present) {
+				aml.DeviceOp("HPET");
+					aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x01,0x00,0x03));
+					aml.NameOp("_UID").DwordOp(0); /* as in the HPET table */
+					aml.NameOp("_CRS").BufferOp().rtBegin();
+						aml.rtMemFixed32(0/*read only*/,HPET_BASE,0x400);
+						aml.rtEnd();
+					aml.BufferOpEnd();
+				aml.DeviceOpEnd();
+			}
 		aml.ScopeOpEnd();
 
 		ACPI_DSDT_GPE(aml);
@@ -11907,6 +11942,21 @@ void BuildACPITable(void) {
 		}
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: MADT at 0x%lx",(unsigned long)madt_offset);
 		w = ACPI_MADT(w,f);
+	}
+
+	if (hpet_present) {
+		/* ACPI 2.0 has this table, but it is there for the guests that use the RSDT as well */
+		const PhysPt hpet_offset = acpiofs2phys( acpiptr2ofs( w ) );
+		host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)hpet_offset);
+		rsdt_tw_ofs += 4;
+		if (acpi2) {
+			unsigned char *entry = xsdt_tw.getptr(xsdt_tw_ofs,8);
+			host_writed(entry,(uint32_t)hpet_offset);
+			host_writed(entry+4,0);
+			xsdt_tw_ofs += 8;
+		}
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI: HPET at 0x%lx",(unsigned long)hpet_offset);
+		w = ACPI_HPET(w,f);
 	}
 
 	if (acpi2) {
@@ -12368,6 +12418,14 @@ private:
         adapter_scan_start = 0xC0000;
         bios_has_exec_vga_bios = false;
         LOG(LOG_MISC,LOG_DEBUG)("BIOS: executing POST routine");
+
+	HPET_BIOSInit(ACPI_REGION_SIZE != 0 && !IS_PC98_ARCH); /* as ACPI_enabled below */
+	if (hpet_present && E280_table_entries < MAX_E280) {
+		BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+		ent.base = HPET_BASE;
+		ent.length = 0x1000;
+		ent.type = 2;/*Reserved*/
+	}
 
 	if (apic_present && E280_table_entries+2 <= MAX_E280) {
 		for (const uint32_t base : { IOAPIC_BASE, LAPIC_DEFAULT_BASE }) {

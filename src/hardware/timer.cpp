@@ -25,6 +25,7 @@
 #include "inout.h"
 #include "logging.h"
 #include "pic.h"
+#include "hpet.h"
 #include "cpu.h"
 #include "mem.h"
 #include "mixer.h"
@@ -402,10 +403,17 @@ unsigned long PIT_TICK_RATE = PIT_TICK_RATE_IBM;
 
 pic_tickindex_t VGA_PITSync_delay();
 
+/* IRQ 0, if the HPET has not taken it (legacy replacement) */
+static inline void PIT0_IRQ(const bool level) {
+	if (hpet_legacy) return;
+	if (level) PIC_ActivateIRQ(0);
+	else PIC_DeActivateIRQ(0);
+}
+
 static void PIT0_Event(Bitu /*val*/) {
 	/* HACK: Despite edge trigger, force IRQ */
-	PIC_DeActivateIRQ(0);
-	PIC_ActivateIRQ(0);
+	PIT0_IRQ(false);
+	PIT0_IRQ(true);
 
 	/* NTS: "Days of Thunder" leaves PIT 0 in mode 1 for some reason, which triggers once and then stops. "start" does not advance in that mode.
 	 *      For any non-periodic mode, this code would falsely detect an ever increasing error and act badly. */
@@ -507,9 +515,9 @@ static void counter_latch(Bitu counter,bool do_latch=true) {
 
     if (counter == 0/*IRQ 0*/) {
         if (p->output)
-            PIC_ActivateIRQ(0);
+            PIT0_IRQ(true);
         else
-            PIC_DeActivateIRQ(0);
+            PIT0_IRQ(false);
     }
 }
 
@@ -660,9 +668,9 @@ static void write_latch(Bitu port,Bitu val,Bitu /*iolen*/) {
 
 				counter_output(counter);
 				if(pit[counter].output)
-					PIC_ActivateIRQ(0);
+					PIT0_IRQ(true);
 				else
-					PIC_DeActivateIRQ(0);
+					PIT0_IRQ(false);
 			}
 		}
 		else {
@@ -745,9 +753,9 @@ static void write_latch(Bitu port,Bitu val,Bitu /*iolen*/) {
 
 				counter_output(counter);
 				if(pit[counter].output)
-					PIC_ActivateIRQ(0);
+					PIT0_IRQ(true);
 				else
-					PIC_DeActivateIRQ(0);
+					PIT0_IRQ(false);
 			}
 			p->update_count = false;
 		}
@@ -921,9 +929,9 @@ static void write_p43(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 
 				counter_output(latch);
 				if(pit[latch].output)
-					PIC_ActivateIRQ(0);
+					PIT0_IRQ(true);
 				else
-					PIC_DeActivateIRQ(0);
+					PIT0_IRQ(false);
 			}
 			if (latch == (IS_PC98_ARCH ? 1 : 2)) {
 				// notify pc speaker code that the control word was written.
@@ -1035,7 +1043,7 @@ static IO_WriteHandleObject WriteHandler2[4];
 
 void TIMER_BIOS_INIT_Configure() {
 	PIC_RemoveEvents(PIT0_Event);
-	PIC_DeActivateIRQ(0);
+	PIT0_IRQ(false);
 	PIC_EdgeTrigger(0,true);
 
 	/* Setup Timer 0 */

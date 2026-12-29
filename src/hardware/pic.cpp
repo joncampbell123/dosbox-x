@@ -28,6 +28,7 @@
 #include "pic.h"
 #include "pci_bus.h"
 #include "apic.h"
+#include "hpet.h"
 #include "timer.h"
 #include "setup.h"
 #include "control.h"
@@ -1135,7 +1136,8 @@ void PIC_Reset(Section *sec) {
     else
         master_cascade_irq = -1;
 
-    APIC_PowerOff(); /* until the BIOS starts */
+    HPET_PowerOff(); /* until the BIOS starts, as the APIC */
+    APIC_PowerOff();
 
     // LOG
     LOG(LOG_MISC,LOG_DEBUG)("PIC_Reset(): reinitializing PIC controller (cascade=%d)",master_cascade_irq);
@@ -1369,6 +1371,7 @@ extern void *RTL8139_TxEvent_PIC_Event;					// rtl8139.cpp
 extern void *RTL8139_RxEvent_PIC_Event;					// rtl8139.cpp
 extern void *RTL8139_TimerEvent_PIC_Event;				// rtl8139.cpp
 extern void *PAS_YM3802TimerEvent_PIC_Event;				// pas.cpp
+extern void *HPET_TimerEvent_PIC_Event;					// hpet.cpp
 void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
@@ -1427,6 +1430,7 @@ const void *pic_state_event_table[] = {
 	RTL8139_RxEvent_PIC_Event,
 	RTL8139_TimerEvent_PIC_Event,
 	PAS_YM3802TimerEvent_PIC_Event,	// MIDI chip of the Pro AudioSpectrum (pas.cpp)
+	HPET_TimerEvent_PIC_Event,		// High Precision Event Timer (hpet.cpp)
 };
 
 

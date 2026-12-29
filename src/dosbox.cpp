@@ -2233,6 +2233,12 @@ void DOSBOX_SetupConfigSections(void) {
             "Windows XP ignores the PCI bus if the date is 01/01/92. With a later date and acpi=off it needs the \"pci isa bridge\" option\n"
             "to find the disk and the keyboard, unless the PCI bus is disabled.");
 
+    Pbool = secprop->Add_bool("hpet", Property::Changeable::OnlyAtStart,false);
+    Pbool->Set_help("Emulate a High Precision Event Timer (HPET) at address FED00000h, with three timers. The guest finds it in the ACPI tables, so it\n"
+            "needs ACPI (see \"acpi\"). Windows Vista and later, and Linux, can use it as their clock and for their timer interrupts.\n"
+            "Windows 10 starts faster with it on core=kvm. Reading the time is not faster than with the ACPI timer: the fastest clock of\n"
+            "Windows 10 is the time stamp counter with cputype=core_i7.");
+
     Pstring = secprop->Add_string("smbios", Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_values(truefalseautoopt);
     Pstring->Set_help("SMBIOS (DMI) tables in the BIOS, which tell the guest about the machine: maker, model, CPU and memory.\n"

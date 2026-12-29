@@ -12,13 +12,13 @@ sys.path.insert(0, os.path.join(here, '..', 'audiopci'))
 import apcitest as ap
 
 class Machine:
-    def __init__(self, a, work, name, core, autoexec):
+    def __init__(self, a, work, name, core, autoexec, dosbox='', cputype='pentium_iii'):
         self.out, self.ctl = os.path.join(work, name + '.txt'), ap.Control()
         conf = os.path.join(work, name + '.conf')
         with open(conf, 'w') as f:
-            f.write('[dosbox]\nmemsize=%d\nmcp_server=%d\ndebugger headless=true\nforceloadstate=true\n[midi]\nmpu401=none\n'
-                    'mididevice=none\n[serial]\nserial1=file file:%s\n[cpu]\ncore=%s\ncputype=pentium_iii\ncycles=max\n'
-                    '[autoexec]\nmount c "%s"\nc:\n%s\n' % (a.memsize, self.ctl.port, self.out, core, work, autoexec))
+            f.write('[dosbox]\n%smemsize=%d\nmcp_server=%d\ndebugger headless=true\nforceloadstate=true\n[midi]\nmpu401=none\n'
+                    'mididevice=none\n[serial]\nserial1=file file:%s\n[cpu]\ncore=%s\ncputype=%s\ncycles=max\n'
+                    '[autoexec]\nmount c "%s"\nc:\n%s\n' % (dosbox, a.memsize, self.ctl.port, self.out, core, cputype, work, autoexec))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, name + '.log'), 'w') as log:
             self.proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'],
