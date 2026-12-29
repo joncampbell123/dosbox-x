@@ -157,6 +157,9 @@ Next version:
   - [AI] CUE sheets: the files that a sheet names are looked for in the
     folder of the sheet first, then in the working directory. Another
     disc's file with the same name could be mounted without a message.
+  - [AI] MSCDEX: raw reads (2352 bytes a sector) of ISO files and other
+    images that have only the user data of a sector work. The rest of
+    the sector is made up, as the emulated ATAPI drive does.
   - [AI] MSCDEX: a DOS program that reads sectors of an audio track as
     data gets an error, as with Microsoft's MSCDEX, instead of the
     audio. If a sector cannot be read, those in front of it are

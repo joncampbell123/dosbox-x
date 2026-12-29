@@ -97,6 +97,9 @@ inline constexpr T1 ceil_udivide(const T1 x, const T2 y) noexcept {
 
 extern int CDROM_GetMountType(const char* path, int forceCD);
 
+//! \brief Make up a whole sector (RAW_SECTOR_SIZE bytes: sync, header, EDC, ECC) from its 2048 bytes of user data (ide.cpp)
+void CDROM_EncodeSector(uint8_t *raw, unsigned long lba, const uint8_t *data, bool mode2);
+
 //! \brief Base CD-ROM interface class
 //!
 //! \brief This provides the base C++ class for a CD-ROM interface in CD-ROM emulation

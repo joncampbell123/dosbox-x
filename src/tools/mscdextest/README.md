@@ -11,4 +11,10 @@ measured in DOSBox-X on its emulated ATAPI drive.
 Sectors that DOS reads for files and directories are not checked in DOSBox-X's own DOS, and not tested here: images that were
 changed, such as translated games, often have the wrong EDC.
 
-Needs Open Watcom and genisoimage, takes a few seconds.
+    cdraw.py [--dosbox PATH] [--keep]
+
+Reads whole sectors (2352 bytes) with READ LONG from images that have only a part of them: an ISO file, and CUE sheets with 2048
+and 2336 bytes a sector and a pregap that is not in the image. Sync, header, EDC and ECC have to be right. Microsoft's MSCDEX
+returned the same bytes for all three images, measured as above.
+
+Both need Open Watcom and genisoimage and take a few seconds.

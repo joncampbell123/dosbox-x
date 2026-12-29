@@ -843,7 +843,19 @@ bool CMscdex::ReadProgramSectors(uint8_t subUnit, bool raw, uint32_t sector, uin
 			return dinfo[subUnit].lastResult = false;
 		}
 	}
-	return ReadSectors(subUnit,raw,sector,num,data);
+	if (ReadSectors(subUnit,raw,sector,num,data)) return true;
+	if (!raw || !image) return false;
+
+	// Not all sectors are in the image as whole ones, those of an ISO file for example: make up the rest of them.
+	for (uint16_t i=0; i < num; i++, data += RAW_SECTOR_SIZE) {
+		uint8_t user[COOKED_SECTOR_SIZE], whole[RAW_SECTOR_SIZE];
+		const int mode = cdrom[subUnit]->GetSectorMode(sector+i);
+		if (cdrom[subUnit]->ReadSectors(data,true,sector+i,1)) continue;
+		if (mode <= 0 || !cdrom[subUnit]->ReadSectorsHost(user,false,sector+i,1)) return false;
+		CDROM_EncodeSector(whole,sector+i,user,mode == 2);
+		MEM_BlockWrite(data,whole,RAW_SECTOR_SIZE);
+	}
+	return dinfo[subUnit].lastResult = true;
 }
 #endif
 

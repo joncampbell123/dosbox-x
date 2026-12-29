@@ -1128,7 +1128,7 @@ static void cd_sector_header(uint8_t *raw,Bitu lba,uint8_t mode) {
 }
 
 /* a complete raw Mode 1 sector, or Mode 2 Form 1 sector (data sub-header), from the 2048 bytes of user data */
-static void cd_encode_sector(uint8_t *raw,Bitu lba,const uint8_t *data,bool mode2) {
+void CDROM_EncodeSector(uint8_t *raw,unsigned long lba,const uint8_t *data,bool mode2) {
     cd_init_luts();
     memset(raw,0,2352);
     if (!mode2) {
@@ -3766,7 +3766,7 @@ int IDEATAPICDROMDevice::read_cd_sector(Bitu lba,unsigned char *out) {
             set_sense(0x03,0x11); /* Medium Error: Unrecovered Read Error */
             return -1;
         }
-        cd_encode_sector(raw,lba,data,mode == 2);
+        CDROM_EncodeSector(raw,(unsigned long)lba,data,mode == 2);
         kind = (mode == 2) ? 4 : 2;
     }
 
