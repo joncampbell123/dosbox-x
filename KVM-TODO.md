@@ -1018,6 +1018,15 @@ throttles the guest by duty cycle.
     off, never back to before the guest was left), and while the guest polls a port the time that the host ran something
     else counts as emulated time. The TSC alone was not enough: the host takes the CPU away within a KVM_RUN. All starts under
     overload finish, but still measure 2.6 to 6.1 GHz at worst. Quake, FastDoom, Windows 95, 98 and 10 are as fast as before.
+- Linux sometimes measures the clock of the AC'97 card wrong at the start on a busy host ("clocking to 43059" instead of 48000),
+  and all sound is then up to about 16% slow until the next start (2026-12-29: 2 to 7 of 30 starts, 5 or 6 machines at a time;
+  0 of 6 on the normal core). Left as it is.
+  - Cause: the host takes the CPU away within a KVM_RUN (one took 5061 us, 131 of them charged). The guest's TSC is ahead of the
+    emulated time then, and `KVM_FollowTSC()` holds it back until both agree. Linux plays for 50 ms and compares the samples
+    with its clock, which has lost those milliseconds. The TSC's rate is measured right.
+  - Charging the time at once brings back timer interrupts back to back. Charging it bit by bit makes the guest slower after
+    each interruption, and Linux can still measure in that time.
+  - Way around it: the kernel option `snd_intel8x0.ac97_clock=48000`, then Linux does not measure.
 - [x] Windows 98 (the test image, not patched with patcher9x) stopped at an empty desktop in 1 of 62 starts, both with and
   without `KVM_FollowTSC()` (2026-12-29). Most likely the known crash of Explorer from the Windows 9x TLB bug, about 1% of the
   starts, see TODO.md: in a saved state Explorer had ended (its task was freed, no icons), while the other tasks of Windows
