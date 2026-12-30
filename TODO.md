@@ -2427,20 +2427,18 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 
 # Recording from the host's microphone
 
-- [ ] (user, 2026-12-29) The Sound Blaster is supposed to let the user record from the host computer's microphone. Does
-  that still work, and can it be extended to the other sound cards? From reading the code, nothing is tested:
-  - Windows builds only: src/hardware/mic_input_win32.cpp (WASAPI), with "recording source=microphone" in [sblaster]. On
-    Linux and macOS the setting is accepted, but the guest records silence.
-  - These have the setting and use the same code: Sound Blaster, GUS, [wss] and other CS4231 codecs, Sound Blaster
-    Live!, AC'97, HD Audio. The ES1370/ES1371/ES1373 always record silence. Pro AudioSpectrum and the PC-98 sound
-    boards: find out if they record at all.
-  - Test in Windows with a real microphone, with each card: right pitch and speed at several rates, 8 and 16 bits, mono and
-    stereo, no gaps; the direct mode of the Sound Blaster (DSP command 20h) too.
-  - The microphone seems to be opened when DOSBox-X starts (SBLASTER_Init), whatever the settings say. Better only when
-    a card with "microphone" records, as Windows shows the user that a program uses it.
-  - Linux and macOS: SDL2 can record (SDL_OpenAudioDevice with iscapture, 2.0.5 or later), SDL1 cannot; there it needs
-    ALSA or PulseAudio, and CoreAudio. macOS also asks the user for permission (NSMicrophoneUsageDescription).
-  - One common interface for all hosts, without the #if for Windows in each card.
+- [x] (user, 2026-12-29) Does recording from the host's microphone still work with the Sound Blaster, and can the other
+  cards use it? It gave sound, but at the wrong pitch, with gaps, and noise in 16 bits. Fixed in 3fd137fd3, with a checkbox
+  and a submenu in the Sound menu. Checked with the 64-bit MinGW build under Wine and a 1000 Hz tone from a private
+  PipeWire: Sound Blaster 16 and Pro (8 and 16 bits, mono, stereo, direct mode), WSS, GUS, AC'97, HD Audio.
+- [ ] Test in Windows with a real microphone; a Visual C++ build; the Sound Blaster Live! with the microphone (it is open
+  only while a capture buffer is active, so the monitoring of the input is silent without a recording).
+- [ ] Linux and macOS: only silence so far. SDL2 can record (SDL_OpenAudioDevice with iscapture, 2.0.5 or later), SDL1
+  cannot; there it needs ALSA or PulseAudio, and CoreAudio. macOS also asks the user for permission
+  (NSMicrophoneUsageDescription). The cards need no change: MIC_GenerateInput in mic_input_win32.h is for all hosts.
+- [ ] 32-bit MinGW builds have no microphone either (the WASAPI code is for Visual C++ and 64-bit MinGW).
+- [ ] The ES1370/ES1371/ES1373 always record silence: add a "recording source" setting. Pro AudioSpectrum and the PC-98
+  sound boards: find out if they record at all.
 
 # Sound Blaster 16 emulation
 
