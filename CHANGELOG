@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Sound Blaster 16: while the guest recorded 16-bit sound over an
+    8-bit DMA channel (always in PC-98 mode), half of the input was
+    heard from the speakers even with "listen to recording source" off.
   - [AI] Pro AudioSpectrum: recording with the PCM part of the card
     (PAS, PAS Plus and PAS 16) works, not only with the Sound Blaster
     part. The sound comes from "recording source" of [sblaster].

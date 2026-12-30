@@ -1021,7 +1021,7 @@ void SB_INFO::GenerateDMASound(Bitu size) {
 					   16-bit DMA Read returns word size */
 					read=dma.chan->Write(read,(uint8_t *)&dma.buf.b16[dma.remain_size])
 						>> (dma.mode==DSP_DMA_16_ALIASED ? 1:0);
-					if (read > 0 && !listen_to_recording_source) gen_input_silence(read,(unsigned char*)(&dma.buf.b16[dma.remain_size])); /* mute before going out to mixer */
+					if (read > 0 && !listen_to_recording_source) gen_input_silence(read << (dma.mode==DSP_DMA_16_ALIASED ? 1:0),(unsigned char*)(&dma.buf.b16[dma.remain_size])); /* mute before going out to mixer */
 					Bitu total=read+dma.remain_size;
 #if defined(WORDS_BIGENDIAN)
 					if (dma.sign) chan->AddSamples_s16_nonnative(total>>1,dma.buf.b16);
@@ -1037,7 +1037,7 @@ void SB_INFO::GenerateDMASound(Bitu size) {
 				} else {
 					read=dma.chan->Write(read,(uint8_t *)dma.buf.b16)
 						>> (dma.mode==DSP_DMA_16_ALIASED ? 1:0);
-					if (read > 0 && !listen_to_recording_source) gen_input_silence(read,(unsigned char*)dma.buf.b16); /* mute before going out to mixer */
+					if (read > 0 && !listen_to_recording_source) gen_input_silence(read << (dma.mode==DSP_DMA_16_ALIASED ? 1:0),(unsigned char*)dma.buf.b16); /* mute before going out to mixer */
 #if defined(WORDS_BIGENDIAN)
 					if (dma.sign) chan->AddSamples_m16_nonnative(read,dma.buf.b16);
 					else chan->AddSamples_m16u_nonnative(read,(uint16_t *)dma.buf.b16);

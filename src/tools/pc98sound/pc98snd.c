@@ -3,6 +3,8 @@
  *   pc98snd 86 <A46Ah format in hex> <rate code>    the PCM part of the PC-9801-86, interrupts of the FIFO
  *   pc98snd over                                    the same without reading: FIFO full, overflow, reset
  *   pc98snd wss <irq> <dma> <format in hex>         the CS4231 of the later PC-9821 models: capture and playback by DMA
+ *   pc98snd sb <irq> <dma> <bits> <channels> [old]  the PC-98 Sound Blaster 16 at D2h: recording and playback by DMA,
+ *                                                   old: with the commands of the Sound Blaster 2.0, 8 bit mono
  *   pc98snd state                                   for a save state: the CS4231 is moved, and has to be there afterwards
  *
  * The result is in PC98SND.LOG, the recording in REC.RAW. Build (Open Watcom): wcl -bt=dos -ml -3 pc98snd.c */
@@ -256,6 +258,107 @@ static void test_wss(unsigned irq,unsigned dma,u8 format) {
 	unhook(irq);
 }
 
+/* ---- Sound Blaster 16 for the PC-98: the registers are 100h apart, 16 bit sound has an 8 bit DMA channel too */
+
+#define SB(reg)		(0x20D2 + ((reg) << 8))
+
+static unsigned sb_irq,sb_wrong;
+static u8 sb_bit;
+
+static void dsp(u8 v) {
+	while (inp(SB(0xC)) & 0x80) ;
+	outp(SB(0xC),v);
+}
+
+static int dsp_read(void) {
+	unsigned i;
+
+	for (i=0;i < 20000;i++) if (inp(SB(0xE)) & 0x80) return inp(SB(0xA));
+	return -1;
+}
+
+static int sb_reset(void) {
+	outp(SB(6),1); wait_ms(1); outp(SB(6),0);
+	return dsp_read() == 0xAA;
+}
+
+static u8 mixer(u8 reg) { outp(SB(4),reg); return (u8)inp(SB(5)); }
+
+static void __interrupt __far on_sb(void) {
+	const u8 st = mixer(0x82) & 3;
+
+	if (st == sb_bit) irqs++;
+	else sb_wrong++;
+	if (st & 1) inp(SB(0xE));
+	if (st & 2) inp(SB(0xF));
+	eoi(sb_irq);
+}
+
+static void sb_start(int input,unsigned bits,unsigned channels,int old,unsigned samples) {
+	samples--;
+	if (old) {
+		dsp(0x40); dsp((u8)(256 - 1000000UL / 22222));
+		dsp(0x48); dsp((u8)samples); dsp((u8)(samples >> 8));
+		dsp(input ? 0x2C : 0x1C);
+	}
+	else {
+		dsp(input ? 0x42 : 0x41); dsp(22050 >> 8); dsp((u8)22050);
+		dsp((u8)((bits == 16 ? 0xB6 : 0xC6) | (input ? 8 : 0)));		/* auto-init with FIFO */
+		dsp((u8)((bits == 16 ? 0x10 : 0) | (channels == 2 ? 0x20 : 0)));	/* 16 bit is signed, 8 bit is not */
+		dsp((u8)samples); dsp((u8)(samples >> 8));
+	}
+}
+
+static void sb_end(unsigned bits) {
+	dsp(bits == 16 ? 0xD9 : 0xDA);
+	sb_reset();
+}
+
+static void test_sb(unsigned irq,unsigned dma,unsigned bits,unsigned channels,int old) {
+	const unsigned frame = channels * (bits / 8);
+	const u32 expected = SIZE * 1000UL / (old ? 22222 : 22050) / frame;
+	const u8 irq_code = (u8)(irq == 3 ? 1 : irq == 10 ? 2 : irq == 12 ? 4 : 8);
+	unsigned i,major;
+	u32 t;
+
+	check(sb_reset(),"reset of the DSP");
+	dsp(0xE1); major = dsp_read(); i = dsp_read();
+	out("info DSP %u.%02u, mixer 80h %02X, 81h %02X",major,i,mixer(0x80),mixer(0x81));
+	check(major == 4,"version of the DSP");
+	check((mixer(0x80) & 15) == irq_code,"IRQ in the mixer");
+	check((mixer(0x81) & 3) == (dma == 0 ? 1 : 2),"DMA channel in the mixer");
+
+	sb_irq = irq; sb_bit = bits == 16 ? 2 : 1;
+	hook(irq,on_sb);
+	dma_start(dma,0x44);
+	irqs = 0;
+	t = stamp();
+	sb_start(1,bits,channels,old,SIZE / (bits / 8) / 4);		/* an interrupt for every quarter */
+	wait_ms((unsigned)(expected / 2));
+	i = dma_left(dma);
+	out("info %u of %u bytes left after half of the time",i,SIZE);
+	check(i > SIZE / 20 * 8 && i < SIZE / 20 * 12,"speed");
+	while (irqs < 4 && since(t) < 307200UL * 5) ;
+	t = since(t) / 307;
+	wait_ms(5);
+	sb_end(bits);
+	out("info %u interrupts in %lu ms, %lu expected, %u of another kind",irqs,t,expected,sb_wrong);
+	check(irqs == 4 && sb_wrong == 0,"interrupts of the recording");
+	save();
+
+	dma_start(dma,0x58);
+	dsp(0xD1);
+	irqs = 0;
+	t = stamp();
+	sb_start(0,bits,channels,old,SIZE / (bits / 8));
+	while (irqs < 4 && since(t) < 307200UL * 10) ;
+	t = since(t) / 307;
+	sb_end(bits);
+	out("info played in %lu ms, %lu expected",t,expected * 4);
+	check(irqs == 4 && sb_wrong == 0 && t > expected / 5 * 19 && t < expected / 5 * 21,"interrupts of the playback");
+	unhook(irq);
+}
+
 static void move_wss(u16 to) {
 	outp(0xC24,0xE0);
 	outp(0xC2B,(u8)to); outp(0xC2D,(u8)(to >> 8));
@@ -303,6 +406,7 @@ int main(int argc,char **argv) {
 	if (!strcmp(what,"over")) overflow_86();
 	else if (!strcmp(what,"state")) test_state();
 	else if (!strcmp(what,"wss")) test_wss(atoi(argv[2]),atoi(argv[3]),(u8)strtoul(argv[4],NULL,16));
+	else if (!strcmp(what,"sb")) test_sb(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]),argc > 6);
 	else board_86(argc > 2 ? (u8)strtoul(argv[2],NULL,16) : 0x32,argc > 3 ? (u8)atoi(argv[3]) : 0);
 	out(errors ? "%d errors\nFAILED" : "PASSED",errors);
 	fclose(lf);

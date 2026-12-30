@@ -9,6 +9,8 @@ those of ../audiopci/apcitest.py.
   wss-*    the Windows Sound System of the later PC-9821 models, [wss] wss=true: capture and playback by DMA, with the
            IRQs and DMA channels it can have. The playback has to be in the output of DOSBox-X.
   id       the same without the FM board: the ID at A460h is that of a PC-9821 without the PCM of the PC-9801-86
+  sb-*     the Sound Blaster 16 for the PC-98 at D2h: recording and playback by DMA, sb-old with the commands of the
+           Sound Blaster 2.0
   state    a save state that is loaded while the CS4231 is at another I/O address (needs the debugger)
 
 --dosbox  the DOSBox-X binary (default: src/dosbox-x of this tree)
@@ -38,6 +40,11 @@ TESTS = {
     'wss-10-3': ('wss 10 3 10', 8, False, 2, 22050, 'irq=10\ndma=3\n', 'auto'),
     'wss-6-1': ('wss 6 1 00', 8, False, 1, 22050, 'irq=6\ndma=1\n', 'auto'),
     'id': ('wss 12 3 50', 16, False, 2, 22050, '', 'off'),
+    'sb-5-3': ('sb 5 3 16 2', 16, False, 2, 22050, None, 'auto'),
+    'sb-10-0': ('sb 10 0 16 1', 16, False, 1, 22050, None, 'auto'),
+    'sb-3-3': ('sb 3 3 8 2', 8, False, 2, 22050, None, 'auto'),
+    'sb-12-0': ('sb 12 0 8 1', 8, False, 1, 22050, None, 'off'),
+    'sb-old': ('sb 5 3 8 1 old', 8, False, 1, 22222, None, 'auto'),
     'state': ('state', 0, False, 0, 0, 'irq=12\ndma=1\n', 'auto'),
 }
 
@@ -50,15 +57,16 @@ def samples(b, bits, big, signed):
     if big == (sys.byteorder == 'little'): s.byteswap()
     return s
 
-def playback(name, seconds):
-    """is there a sound with the tone in the output?"""
+def playback(name):
+    """the tone in the output: length, level, start"""
     s = array.array('h')
     with open(name, 'rb') as f: b = f.read()
     s.frombytes(b[:len(b) // 4 * 4])
     n = 4410                                    # 100 ms
     found = [ap.fit(s[i:i + 2 * n:2], 44100) for i in range(0, len(s) - 2 * n, 2 * n)]
     loud = [level for level, rest in found if level > 3000]
-    return len(loud) / 10.0, sorted(loud)[len(loud) // 2] if loud else 0
+    start = next((i for i, x in enumerate(found) if x[0] > 3000), 0)
+    return len(loud) / 10.0, sorted(loud)[len(loud) // 2] if loud else 0, start / 10.0
 
 def state(ctl, d, log):
     def wait_for(name):
@@ -84,12 +92,15 @@ def run(a, work, name, result):
     os.mkdir(d)
     shutil.copy(os.path.join(work, 'pc98snd.exe'), d)
     log, good, conf, raw = [], True, os.path.join(d, 'test.conf'), os.path.join(d, 'sound.raw')
+    sb = 'sbtype=none'
+    if name.startswith('sb'):
+        sb = 'sbtype=sb16\nsbbase=220\nirq=%s\ndma=%s\nhdma=%s\nrecording source=1khz tone' % ((args.split()[1],) + (args.split()[2],) * 2)
     ctl = ap.Control() if name == 'state' else None
     with open(conf, 'w') as f:
         f.write('[dosbox]\nmachine=pc98\nmemsize=8\n%s[cpu]\ncore=%s\ncycles=fixed 40000\n[mixer]\nrate=44100\n'
-                '[midi]\nmpu401=none\nmididevice=none\n[sblaster]\nsbtype=none\n'
+                '[midi]\nmpu401=none\nmididevice=none\n[sblaster]\n%s\n'
                 '[pc98]\npc-98 fm board=%s\nrecording source=1khz tone\n%s[autoexec]\nmount c "%s"\nc:\npc98snd %s\nexit\n' %
-                ('mcp_server=%d\ndebugger headless=true\n' % ctl.port if ctl else '', a.core, board,
+                ('mcp_server=%d\ndebugger headless=true\n' % ctl.port if ctl else '', a.core, sb, board,
                  '' if wss is None else '[wss]\nwss=true\nrecording source=1khz tone\n' + wss, d, args))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE=raw, SDL_DISKAUDIODELAY='22')
     with open(os.path.join(d, 'dosbox.txt'), 'wb') as o:
@@ -118,11 +129,12 @@ def run(a, work, name, result):
                 log.append('%s channel %d of %d: 1 kHz tone %.0f, the rest %.0f' % ('ok  ' if ok else 'FAIL', c + 1, channels, level, rest))
                 good = good and ok
         else: good = False
-    if name.startswith('wss') or name == 'id':
-        want = 32768 / (bits // 8 * channels) / 22050 * 4
-        seconds, level = playback(raw, want)
-        ok = abs(seconds - want) < 0.35
-        log.append('%s played: %.1f s of the tone, level %.0f (%.1f s expected)' % ('ok  ' if ok else 'FAIL', seconds, level, want))
+    if name[:2] in ('ws', 'id', 'sb'):
+        want = 32768 / (bits // 8 * channels) / rate * 4
+        seconds, level, start = playback(raw)
+        ok = abs(seconds - want) < 0.35 and start > want / 4 - 0.15       # silent during the recording
+        log.append('%s played: %.1f s of the tone, level %.0f, from %.1f s (%.1f s expected, after a recording of %.1f s)' %
+                   ('ok  ' if ok else 'FAIL', seconds, level, start, want, want / 4))
         good = good and ok
     want = 'A460h 7' if name == 'id' else 'A460h 4' if name.startswith('wss') else ''
     if want not in text:
