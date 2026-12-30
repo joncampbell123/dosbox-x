@@ -1033,7 +1033,10 @@ throttles the guest by duty cycle.
   - Playbacks of 2.5 s with a gap, KVM: 16 of 60 before, 2 of 30 with 16 sectors, 0 of 20 with DMA. Normal core: 0 of 70.
   - DMA also avoids it: `pci bus master=piix4` in [ide, primary] and `pci isa bridge=piix4` in [dosbox].
   - PIO writes on KVM are 4 to 8% slower than with 128 sectors, reads are not. States with 128 sectors load and go on.
-  - [ ] The cause of the 2 gaps left is not known; the host was busy with other work.
+  - The gaps left (1 of 80 playbacks on a busy host, 2 of 80 with the emulator held on one CPU with other programs) come
+    most likely when the host takes the CPU away during PIO writes: the two longer ones came when 35 and 67 ms were lost
+    within 25 ms while Windows wrote 112 sectors, more than in 99.9% of the time. Not proven: up to 145 ms lost gave only
+    one gap of 0.3 ms in 40 playbacks. Left as it is; charging lost time differently has other problems (see above).
 - [x] Windows 98 (the test image, not patched with patcher9x) stopped at an empty desktop in 1 of 62 starts, both with and
   without `KVM_FollowTSC()` (2026-12-29). Most likely the known crash of Explorer from the Windows 9x TLB bug, about 1% of the
   starts, see TODO.md: in a saved state Explorer had ended (its task was freed, no icons), while the other tasks of Windows
