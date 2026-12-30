@@ -2745,16 +2745,15 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   PNPISA01.BIN is byte-identical to sbtype=sb16vibra's (checked 2026-12-06).
   The TXT decode in that archive comes from an older DUMP.EXE that misreads
   the IRQ descriptors (tag 22h has no information byte, so high-true edge).
-- Full duplex: according to the Windows 9x drivers, SB16 cards have a full
-  duplex mode (play and record at the same time). Not emulated, and how it
-  works on the card is not known yet. Probably one transfer runs on the
-  8-bit DMA channel and the other on the 16-bit one (playback 16-bit,
-  recording 8-bit or the other way), with both DSP commands active at
-  once and the IRQ status (mixer 82h) telling them apart. Find out by
-  decompiling the Windows 9x SB16 driver (the full duplex code path: which
-  DSP commands, in what order, which DMA channels), then emulate it and
-  test with a Windows 9x program that opens waveIn and waveOut at the
-  same time.
+- [x] Full duplex, 2026-12-30: worked out from the Windows 98 driver (SB16.VXD, port trace and code): two auto-init transfers
+  at once, `Cxh` on the 8-bit DMA channel and `Bxh` on the 16-bit one, always of different sizes, with one sampling rate.
+  Mixer 82h tells the interrupts apart. The description is at `SB16_Duplex` in sblaster.cpp. Test: `src/tools/sbduplex`,
+  also run with the Windows 98 driver in six combinations. The driver of the first Windows 95 has no full duplex.
+  - Not known, a real card would tell: what bit 0 and 1 of DSP register 5 do (`0Eh 05h`, the driver sets both after every
+    reset), what the card does if the two rates differ (here each has its own), and whether it also halts one direction
+    if its interrupt is not acknowledged (here as with one transfer).
+  - Not emulated: registers 08h and 10h, bit 1 (another way of the driver to stop one of the two), and mixer register
+    94h, with which some chip with two 8-bit DMA channels (not identified) selects the sizes.
 
 # Ensoniq AudioPCI emulation
 
