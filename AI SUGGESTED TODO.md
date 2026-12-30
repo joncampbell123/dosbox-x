@@ -4989,6 +4989,48 @@ recording part of `GenerateDMASound()` in `src/hardware/sblaster.cpp`).
   writes a warning to the log.
 - The first two belong together.
 
+**PC speaker: wrong sound while other sound cards play** (bffdb3b6d, `PCSPEAKER_CallBack()` in
+`src/hardware/pcspeaker.cpp`).
+- Why: the function assumes that each call is for one whole millisecond. It moves the timer of the
+  speaker to `1.0 + PIC_TickIndex()` and squeezes all changes of the output into the samples it was
+  asked for. But other cards render the mixer up to the present at any time, for example before
+  each AdLib register write. Then the timer of the speaker runs ahead: tones become too high,
+  digitized sound becomes noisy, and with `sample accurate=true` nothing can be recognized. The
+  comment above the function already describes this.
+- How:
+  - Use absolute times (`PIC_FullIndex()`) for the queue entries and for `last_index`, also where
+    the functions for the port writes turn the channel on and set `last_index` to 0 now.
+  - The callback moves the timer to the present and no further. It keeps the time of the next
+    sample to render, and each sample takes `1000 / rate` ms. Entries later than the last sample
+    stay in the queue. The code that subtracts 1.0 from the entries that are left has to go.
+  - Render about four samples behind the present, because the mixer can ask for up to two more than
+    the time has. If the time to render is ahead of the present, or more than about 1 ms too far
+    behind, start it again from the present.
+  - The time can jump: the guest is reset, a save state is loaded, or the channel was off. If the
+    new time is before `last_index` or much later, take over the level of the last entry, empty the
+    queue, and go on from the present. Otherwise entries with a time in the future block the
+    speaker. Do the same after loading a save state: older ones have times from 0 to 1.
+- Test: play a 600 Hz tone and write to an AdLib register about every 2 ms, capture the sound and
+  measure the time between the edges. On `main-ai` 1279 of 1582 half periods were wrong before the
+  change and none after it. `src/tools/spktest/spktest.py` there tests this, digitized sound, the
+  beep of a PC-98, a reset and save states.
+- `pcspeaker.cpp` of master at `72a22f6fc` is the same as that of `main-ai` before the fix. It was
+  not tried on master.
+
+**PC speaker: an edge is lost or added in square waves** (bffdb3b6d, `CheckPITSynchronization()` in
+`src/hardware/pcspeaker.cpp`).
+- Why: the function compares the place of the speaker in the half period with that of the timer.
+  Near an edge, one of them can be past it and the other not yet. The difference is then almost a
+  half period although both agree. Only one of the two directions is corrected for that. After
+  that, if the difference is still over the limit, the place is set to that of the timer, which is
+  on the other side of the edge.
+- How: in mode 3, correct the difference in both directions, so that it is at most half of a half
+  period to either side. Then subtract it from the place of the speaker instead of copying the
+  place of the timer. Leave the other modes as they are.
+- Test: with the fix above but without this one, the PC-98 beep with writes to the FM board lost
+  one half period in each run, always the same one (`spktest.py --only pc98-opl`). Do this one
+  after the fix above, whose fault is much larger and hides it.
+
 **HX-DOS version: the last bit of sound repeats at the exit** (1fe9658f2, `DIB_WaitDone()` in
 `vs/sdl/src/audio/windib/SDL_dibaudio.c`).
 - Why: SDL waits until its last two buffers are played. HX reports the second one as done only
