@@ -2788,9 +2788,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   the ES1373 SRC bypass bits and 1Ch channel status. Tested with aptest
   (rates set as Linux's es1371 driver does) and apcitest.py --savestate
   (save/load mid-playback, all three types). Open:
-  - No ES1371/ES1373 driver tested yet: Windows 98 SE's built-in Creative
-    AudioPCI (ES1371/ES1373) driver, if it is there, and Creative's DOS
-    driver (not in ~/emu).
+  - ES1371 drivers tested: Windows 2000 and XP (their own), Linux 6.18. The
+    state bits of the sample rate converter that Linux waits for (a79541280)
+    make no difference to Windows 2000 (2026-12-29). Not tested: Creative's
+    DOS driver (not in ~/emu), any driver with type=es1373.
   - The SRC's TRUNC_START/accumulator words (the converter's internal
     state) are not updated in the RAM; AC'97 register reads other than the
     kept values (e.g. 3D, tone, other mixer inputs) have no effect on the
@@ -3008,8 +3009,11 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - Not emulated: the modem function, a secondary codec, the four and six channel
   output and the memory mapped registers of the later ICHs, the codec's analog
   inputs in the output (monitoring), its headphone and S/PDIF outputs.
+- [x] Recordings at another rate than 48000 Hz had noise 28 dB below a tone (a79541280). Tested on 2026-12-29 with Linux 6.18
+  and the driver that Windows 2000 brings (wdma_int.inf), old and new code: now -90 dB, -64 dB during a playback of
+  another rate. Not tested since then: Windows XP and Vista, a real microphone.
 - Ideas: an ICH4 type (8086h:24C5h) with six channels and S/PDIF; drivers for
-  Windows 98 and 2000 (Intel's own, not on their CDs) and DOS are not tested.
+  Windows 98 (Intel's own, not on its CD) and DOS are not tested.
 
 # SATA AHCI emulation
 
