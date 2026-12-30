@@ -14,7 +14,9 @@
 
 #include "config.h"
 
-#if defined(WIN32) && !defined(HX_DOS) && (defined(_MSC_VER) || defined(__MINGW64__))
+/* __MINGW64_VERSION_MAJOR: MinGW-w64, for 32-bit Windows as well (__MINGW64__ is 64-bit only). Not the old MinGW of
+ * the HX-DOS build, it has no headers for WASAPI. _WIN32_WINDOWS: a build for Windows 9x. */
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS) && (defined(_MSC_VER) || defined(__MINGW64_VERSION_MAJOR))
 # define MIC_WASAPI 1
 #elif defined(LINUX) && defined(HAVE_ALSA)
 # define MIC_ALSA 1

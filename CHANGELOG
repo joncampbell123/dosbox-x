@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Windows: recording from the host's microphone also works in the
+    32-bit MinGW builds, except those for Windows 9x and HX-DOS. It
+    needs Windows Vista or later.
   - [AI] Pro AudioSpectrum: digital sound without DMA, through the ports
     F88h and F89h, with the sample interrupt. Leather Goddesses of
     Phobos 2 and the demo of Star Control II play their digital sound

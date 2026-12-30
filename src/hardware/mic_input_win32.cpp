@@ -19,7 +19,6 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
-#include <functiondiscoverykeys_devpkey.h>
 #include <string>
 #include <vector>
 #include <cstdarg>
@@ -35,6 +34,10 @@
 // {00000003-0000-0010-8000-00aa00389b71}
 static const GUID LOCAL_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT =
     { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+
+// PKEY_Device_FriendlyName, defined locally as well: the libraries of MinGW-w64 do not have it
+static const PROPERTYKEY LOCAL_PKEY_Device_FriendlyName =
+    { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };
 
 // Reference time units (100-nanosecond intervals)
 #define REFTIMES_PER_MILLISEC  10000
@@ -187,7 +190,7 @@ bool MicBackendWASAPI::InitializeDevice() {
         PropVariantInit(&varName);
 
         if(SUCCEEDED(props->GetValue(
-            PKEY_Device_FriendlyName, &varName))) {
+            LOCAL_PKEY_Device_FriendlyName, &varName))) {
             if(varName.vt == VT_LPWSTR && varName.pwszVal) {
                 int size = WideCharToMultiByte(
                     CP_ACP, 0, varName.pwszVal, -1,
