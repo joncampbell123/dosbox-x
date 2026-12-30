@@ -352,6 +352,9 @@ Next version:
     every instruction; invalid forms of POP, MOV and segment register
     moves raise INT 6. ENTER no longer writes 64KB too low when SP wraps
     around (all CPU types).
+  - [AI] HD Audio ([hdaudio] type=ich6): no more noise in recordings at
+    11025, 22050, 32000, 44100, 88200 or 96000 Hz. The card took the
+    nearest sample of an input at 48000 Hz.
   - [AI] HD Audio emulation ([hdaudio] type=ich6): the Intel High
     Definition Audio controller of the ICH6 chipset (PCI 8086h:2668h)
     with a codec that has a line output, a line input and a microphone.

@@ -207,6 +207,7 @@ public:
 	unsigned int	rec_source = REC_SILENCE;
 	double		rec_tone = 0;		/* 1 kHz tone phase, 0 to 1 */
 	uint32_t	rec_hiss = 1;
+	double		rec_last[2] = { 0.0, 0.0 };	/* the last frame of the inputs */
 
 	MixerObject	mixobj;
 	MixerChannel	*chan = NULL;
@@ -738,8 +739,12 @@ int HDAudio::dac_stream(void) const {
 	return -1;
 }
 
+/* the rate of what is played, else of what is recorded, else 48 kHz */
 void HDAudio::update_rate(void) {
-	const int n = dac_stream();
+	int n = dac_stream();
+	for (unsigned int i=0;n < 0 && i < HDA_INPUTS;i++) {
+		if (st[i].running()) n = (int)i;
+	}
 	const uint32_t r = (n >= 0) ? st[n].rate() : 48000u;
 	if (chan != NULL && rate != r) {
 		chan->FillUp();
@@ -838,16 +843,25 @@ void HDAudio::render(Bitu len) {
 
 	for (Bitu i=0;i < len;i++) {
 		double in[2] = { 0.0, 0.0 };
+		const double before[2] = { rec_last[0], rec_last[1] };
 		if (rec) {
 			record_input(in);
 #if defined(_MSC_VER) || defined(__MINGW64__)
 			if (mic) { in[0] = (double)micbuf[i*2u] / 32768.0; in[1] = (double)micbuf[i*2u+1u] / 32768.0; }
 #endif
+			rec_last[0] = in[0];
+			rec_last[1] = in[1];
 		}
 		for (unsigned int k=0;k < runs;k++) {
 			HDA_Stream &s = st[run[k]];
 			for (s.acc += s.rate();s.acc >= rate;s.acc -= rate) {
-				if (run[k] < HDA_INPUTS) record_block(s,in);
+				if (run[k] < HDA_INPUTS) {
+					/* another rate than that of the mixer channel: between the two frames of the input. What is left
+					 * in acc after this block is how far its time is before that of the frame in[]. */
+					const double b = std::min(1.0,(double)(s.acc - rate) / (double)s.rate());
+					const double v[2] = { in[0] + (before[0] - in[0]) * b, in[1] + (before[1] - in[1]) * b };
+					record_block(s,v);
+				}
 				else play_block(s);
 			}
 		}
