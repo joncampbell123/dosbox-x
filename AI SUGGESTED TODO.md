@@ -4777,6 +4777,25 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
 - Test: the tests in `src/tools/cputest`, Windows 98 from start to power-off, and all of it once
   more with a very small cache (0.5 MB, 24 pages), which makes errors in pushing out blocks show up.
 
+**`fpu=false` is ignored by `core=full`, and WAIT does not wait** (ed38ded43, issue #6988,
+`src/cpu/core_full/op.h`, `src/cpu/core_normal/prefix_none.h`).
+- Why: the normal core and the dynamic cores look at `enable_fpu` before they run an x87
+  instruction, the full core does not: with a 386 or later `fpu=false` has no effect there. (With an
+  8086 or 286 the full core is not used.) Also, a typical 8086 PC without an 8087 stays at a WAIT
+  instruction for ever, because nobody pulls down the BUSY line that it waits for. DOSBox-X goes on,
+  so a program that needs the 8087 prints wrong numbers instead of stopping.
+- How: in the full core, skip the x87 instruction if `enable_fpu` is off. That has to come after the
+  mod/rm byte was decoded, so that the instruction pointer is right, and after the check for CR0.EM
+  and CR0.TS, which is in `load.h` already. For WAIT: if `enable_fpu` is off, start the same
+  instruction again, so that interrupts are still taken and return to it. Only in the 8086 cores
+  (`CPU_CORE` tells): from the 286 on, WAIT ends at once if there is no coprocessor. Write one
+  message to the log, or users will think that DOSBox-X has crashed.
+- Not a bug: most compilers have floating point routines that take over if there is no FPU (Open
+  Watcom with `-fpi`, the default), so many programs with floating point work with `fpu=false`.
+- Test: `fpu=false`, set two words in memory, run FNINIT, FNSTCW and FNSTSW to them: they must not
+  change. For WAIT, let a timer interrupt handler change its return address to get behind it. On
+  `main-ai`: NOFPU in `src/tools/cputest`.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
