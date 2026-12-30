@@ -2440,7 +2440,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - [ ] Linux and macOS: test with a real microphone, AC'97, HD Audio and the Sound Blaster Live!. macOS: an SDL2 build, the
   permission question of the app bundle (does the sound start after "Allow", or only at the next recording?), the menu,
   an input with two channels.
-- [ ] 32-bit MinGW builds have no microphone either (the WASAPI code is for Visual C++ and 64-bit MinGW).
+- [x] 32-bit MinGW builds had no microphone: `__MINGW64__` is only set for 64-bit targets. Fixed in 2144c2ebe. Checked with a
+  32-bit SDL2 build (GCC 13) under Wine and a 1000 Hz tone: Sound Blaster, Sound Blaster 16 and WSS. GCC 7.3 of `lowend-bin`
+  compiles and links the code. Not tested: Windows itself, XP (no WASAPI, silence expected), complete lowend, lowend9x, HX-DOS
+  and SDL1 builds, the toolchain of the GitHub builds, Visual C++ with the local PKEY_Device_FriendlyName.
 - [x] The ES1370, ES1371 and ES1373 recorded silence only: "recording source" added in 65e355050 (apcitest.py --record).
 - [x] ES1370/ES1371/ES1373: they recorded silence from "stereo mix" (what the card plays). Now the ADC gets both DACs
   through the mixer of the ES1370, or the stereo and mono mix of the ES1371/ES1373 (`apcitest.py --loop`), d5dcd51b4. Tried with
