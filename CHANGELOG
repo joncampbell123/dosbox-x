@@ -88,6 +88,11 @@ Next version:
     codes of Microsoft's MSCDEX, and no undefined data.
   - [AI] MSCDEX: READ LONG PREFETCH wrote the sectors to the transfer
     address, which is 0 there, over the interrupt vector table.
+  - [AI] IDE hard disks now take at most 16 sectors per interrupt
+    (READ/WRITE MULTIPLE), like most real ones, instead of 128. Windows
+    2000 without bus master DMA spent 20 to 35 ms in its interrupt
+    handler for each block, and on the KVM core sound had short gaps
+    while it wrote to the disk.
   - [AI] IDE CD-ROM: MODE SELECT of the read error recovery page works
     for the retry count and DCR, which returns bad sectors of raw images
     without an error.

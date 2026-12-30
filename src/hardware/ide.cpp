@@ -4982,7 +4982,10 @@ IDEATADevice::IDEATADevice(IDEController *c,unsigned char disk_index,bool _slave
     sector_i = sector_total = 0;
 
     type = IDE_TYPE_HDD;
-    multiple_sector_max = sizeof(sector) / 512;
+    /* As real drives report, not all that fits in the buffer: a guest OS without bus master DMA moves a
+     * whole block in its interrupt handler. With 128 sectors that took Windows 2000 20 to 35 ms, in which
+     * its sound mixer could not run and playback had gaps (KVM core). */
+    multiple_sector_max = 16;
     multiple_sector_count = 1;
     geo_translate = false;
     heads = 0;
