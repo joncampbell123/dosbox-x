@@ -1006,7 +1006,7 @@ throttles the guest by duty cycle.
       failed), as expected if Windows uses the page right after it maps it
       again, without an exit in between.
     - Not tested: an image patched with patcher9x under load.
-- [ ] Linux 6.18 measures its TSC too high on a busy host (up to 11.4 GHz instead of 3.99), and its clock and waits are then
+- [x] Linux 6.18 measures its TSC too high on a busy host (up to 11.4 GHz instead of 3.99), and its clock and waits are then
   up to three times too slow. Found as a start that printed nothing in 60 s (pentium_iii, ACPI 2.0c, 256 MB, type=bt948),
   2026-12-29. It does not hang, and the SCSI card has nothing to do with it: a memory dump of two such starts has the messages.
   - The guest's TSC is the host's and goes on while the emulated time falls behind it. Linux compares it with the PIT and the
@@ -1014,3 +1014,11 @@ throttles the guest by duty cycle.
   - 6 machines on 2 host CPUs: 2 of 16 starts measured 8.9 and 9.2 GHz. 3 or 20 machines on all 16: 0 of 144. Series with 4 to
     8 machines: 1 of 2052 starts too slow. With all kernel messages on the serial port 3.4 to 4.1 GHz, also on an idle host.
   - Not the cause: INT3 (the one that is counted is Linux's self-test).
+  - Fixed 2026-12-29: `KVM_FollowTSC()` puts the guest's TSC where the emulated time is before a KVM_RUN (more than 0.2 ms
+    off, never back to before the guest was left), and while the guest polls a port the time that the host ran something
+    else counts as emulated time. The TSC alone was not enough: the host takes the CPU away within a KVM_RUN. All starts under
+    overload finish, but still measure 2.6 to 6.1 GHz at worst. Quake, FastDoom, Windows 95, 98 and 10 are as fast as before.
+- [ ] Windows 98 (the test image, not patched with patcher9x) stopped at an empty desktop in 1 of 62 starts, both with and
+  without `KVM_FollowTSC()` (2026-12-29): no icons, the mouse pointer is there, and Windows is idle (APM "CPU idle", interrupts
+  on). Perhaps the missing TLB flush of Windows 9x again (1 of 35 starts before, see above). A saved state with its disk image:
+  ~/.cache/dosbox-x-ai-kvm-tools/w98/empty-desktop.
