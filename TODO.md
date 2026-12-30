@@ -2458,7 +2458,12 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   its level there. "recording source" is the line input or the microphone, whichever is louder. The 86 board has two
   volumes for the A/D converter at A466h, 001b for FM and 011b for line and CD. The cards get the sound of the other mixer
   channels from `MixerTap` (mixer.h). Tests: `pastest.py --mixer`, `pc98sound.py --only mix`.
-- [ ] Left there: the sample ports of the PAS (F88h, F89h).
+- [x] The sample ports of the PAS (F88h, F89h), without DMA: playback, recording and the sample interrupt (341872026). Used by
+  Leather Goddesses of Phobos 2 (`MADE -a -m LGOP2`, timer 0 divisor 149, mono) and the demo of Star Control II
+  (`SC2_DEMO /s:PAS`, divisor 142, stereo bit; not on the PAS 16). Both write one byte per period from the timer of the PC. Most
+  other drivers only write silence there before they start DMA. It is on while DMA and the buffer counter are both off. F88h
+  is in PAS16REG.TXT ("Code Blue", 1993); nothing was found about F89h, the high byte of 16 bits is an assumption. Not tested on
+  a real card or by ear. Test: `pastest.py --direct`, also with `--savestate`.
 - [x] 86 board: the volumes of FM (A466h 000b) and of line and CD (010b) for the output, and the mute (A66Eh). The volumes after
   a reset are those that the ITF writes (00h, 2Fh, 40h, 6Fh, AFh): FM and CD are heard, PCM is silent, and nothing is recorded
   before a program sets 001b and 011b. The curve of the volumes is not known, linear is a guess. Bit 7 of A466h (FIFO full) never
