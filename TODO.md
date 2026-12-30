@@ -2014,10 +2014,18 @@ table, field, flag, object and AML opcode.
 
 - [x] FADT flags and fields only from the version that added them: DCK_CAP
   1.0b, the reset register and the 64-bit X_ fields 2.0, and so on.
-- [ ] AML: the writer must not emit opcodes that the selected version does not
+- [x] AML: the writer must not emit opcodes that the selected version does not
   have (the opcode enums in bios.cpp already note the version). DSDT revision
-  1 means 32-bit integers, 2 means 64-bit ones (2.0).
-- [ ] Methods: \_OSI is new in 3.0, guests before it are told apart by \_OS.
+  1 means 32-bit integers, 2 means 64-bit ones (2.0). Checked on 2026-12-29 with
+  a parser of our own: the DSDTs of all 14 versions, each without PCI, with the
+  defaults and with many PCI cards, HPET, APIC and PIIX4. All opcodes, predefined
+  names and resource types are of ACPI 1.0, and only the header differs between the
+  versions. The writer has no functions for newer opcodes: one that is added has to
+  look at ACPI_version.
+- PCI0 has both _HID and _ADR, of which ACPI 6.6 allows only one. Left as it is:
+  Windows 98 to 10 and Linux work with it.
+- [x] Methods: \_OSI is new in 3.0, guests before it are told apart by \_OS. The
+  guest provides both, and the DSDT calls neither.
 - [x] Test with more than one version (2026-12-23), each guest with the same
   installation, made with `acpi=1.0b`. `acpi=1.0`, `1.0b`, `2.0` and `2.0c`: Windows
   98, 2000 and XP start and power off by the power button (KVM). `1.0` (KVM) and
