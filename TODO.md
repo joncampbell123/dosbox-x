@@ -1625,11 +1625,14 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   dynamic core). The idea was to detect a loop polling a port and advance emulated time to
   the next change of the value. Measured and not done (KVM-TODO.md, open issues): a guest
   that waits for something is not slower for it, and the loops that are slower count reads.
-- [ ] Callback round trips (about 10 us, CBBENCH 1.4 s against 0.55 s): most is KVM's
+- [x] Callback round trips (about 10 us, CBBENCH 1.4 s against 0.55 s): most is KVM's
   exit and entry, so fewer exits rather than cheaper ones: `CALLBACK_Idle()` in
   DOSBox-X's own wait loops (keyboard, INT 16h, INT 15h waits) could wait in the host
   until the next event instead of a round trip per pass. Done with CALLBACK_IdleUntil(): the disk
-  delays, the beep and the printer. Left: the RTC in INT 1Ah, retrace waits, serial ports, IPX, floppy.
+  delays, the beep and the printer. 2026-12-30: also INT 16h and PC-98 INT 18h key waits (CALLBACK_HaltFor()),
+  INT 15h AH=86h, INT 14h, COM devices, floppy, packet driver, Pause key; a key wait on KVM went from a whole
+  host CPU to 5%, test src/tools/waittest. Left as they are: the RTC in INT 1Ah (measured, too short to matter),
+  retrace waits, IPX commands and the PC-98 RS-232C BIOS (not measured).
 - [ ] Planar and unchained VGA (16 colours, mode X/Y) exit for every video memory
   access, so the guest goes to the emulated core (step 26). Ways to keep it in KVM:
   coalesced (queued) writes for the write modes whose result does not depend on
