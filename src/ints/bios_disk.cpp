@@ -1291,7 +1291,7 @@ void updateFloppyDPT(void) {
                 phys_writeb(tp+7,0x6C);/*Gap length for format operation*/
                 phys_writeb(tp+8,0xF6);/*Fill char for format operation*/
                 phys_writeb(tp+9,0x0F);/*Head settle time in millseconds*/
-                phys_writeb(tp+10,0x88);/*Motor on startup time in 1/8 second units*/
+                phys_writeb(tp+10,0x08);/*Motor on startup time in 1/8 second units*/
             }
             else {
                 for (unsigned int i=0;i < 11;i++)

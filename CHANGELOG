@@ -1,4 +1,8 @@
 Next version:
+  - [AI] BIOS: The first read of a floppy disk image that was mounted
+    when DOS was running already took 17 seconds instead of one, because
+    of a wrong motor start time in the disk parameter table for an empty
+    drive.
   - [AI] CPU: programs that are single stepped or use the debug
     registers read the right time from timers, it was up to 1 ms late.
     The same for an x87 instruction that reads the HPET on the KVM core.
