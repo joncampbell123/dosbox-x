@@ -4966,6 +4966,23 @@ AH=B1h).
   also with EMM386 (V86 mode).
 - Only the code of master was compared, it was not tried there.
 
+**Some keys do not end the wait after the Pause key** (0bf4bbbf3, `IRQ1_Handler()` in
+`src/ints/bios_keyboard.cpp`).
+- Why: after the Pause key the BIOS waits in the keyboard interrupt until bit 3 of the byte at
+  0040:0018 is cleared, which the end of the handler does for any key that is pressed. But the
+  handler first gives the key to the DOS keyboard layout, and returns at once if the layout has
+  translated it. The bit stays set then, and the program stays stopped. Which keys do this depends
+  on the layout: E, U, I, O, A and space with `us`, 19 of 54 keys with `gr`, 32 with `fr`. Another
+  key lets the program go on, so it looks as if the Pause key works only sometimes. DOSBox-X loads a
+  layout that fits the host, so this happens with the default settings too.
+- How: do not call `DOS_LayoutKey()` while the pause bit is set. The key then goes through the rest
+  of the handler. It is not entered, because `BIOS_AddKeyToBuffer()` ignores keys during a pause, and
+  the end of the handler clears the bit.
+- Test: in a program that prints something all the time, press Pause, then space. By program:
+  PAUSEKEY in `src/tools/kbdtest` on `main-ai` sends the scan codes with command D2h of the keyboard
+  controller, and needs no key to be pressed. Run it with several layouts.
+- Only the code of master was compared, it was not tried there.
+
 ### 5. Sound
 
 **Sound Blaster: sample rate after a DSP reset** (d1696efe2, issue #6839, `DSP_Reset()` in
@@ -5304,6 +5321,19 @@ READ(12) in `src/hardware/ide.cpp`).
   has no drive A: until it is restarted. Return 4 (1.44 MB), as its geometry says.
 - Test: Windows XP Setup from the CD, Recovery Console (`R`): `dir a:` and `more` of a file near the end
   of the disk, with 1.44 MB and 720 KB disks, also after a disk change. OS/2 1.0 still has to start.
+
+**Floppy parameter table: motor start time of 17 seconds** (c0aa48a7e, `updateFloppyDPT()` in
+`src/ints/bios_disk.cpp`).
+- Why: the table that INT 1Eh points to has the motor start time in its last byte, in units of 1/8
+  second. It is 08h (one second) if there is a disk image in the drive, but 88h (17 seconds) in the
+  table for an empty drive A:, probably a typing error. `master` does not wait for the motor in
+  INT 13h, so there it only matters to programs that read the table, for example to work with the
+  floppy controller themselves. On `main-ai`, which does wait, the first read of an image that was
+  mounted under DOS took 17 seconds.
+- How: write 08h in both cases.
+- Test: read the 11 bytes at the address in INT 1Eh without a floppy disk image: the last one has to
+  be 08h.
+- Only the code of master was compared, it was not tried there.
 
 ### 7. DOS, IPX, save states, debugger and build
 
