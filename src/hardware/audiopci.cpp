@@ -86,7 +86,6 @@
  *   Legacy events assert SERR# (the NMI) when the PCI command register enables SERR#: these chips have
  *       no SERR_DISABLE bit. */
 
-#define _USE_MATH_DEFINES /* M_PI with Visual C++ */
 #include <string.h>
 #include <math.h>
 
@@ -201,10 +200,7 @@ public:
 	AudioPCI_Channel ch[3];
 	MixerObject	mixobj[2];
 
-	unsigned int	rec_source = MIC_SOURCE_SILENCE;
-	MicClient	mic_client;
-	double		rec_tone = 0;		/* 1 kHz tone phase, 0 to 1 */
-	uint32_t	rec_hiss = 1;
+	RecordingInput	rec_in;
 
 	uint16_t	base = 0;
 	unsigned int	irq = 11;
@@ -500,28 +496,7 @@ bool AudioPCI::adc_stopped(void) const {
 
 /* what the ADC hears: frames stereo sample frames at rate Hz */
 void AudioPCI::record_input(int16_t *buf,unsigned int frames,double rate) {
-	switch (rec_source) {
-		case MIC_SOURCE_HISS:
-			for (unsigned int i=0;i < frames;i++) {
-				rec_hiss = rec_hiss * 1103515245u + 12345u;
-				buf[i*2u] = buf[i*2u+1u] = (int16_t)((int)((rec_hiss >> 16) & 0x3FFu) - 512);
-			}
-			break;
-		case MIC_SOURCE_1KHZ_TONE:
-			for (unsigned int i=0;i < frames;i++) {
-				buf[i*2u] = buf[i*2u+1u] = (int16_t)(16384.0 * sin(2.0 * M_PI * rec_tone));
-				rec_tone += 1000.0 / rate;
-				rec_tone -= floor(rec_tone);
-			}
-			break;
-		case MIC_SOURCE_MICROPHONE:
-			MIC_GenerateInput(mic_client,(uint8_t*)buf,frames * 4u,rate,true,true);
-			break;
-		default:
-			memset(buf,0,frames * 4u);
-			break;
-	}
-
+	REC_GenerateInput(rec_in,buf,frames,rate);
 	if (ac97_model()) {
 		/* record select 1Ah (0 microphone, 4 line in) and record gain 1Ch (mute, 0 to 22.5 dB), left in the high byte */
 		for (unsigned int s=0;s < 2;s++) {
@@ -1062,7 +1037,7 @@ static void AudioPCI_OnPowerOn(Section *sec) {
 	}
 	audiopci_pci = pci;
 	audiopci = new AudioPCI(model,iobase,irq);
-	audiopci->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
+	audiopci->rec_in.source = MIC_SourceFromString(section->Get_string("recording source"));
 	static const char *const names[3] = { "ES1370", "ES1371", "ES1373" };
 	LOG_MSG("AudioPCI: Ensoniq %s at I/O %04Xh IRQ %u",names[model],iobase,irq);
 }
@@ -1080,7 +1055,7 @@ static void AudioPCI_ShutDown(Section *sec) {
 
 /* the recording source can change at any time */
 static void AudioPCI_OnPropChange(Section *sec) {
-	if (audiopci != NULL) audiopci->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+	if (audiopci != NULL) audiopci->rec_in.source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
 }
 
 void AUDIOPCI_Init() {

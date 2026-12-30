@@ -1715,7 +1715,7 @@ void DOSBOX_SetupConfigSections(void) {
     const char* fpu_settings[] = { "true", "false", "1", "0", "auto", "8087", "287", "387", nullptr };
     const char* sb_recording_sources[] = { "silence", "hiss", "1khz tone", "microphone", nullptr };
     const char* int10usevp[] = { "auto", "true", "false", "1", "0", nullptr };
-    const char* irqwss[] = {"5", "7", "9", "10", "11", "12", "14", "15", nullptr};
+    const char* irqwss[] = {"3", "5", "6", "7", "9", "10", "11", "12", "14", "15", nullptr};
     const char* dmawss[] = {"0", "1", "3", nullptr};
 
     const char* hostkeys[] = {
@@ -2666,6 +2666,12 @@ void DOSBOX_SetupConfigSections(void) {
 
     Phex = secprop->Add_hex("pc-98 fm board io port", Property::Changeable::WhenIdle,0);
     Phex->Set_help("If set, helps to determine the base I/O port of the FM board. A setting of zero means to auto-determine the port number.");
+
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->Set_help("Audio source when the guest records with the PCM part of the PC-9801-86 sound board (board86, board86c).\n"
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
+    Pstring->SetBasic(true);
 
     Pbool = secprop->Add_bool("pc-98 time stamp",Property::Changeable::WhenIdle,true);
     Pbool->Set_help("Emulate the time stamp/hardware wait I/O ports at 5Ch and 5Eh. This is recommended.");
@@ -4774,18 +4780,20 @@ void DOSBOX_SetupConfigSections(void) {
 
     secprop = control->AddSection_prop("wss",&Null_Init,true);
     Pbool = secprop->Add_bool("wss",Property::Changeable::WhenIdle,false);
-    Pbool->Set_help("Enable Windows Sound System (CS4231) emulation.");
+    Pbool->Set_help("Enable Windows Sound System (CS4231) emulation. In PC-98 mode it is the one of the later PC-9821 models, at port F40h.");
     Pbool->SetBasic(true);
     Phex = secprop->Add_hex("wssbase",Property::Changeable::WhenIdle,0x530);
     Phex->Set_values(wssbaseno);
-    Phex->Set_help("WSS base port. Codec registers are at base+4.");
+    Phex->Set_help("WSS base port. Codec registers are at base+4. Not used in PC-98 mode.");
     Phex->SetBasic(true);
     Pbool = secprop->Add_bool("wssmixer",Property::Changeable::WhenIdle,true);
     Pbool->Set_help("Allow the CS4231 mixer to modify the DOSBox-X mixer.");
     Pbool->SetBasic(true);
     Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,7);
     Pint->Set_values(irqwss);
-    Pint->Set_help("The initial IRQ number of the Windows Sound System interface");
+    Pint->Set_help("The initial IRQ number of the Windows Sound System interface.\n"
+                   "In PC-98 mode it can be 3, 6, 10 or 12 (INT0, INT2, INT41 or INT5), any other number means 12.\n"
+                   "The FM board usually has 12 as well.");
     Pint->SetBasic(true);
     Pint = secprop->Add_int("dma",Property::Changeable::WhenIdle,3);
     Pint->Set_values(dmawss);

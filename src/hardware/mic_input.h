@@ -54,6 +54,15 @@ struct MicClient {
 void MIC_GenerateInput(MicClient& client, uint8_t* buffer, size_t bytes,
                        double sampleRate, bool stereo, bool signed16bit);
 
+/* What a sound card records, for the cards that have nothing special: any source of the enum above */
+struct RecordingInput {
+    unsigned int source = MIC_SOURCE_SILENCE;
+    MicClient mic;
+    double tone = 0.0;        /* phase of the 1 kHz tone, 0 to 1 */
+    uint32_t hiss = 1;
+};
+void REC_GenerateInput(RecordingInput& in, int16_t* stereo, size_t frames, double sampleRate);
+
 /* At exit */
 void MIC_Shutdown();
 

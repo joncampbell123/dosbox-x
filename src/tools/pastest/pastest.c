@@ -722,8 +722,85 @@ static void fm_levels(void) {
 	delay(400);
 }
 
+static const u8 page_port[8] = { 0x87,0x83,0x81,0x82,0x8F,0x8B,0x89,0x8A };
+
+/* ---- recording: 16384 bytes into a file, for the runner */
+
+#define REC_SIZE	16384U
+
+static void record(unsigned bits,unsigned channels) {
+	u8 far *mem = (u8 far*)_fmalloc(REC_SIZE * 2 + 16);
+	const u8 vec = (u8)(irq < 8 ? 8 + irq : 0x68 + irq);
+	const u16 mask_port = irq < 8 ? 0x21 : 0xA1;
+	const u8 mask_bit = (u8)(1 << (irq & 7)),page = page_port[dma];
+	const u16 count = dma < 4 ? REC_SIZE : REC_SIZE / 2,count_port = dma < 4 ? dma * 2 + 1 : 0xC2 + (dma & 3) * 4;
+	const u16 ms = (u16)(REC_SIZE / 2 * 1000UL / (22096UL * channels * (bits / 8)));
+	const u16 rate = 1193180UL / 22050;
+	char name[16];
+	u32 lin;
+	u8 old_mask;
+	unsigned i,left;
+	int file;
+
+	if (mem == NULL) { check(0,"memory"); return; }
+	lin = ((u32)FP_SEG(mem) << 4) + FP_OFF(mem);
+	if ((lin & 0xFFFF) > 0x10000UL - REC_SIZE) { i = (unsigned)(0x10000UL - (lin & 0xFFFF)); mem += i; lin += i; }
+	if (lin & 1) { mem++; lin++; }
+	for (i=0;i < REC_SIZE;i++) mem[i] = 0x55;
+
+	old_irq = _dos_getvect(vec);
+	_dos_setvect(vec,on_irq);
+	old_mask = (u8)inp(mask_port);
+	outp(mask_port,old_mask & ~mask_bit);
+
+	/* once, from the card to the memory */
+	if (dma < 4) {
+		outp(0x0A,4 | dma); outp(0x0C,0); outp(0x0B,0x44 | dma);
+		outp(dma * 2,(u8)lin); outp(dma * 2,(u8)(lin >> 8));
+	}
+	else {
+		outp(0xD4,dma); outp(0xD8,0); outp(0xD6,0x44 | (dma & 3));
+		outp(0xC0 + (dma & 3) * 4,(u8)(lin >> 1)); outp(0xC0 + (dma & 3) * 4,(u8)(lin >> 9));
+	}
+	outp(count_port,(u8)(count - 1)); outp(count_port,(u8)((count - 1) >> 8));
+	outp(page,(u8)(lin >> 16) & (dma < 4 ? 0xFF : 0xFE));
+	if (dma < 4) outp(0x0A,dma); else outp(0xD4,dma & 3);
+
+	outp(card_base + 0x802,state[ST_FILTER] &= 0x3F);
+	if (type == 3) outp(card_base + 0x8001,bits == 16 ? inp(card_base + 0x8001) | 4 : inp(card_base + 0x8001) & ~4);
+	outp(card_base + 0xC02,state[ST_CROSS] = (state[ST_CROSS] & 0x0F) | (channels == 1 ? 0x20 : 0));	/* input */
+	outp(card_base + 0x1003,state[ST_TIMER] = 0x36);
+	/* without the native stereo mode of the PAS 16 every tick is one channel */
+	i = channels == 2 ? rate / 2 : rate;
+	outp(card_base + 0x1000,(u8)i); outp(card_base + 0x1000,(u8)(i >> 8));
+	outp(card_base + 0x1003,state[ST_TIMER] = 0x74);
+	outp(card_base + 0x1001,(u8)(count / 4)); outp(card_base + 0x1001,(u8)((count / 4) >> 8));
+	outp(card_base + 0x801,inp(card_base + 0x801));
+	outp(card_base + 0x803,inp(card_base + 0x803) | 8);
+	irqs = 0;
+	outp(card_base + 0xC02,state[ST_CROSS] |= 0xC0);
+	outp(card_base + 0x802,state[ST_FILTER] |= 0xC0);
+	delay(ms);
+	_disable();
+	if (dma < 4) outp(0x0C,0); else outp(0xD8,0);
+	left = inp(count_port); left |= inp(count_port) << 8;
+	_enable();
+	delay(ms + ms / 4);
+	outp(card_base + 0x802,state[ST_FILTER] &= 0x3F);
+	outp(card_base + 0xC02,state[ST_CROSS] = (state[ST_CROSS] & 0x3F) | 0x10);
+	outp(card_base + 0x803,inp(card_base + 0x803) & ~8);
+	if (type == 3) outp(card_base + 0x8001,inp(card_base + 0x8001) & ~4);
+	outp(mask_port,old_mask);
+	_dos_setvect(vec,old_irq);
+
+	out("info %u bit, %u channels: %u of %u transfers left after half of the time, %u interrupts",bits,channels,left,count,irqs);
+	check(left > count / 20 * 8 && left < count / 20 * 12,"speed of the recording");
+	check(irqs == 4 || irqs == 5,"interrupts of the recording");
+	sprintf(name,"REC%u_%u.RAW",bits,channels);
+	if (_dos_creat(name,0,&file) == 0) { _dos_write(file,mem,REC_SIZE,&i); _dos_close(file); }
+}
+
 static void play(int state_test) {
-	static const u8 page_port[8] = { 0x87,0x83,0x81,0x82,0x8F,0x8B,0x89,0x8A };
 	u8 far *mem = (u8 far*)_fmalloc(16384);
 	const u8 vec = (u8)(irq < 8 ? 8 + irq : 0x68 + irq);
 	const u16 mask_port = irq < 8 ? 0x21 : 0xA1;
@@ -793,7 +870,7 @@ static void play(int state_test) {
 	check(i >= 9 && i <= 12,"sound with the IRQ and DMA channel of the driver");
 }
 
-/* no argument: all, D: the device, F: functions and sound, B: binary commands, K: keys, L: levels. S: save state, W: wait for a state to be loaded, both for the
+/* no argument: all, D: the device, F: functions and sound, B: binary commands, K: keys, L: levels, R: recording. S: save state, W: wait for a state to be loaded, both for the
  * runner. */
 int main(int argc,char **argv) {
 	const char part = argc > 1 ? argv[1][0] & 0xDF : 0;
@@ -815,6 +892,7 @@ int main(int argc,char **argv) {
 	if (int2f()) {
 		initial("info at the start");
 		if (part == 'L') { fm_levels(); both(6,0); play(2); }
+		if (part == 'R') { record(8,1); record(8,2); if (type == 3) { record(16,1); record(16,2); } }
 		if (part == 'B' || part == 0) blocks();
 		if (part == 'K' || part == 0) keys();
 		if (part == 'D' || part == 0) device();

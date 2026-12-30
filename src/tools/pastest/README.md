@@ -16,6 +16,9 @@ drivers. The runner starts all parts at the same time, or those after `--parts`.
 `--levels` plays FM music and digital sound at 100%, 50% and 0% on all three cards and records them. The cards have to be
 equally loud, 0% and the mute key silent. With MVSOUND.SYS the levels differ, it has other defaults and steps.
 
+`--record` records the 1 kHz tone of `[sblaster]` `recording source` with the PCM of the card: 8 bit mono and stereo, and 16
+bit on the PAS 16. Pitch, level, noise, speed and the number of interrupts have to be right.
+
 `--savestate` tests save states instead. The program plays a tone and sets unusual registers, the runner saves a state, and
 the program changes everything. The state is loaded in the same DOSBox-X, and in a new one that was started with another IRQ
 and DMA channel. Registers, interrupts and the level of the sound have to be as before.

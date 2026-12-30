@@ -15,6 +15,7 @@ The helpers are those of ../audiopci/apcitest.py.
              another IRQ and DMA channel. The sound has to have the same level afterwards.
 --levels     measure how loud FM music and digital sound are, on all three cards. They have to be the same on all of them,
              50% has to be less than 100%, and 0% silent.
+--record     record the 1 kHz tone of "recording source" with the PCM of the card, in all formats it has
 --parts      the parts to run (default: functions device blocks keys)
 --set        more lines for [sblaster], separated by ;
 --keep       keep the work directory and print its path (it is deleted otherwise)
@@ -98,6 +99,21 @@ def levels(a, work, load, card):
             print(card_type, 'is not as loud as pas16'); good = False
     return good
 
+def recordings(d, card_type):
+    """the recordings of record() in pastest.c: the 1 kHz tone has an amplitude of 16384"""
+    good = True
+    for bits, channels in ((8, 1), (8, 2), (16, 1), (16, 2))[:4 if card_type == 'pas16' else 2]:
+        name = find(d, 'rec%u_%u.raw' % (bits, channels))
+        if not name: print('no recording with %u bit, %u channels' % (bits, channels)); good = False; continue
+        with open(name, 'rb') as f: b = f.read()
+        s = [(x - 128) * 256 for x in b] if bits == 8 else array.array('h', b)
+        rate = 1193180 / (1193180 // 22050 // channels * channels)
+        for c in range(channels):
+            level, rest = ap.fit(s[c::channels], rate)
+            print('%2u bit, channel %u of %u: 1 kHz tone %.0f, the rest %.0f' % (bits, c + 1, channels, level, rest))
+            if abs(level - 16384) > 330 or rest > (160 if bits == 8 else 33): good = False
+    return good
+
 def savestate(a, work, load, card):
     """run 1 saves a state and loads it, run 2 is a new process that loads it"""
     good, levels, d, sav = True, [], work, os.path.join(work, 'test.sav')
@@ -166,6 +182,7 @@ def main():
     p.add_argument('--set', default='')
     p.add_argument('--savestate', action='store_true')
     p.add_argument('--levels', action='store_true')
+    p.add_argument('--record', action='store_true')
     p.add_argument('--parts', nargs='*', default=['functions', 'device', 'blocks', 'keys'])
     p.add_argument('--timeout', type=int, default=60)
     p.add_argument('--keep', action='store_true')
@@ -185,6 +202,9 @@ def main():
             good = (levels if a.levels else savestate)(a, work, load, card)
             print('PASSED' if good else 'FAILED')
             return 0 if good else 1
+        if a.record:
+            a.parts = ['record']
+            card += 'recording source=1khz tone\n'
         runs = []
         for part in a.parts:                    # all at once
             d = os.path.join(work, part)
@@ -209,6 +229,7 @@ def main():
             log = open(logs[0], errors='replace').read() if logs else '(no log)'
             print(log)
             if not log.rstrip().endswith('PASSED'): good = False
+            if a.record and not recordings(d, a.type): good = False
     finally:
         if a.keep: print('work directory:', work)
         else: shutil.rmtree(work, ignore_errors=True)

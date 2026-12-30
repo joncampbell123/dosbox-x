@@ -45,6 +45,7 @@ static void IOOUTCALL pcm86_oa468(UINT port, REG8 val) {
 		pcm86.wrtpos = 0;
 		pcm86.realbuf = 0;
 		pcm86.virbuf = 0;
+		pcm86.overflow = 0;
 		//pcm86.lastclock = CPU_CLOCK + CPU_BASECLOCK - CPU_REMCLOCK;
 		//pcm86.lastclock <<= 6;
 	}
@@ -104,6 +105,7 @@ static void IOOUTCALL pcm86_oa46c(UINT port, REG8 val) {
 
 //	TRACEOUT(("86pcm out %.4x %.2x", port, val));
 #if 1
+	if (PCM86_RECORDING) return;
 	if (pcm86.virbuf < PCM86_LOGICALBUF) {
 		pcm86.virbuf++;
 	}
@@ -176,6 +178,14 @@ static REG8 IOINPCALL pcm86_ia466(UINT port) {
 #endif
 	lrclock ^= 1;
 	ret = lrclock & 1;
+	if (PCM86_RECORDING) {
+		sound_sync();
+		if (pcm86.realbuf > PCM86_LOGICALBUF - 4) ret |= 0x80;	// full
+		else if (!pcm86.realbuf) ret |= 0x40;					// empty
+		if (pcm86.overflow) ret |= 0x20;
+		(void)port;
+		return(ret);
+	}
 	if (pcm86.realbuf >= PCM86_REALBUFSIZE) {			// バッファフル
 		ret |= 0x80;
 	}
@@ -230,10 +240,20 @@ static REG8 IOINPCALL pcm86_ia46a(UINT port) {
 	return(pcm86.dactrl);
 }
 
-static REG8 IOINPCALL pcm86_inpdummy(UINT port) {
+static REG8 IOINPCALL pcm86_ia46c(UINT port) {
 
+	REG8	ret = 0;
+
+	if (PCM86_RECORDING) {
+		if (!pcm86.realbuf) sound_sync();
+		if (pcm86.realbuf) {
+			ret = pcm86.buffer[pcm86.readpos & PCM86_BUFMSK];
+			pcm86.readpos = (pcm86.readpos + 1) & PCM86_BUFMSK;
+			pcm86.realbuf--;
+		}
+	}
 	(void)port;
-	return(0);
+	return(ret);
 }
 
 static const IOOUT pcm86_o1[4] = {
@@ -246,7 +266,7 @@ static const IOOUT pcm86_o2[4] = {
 			pcm86_oa466,	pcm86_oa468,	pcm86_oa46a,	pcm86_oa46c };
 
 static const IOINP pcm86_i2[4] = {
-			pcm86_ia466,	pcm86_ia468,	pcm86_ia46a,	pcm86_inpdummy};
+			pcm86_ia466,	pcm86_ia468,	pcm86_ia46a,	pcm86_ia46c};
 
 void pcm86io_bind(void) {
 

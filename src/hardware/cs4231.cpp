@@ -73,6 +73,13 @@ void CS4231_CaptureTick(Bitu val) {
 
 static const double CS4231_CAPTURE_INTERVAL = 1.0; /* ms */
 
+/* 255: not connected, on the PC-98 */
+static void SetIRQLine(uint8_t irq, bool on) {
+	if (irq > 15) return;
+	if (on) PIC_ActivateIRQ(irq);
+	else PIC_DeActivateIRQ(irq);
+}
+
 /* A codec record in a save state: a tag, then the length of the codec's state and the state, empty if
  * the device has no codec now (so a load with another configuration skips it). Returns false if the
  * stream has no such record (saved before there was one): the caller keeps its current state. */
@@ -506,9 +513,9 @@ void CS4231::TimerTick() {
 	regs[CS4231_IRQSTAT] |= CS4231_TI;
 	status |= CS4231_INT;
 	if (regs[CS4231_PINCTRL] & CS4231_IEN)
-		PIC_ActivateIRQ(irq);
+		SetIRQLine(irq, true);
 	else
-		PIC_DeActivateIRQ(irq);
+		SetIRQLine(irq, false);
 	if (regs[CS4231_FEATURE1] & CS4231_TE)
 		ArmTimer();
 }
@@ -628,13 +635,13 @@ void CS4231::RaiseIRQ() {
 		regs[CS4231_IRQSTAT] |= CS4231_PI;
 	}
 	if (regs[CS4231_PINCTRL] & CS4231_IEN)
-		PIC_ActivateIRQ(irq);
+		SetIRQLine(irq, true);
 	else
-		PIC_DeActivateIRQ(irq);
+		SetIRQLine(irq, false);
 }
 
 void CS4231::LowerIRQ() {
-	PIC_DeActivateIRQ(irq);
+	SetIRQLine(irq, false);
 }
 
 unsigned CS4231::DmaBytesLeft() const {
@@ -891,7 +898,7 @@ void CS4231::CaptureTick() {
 			regs[CS4231_IRQSTAT] |= CS4231_CI;
 			status |= CS4231_INT;
 			if (regs[CS4231_PINCTRL] & CS4231_IEN)
-				PIC_ActivateIRQ(irq);
+				SetIRQLine(irq, true);
 		}
 	}
 }
@@ -979,9 +986,9 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 				case CS4231_PINCTRL:
 					regs[CS4231_PINCTRL] = val;
 					if ((status & CS4231_INT) && (val & CS4231_IEN))
-						PIC_ActivateIRQ(irq);
+						SetIRQLine(irq, true);
 					else
-						PIC_DeActivateIRQ(irq);
+						SetIRQLine(irq, false);
 					break;
 				case CS4231_TESTINIT:
 				case CS4231_RESERVED2:

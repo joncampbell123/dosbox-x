@@ -1,4 +1,13 @@
 Next version:
+  - [AI] Pro AudioSpectrum: recording with the PCM part of the card
+    (PAS, PAS Plus and PAS 16) works, not only with the Sound Blaster
+    part. The sound comes from "recording source" of [sblaster].
+  - [AI] PC-98: the PCM part of the PC-9801-86 sound board can record.
+    The new setting "recording source" in [pc98] selects silence, hiss,
+    a 1 kHz tone or the microphone of the host.
+  - [AI] PC-98: added the Windows Sound System (CS4231) of the later
+    PC-9821 models, for playback and recording. It is off by default,
+    "wss=true" in [wss] enables it.
   - [AI] Ensoniq AudioPCI: the new setting "recording source" (silence,
     hiss, 1khz tone, microphone) of [audiopci], for the ES1370, ES1371
     and ES1373. They recorded silence only. The Sound menu sets it too.

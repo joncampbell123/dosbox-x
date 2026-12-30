@@ -4,12 +4,15 @@
  *  Host microphone input for the sound cards that can record - the part common to all hosts
  */
 
+#define _USE_MATH_DEFINES /* M_PI with Visual C++ */
+
 #include "dosbox.h"
 #include "control.h"
 #include "logging.h"
 #include "menu.h"
 #include "mic_input.h"
 
+#include <math.h>
 #include <string.h>
 
 // ============================================================================
@@ -21,7 +24,8 @@ static const char* const micSourceNames[] = { "silence", "hiss", "1khz tone", "m
 /* the sections with a recording source, and the setting that enables the card (not "none" or "false") */
 static const struct { const char* section; const char* enable; } micCards[] = {
     { "sblaster", "sbtype" }, { "sblaster2", "sbtype" }, { "gus", "gus" }, { "wss", "wss" },
-    { "sblive", "type" }, { "audiopci", "type" }, { "ac97", "type" }, { "hdaudio", "type" }
+    { "sblive", "type" }, { "audiopci", "type" }, { "ac97", "type" }, { "hdaudio", "type" },
+    { "pc98", "pc-98 fm board" }
 };
 
 unsigned int MIC_SourceFromString(const char* s) {
@@ -44,11 +48,36 @@ int MIC_GetSourceOfAllCards() {
         const int source = (int)MIC_SourceFromString(section->Get_string("recording source"));
         if (first < 0) first = source;
         const std::string on = section->GetPropValue(card.enable);
-        if (on == "none" || on == "false") continue;
+        if (on == "none" || on == "false" || on == "off") continue;
+        if (!strcmp(card.section, "pc98") && !IS_PC98_ARCH) continue;
         if (all >= 0 && all != source) return -1;
         all = source;
     }
     return all >= 0 ? all : first;
+}
+
+void REC_GenerateInput(RecordingInput& in, int16_t* stereo, size_t frames, double sampleRate) {
+    switch (in.source) {
+        case MIC_SOURCE_HISS:
+            for (size_t i = 0; i < frames; i++) {
+                in.hiss = in.hiss * 1103515245u + 12345u;
+                stereo[i * 2u] = stereo[i * 2u + 1u] = (int16_t)((int)((in.hiss >> 16) & 0x3FFu) - 512);
+            }
+            break;
+        case MIC_SOURCE_1KHZ_TONE:
+            for (size_t i = 0; i < frames; i++) {
+                stereo[i * 2u] = stereo[i * 2u + 1u] = (int16_t)(16384.0 * sin(2.0 * M_PI * in.tone));
+                in.tone += 1000.0 / sampleRate;
+                in.tone -= floor(in.tone);
+            }
+            break;
+        case MIC_SOURCE_MICROPHONE:
+            MIC_GenerateInput(in.mic, (uint8_t*)stereo, frames * 4u, sampleRate, true, true);
+            break;
+        default:
+            memset(stereo, 0, frames * 4u);
+            break;
+    }
 }
 
 #if defined(C_HOST_MICROPHONE)

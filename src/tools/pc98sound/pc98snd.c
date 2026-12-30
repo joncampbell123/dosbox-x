@@ -1,0 +1,310 @@
+/* pc98snd.c: sound recording on the PC-98, for pc98sound.py
+ *
+ *   pc98snd 86 <A46Ah format in hex> <rate code>    the PCM part of the PC-9801-86, interrupts of the FIFO
+ *   pc98snd over                                    the same without reading: FIFO full, overflow, reset
+ *   pc98snd wss <irq> <dma> <format in hex>         the CS4231 of the later PC-9821 models: capture and playback by DMA
+ *   pc98snd state                                   for a save state: the CS4231 is moved, and has to be there afterwards
+ *
+ * The result is in PC98SND.LOG, the recording in REC.RAW. Build (Open Watcom): wcl -bt=dos -ml -3 pc98snd.c */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <string.h>
+#include <conio.h>
+#include <dos.h>
+#include <fcntl.h>
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned long u32;
+
+#define SIZE	32768U
+
+static FILE *lf;
+static int errors;
+static u8 far *mem;
+static volatile unsigned pos,irqs,lost;
+static unsigned block = 2048;
+static u16 wss = 0xF40;
+static void (__interrupt __far *old_irq)(void);
+static u8 old_mask;
+
+static void out(const char *fmt,...) {
+	va_list va;
+	char line[200];
+
+	va_start(va,fmt); vsprintf(line,fmt,va); va_end(va);
+	printf("%s\n",line);
+	fprintf(lf,"%s\n",line); fflush(lf);
+}
+
+static void check(int ok,const char *what) {
+	if (!ok) errors++;
+	out("%s %s",ok ? "ok  " : "FAIL",what);
+}
+
+/* the time stamp counter: 24 bits, 307.2 kHz. 5Ch has the bits 15-0, 5Eh 23-8 */
+static u32 stamp(void) {
+	u16 a,b;
+
+	do { a = inpw(0x5E); b = inpw(0x5C); } while (((a ^ inpw(0x5E)) >> 8) != 0);
+	return ((u32)(a >> 8) << 16) | b;
+}
+
+static u32 since(u32 start) {
+	return (stamp() - start) & 0xFFFFFFUL;
+}
+
+static void wait_ms(unsigned ms) {
+	const u32 start = stamp();
+
+	while (since(start) < ms * 307UL) ;
+}
+
+static void eoi(unsigned irq) {
+	if (irq >= 8) outp(0x08,0x20);
+	outp(0x00,0x20);
+}
+
+static void hook(unsigned irq,void (__interrupt __far *f)(void)) {
+	const u16 port = irq < 8 ? 0x02 : 0x0A;
+
+	old_irq = _dos_getvect(8 + irq);
+	_dos_setvect(8 + irq,f);
+	old_mask = (u8)inp(port);
+	outp(port,old_mask & ~(1 << (irq & 7)));
+}
+
+static void unhook(unsigned irq) {
+	outp(irq < 8 ? 0x02 : 0x0A,old_mask);
+	_dos_setvect(8 + irq,old_irq);
+}
+
+static void save(void) {
+	int file;
+	unsigned n;
+
+	if (_dos_creat("REC.RAW",0,&file) == 0) { _dos_write(file,mem,SIZE,&n); _dos_close(file); }
+}
+
+/* ---- PC-9801-86 */
+
+static void __interrupt __far on_86(void) {
+	unsigned i;
+
+	if (inp(0xA468) & 0x10) {
+		irqs++;
+		if (inp(0xA466) & 0x20) lost++;
+		for (i=0;i < block && pos < SIZE;i++) mem[pos++] = (u8)inp(0xA46C);
+		outp(0xA468,inp(0xA468) & ~0x10);
+		outp(0xA468,inp(0xA468) | 0x10);
+	}
+	eoi(12);
+}
+
+static void start_86(u8 format,u8 rate) {
+	outp(0xA460,inp(0xA460) | 1);
+	outp(0xA46A,format);
+	outp(0xA468,rate | 0x48); outp(0xA468,rate | 0x40);	/* reset the FIFO */
+	outp(0xA468,rate | 0x50); outp(0xA468,rate | 0x70);
+	outp(0xA46A,block / 128 - 1);
+}
+
+static void board_86(u8 format,u8 rate) {
+	static const u16 rates[8] = { 44100,33075,22050,16538,11025,8268,5513,4134 };
+	const unsigned frame = ((format & 0x30) == 0x30 ? 2 : 1) * ((format & 0x40) ? 1 : 2);
+	const u32 expected = SIZE * 10000UL / rates[rate] / frame;
+	u32 t;
+
+	out("info ID %02X, 1/10 ms expected: %lu",inp(0xA460),expected);
+	start_86(format,rate);
+	check((inp(0xA466) & 0xE0) == 0x40,"the FIFO is empty at the start");
+	hook(12,on_86);
+	t = stamp();
+	outp(0xA468,rate | 0xF0);
+	while (pos < SIZE && since(t) < 307200UL * 10) ;
+	t = since(t);
+	outp(0xA468,rate);
+	unhook(12);
+	t = t * 10 / 307;
+	out("info %u bytes, %u interrupts, %lu 1/10 ms",pos,irqs,t);
+	check(pos == SIZE,"the recording is complete");
+	check(irqs == SIZE / block && lost == 0,"interrupts");
+	check(t > expected / 20 * 19 && t < expected / 20 * 21,"speed");
+	save();
+}
+
+static void overflow_86(void) {
+	unsigned i,n;
+
+	start_86(0x32,0);
+	outp(0xA468,0xF0);
+	wait_ms(100);
+	check((inp(0xA466) & 0xE0) == 0x00,"100 ms: neither empty nor full");
+	check((inp(0xA468) & 0x10) != 0,"100 ms: interrupt request");
+	wait_ms(200);
+	check((inp(0xA466) & 0xE0) == 0xA0,"300 ms: full, and sound was lost");
+	outp(0xA468,0x70);					/* stop */
+	for (n=0;n < 40000U && !(inp(0xA466) & 0x40);n++) i = inp(0xA46C);
+	out("info %u bytes were in the FIFO",n);
+	check(n > 32760U && n <= 32768U,"size of the FIFO");
+	outp(0xA468,0x48); outp(0xA468,0x40);
+	check((inp(0xA466) & 0xE0) == 0x40,"reset");
+	outp(0xA468,0);
+	(void)i;
+}
+
+/* ---- CS4231 */
+
+static unsigned wss_irq;
+
+static void put(u8 reg,u8 v) { outp(wss + 4,reg); outp(wss + 5,v); }
+static u8 get(u8 reg) { outp(wss + 4,reg); return (u8)inp(wss + 5); }
+
+static void __interrupt __far on_wss(void) {
+	if (inp(wss + 6) & 1) { irqs++; outp(wss + 6,0); }
+	eoi(wss_irq);
+}
+
+static void dma_start(unsigned ch,u8 mode) {
+	static const u8 page_port[4] = { 0x27,0x21,0x23,0x25 };
+	const u32 lin = ((u32)FP_SEG(mem) << 4) + FP_OFF(mem);
+
+	outp(0x15,4 | ch); outp(0x19,0); outp(0x17,mode | ch);
+	outp(1 + ch * 4,(u8)lin); outp(1 + ch * 4,(u8)(lin >> 8));
+	outp(3 + ch * 4,(u8)(SIZE - 1)); outp(3 + ch * 4,(u8)((SIZE - 1) >> 8));
+	outp(page_port[ch],(u8)(lin >> 16));
+	outp(0x15,ch);
+}
+
+static u16 dma_left(unsigned ch) {
+	u16 v;
+
+	_disable(); outp(0x19,0); v = (u16)inp(3 + ch * 4); v |= inp(3 + ch * 4) << 8; _enable();
+	return v;
+}
+
+static void format_wss(u8 reg,u8 v) {
+	outp(wss + 4,0x40 | reg); outp(wss + 5,v);
+	while (inp(wss + 4) & 0x80) ;
+	outp(wss + 4,reg);
+	while (get(0x0B) & 0x20) ;
+}
+
+static void test_wss(unsigned irq,unsigned dma,u8 format) {
+	const unsigned frame = ((format & 0x10) ? 2 : 1) * ((format & 0x40) ? 2 : 1);
+	const u32 expected = SIZE * 1000UL / 22050 / frame;
+	u8 cfg = 0;
+	unsigned i;
+	u32 t;
+
+	out("info A460h %02X, 0C24h %02X, 0F40h %02X, 0F43h %02X",inp(0xA460),inp(0xC24),inp(wss),inp(wss + 3));
+	check(inp(wss + 3) == 4,"ID of the Windows Sound System");
+	switch (irq) { case 3: cfg = 1; break; case 6: cfg = 2; break; case 10: cfg = 3; break; case 12: cfg = 4; break; }
+	cfg = (u8)((cfg << 3) | (dma == 3 ? 3 : dma + 1));
+	check(inp(wss) == cfg,"IRQ and DMA channel of dosbox.conf");
+	outp(wss,0); outp(wss,cfg);
+	put(0x0C,0x40);
+	check((get(0x0C) & 0x4F) == 0x4A,"the CS4231");
+
+	wss_irq = irq;
+	hook(irq,on_wss);
+	put(0,0); put(1,0);					/* line in */
+	format_wss(8,(u8)(format | 0x07));			/* 22050 Hz */
+	format_wss(0x1C,format);
+	i = SIZE / frame / 4 - 1;
+	put(0x1F,(u8)i); put(0x1E,(u8)(i >> 8));		/* an interrupt for every quarter */
+	put(0x0A,2);
+	dma_start(dma,0x44);
+	irqs = 0;
+	t = stamp();
+	put(9,0x06);						/* capture, one DMA channel */
+	wait_ms((unsigned)(expected / 2));
+	i = dma_left(dma);
+	out("info %u of %u bytes left after half of the time",i,SIZE);
+	check(i > SIZE / 20 * 8 && i < SIZE / 20 * 12,"speed");
+	while (irqs < 4 && since(t) < 307200UL * 5) ;
+	put(9,0x04);
+	check(irqs == 4,"interrupts of the recording");
+	save();
+
+	/* the recording again as sound, 4 times: the runner looks for it in the output of DOSBox-X */
+	put(6,0); put(7,0);
+	i = SIZE / frame - 1;
+	put(0x0F,(u8)i); put(0x0E,(u8)(i >> 8));
+	dma_start(dma,0x58);
+	irqs = 0;
+	put(9,0x05);
+	t = stamp();
+	while (irqs < 4 && since(t) < 307200UL * 10) ;
+	t = since(t) / 307;
+	put(9,0x04);
+	out("info played in %lu ms, %lu expected",t,expected * 4);
+	check(irqs == 4 && t > expected / 5 * 19 && t < expected / 5 * 21,"interrupts of the playback");
+
+	/* no interrupt and no DMA channel */
+	outp(wss,0);
+	dma_start(dma,0x58);
+	irqs = 0;
+	put(0x0F,10); put(0x0E,0);
+	put(9,0x05);
+	wait_ms(50);
+	put(9,0x04);
+	check(irqs == 0 && inp(wss) == 0,"nothing after 0 in 0F40h");
+	outp(wss + 6,0);
+	outp(wss,cfg);
+	unhook(irq);
+}
+
+static void move_wss(u16 to) {
+	outp(0xC24,0xE0);
+	outp(0xC2B,(u8)to); outp(0xC2D,(u8)(to >> 8));
+}
+
+static void test_state(void) {
+	unsigned i;
+
+	check(inp(0xC2B) == 0x40 && inp(0xC2D) == 0x0F,"address in 0C2Bh and 0C2Dh");
+	move_wss(0x1F40);
+	check(inp(0xF43) == 0xFF && inp(0x1F43) == 4,"moved to 1F40h");
+	wss = 0x1F40;
+	put(6,0x15); outp(wss,0x09);
+	fclose(fopen("SAVE.NOW","w"));
+	wait_ms(3000);
+	/* the runner has saved the state. Change everything, then it loads it: the program goes on in the lines above */
+	if (inp(0x1F43) == 4 && get(6) == 0x15 && inp(wss) == 0x09) {
+		FILE *f = fopen("LOAD.NOW","r");
+
+		if (f == NULL) {
+			move_wss(0x0F40); wss = 0x0F40;
+			put(6,0x01); outp(wss,0x22);
+			fclose(fopen("LOAD.NOW","w"));
+			for (i=0;i < 15;i++) wait_ms(1000);
+			check(0,"the state was loaded");
+			return;
+		}
+		fclose(f);
+	}
+	else check(0,"the state has the registers");
+	check(inp(0xF43) == 0xFF,"nothing is at 0F40h");
+}
+
+int main(int argc,char **argv) {
+	const char *what = argc > 1 ? argv[1] : "86";
+	unsigned seg;
+	u32 lin;
+
+	lf = fopen("PC98SND.LOG","w");
+	if (_dos_allocmem(0x1000,&seg)) { check(0,"memory"); return 1; }
+	mem = (u8 far*)MK_FP(seg,0);
+	lin = ((u32)FP_SEG(mem) << 4) + FP_OFF(mem);
+	if ((lin & 0xFFFF) > 0x10000UL - SIZE) mem = (u8 far*)MK_FP(FP_SEG(mem) + (u16)((0x10000UL - (lin & 0xFFFF) + 15) >> 4),FP_OFF(mem));
+	_fmemset(mem,0x55,SIZE);
+	if (!strcmp(what,"over")) overflow_86();
+	else if (!strcmp(what,"state")) test_state();
+	else if (!strcmp(what,"wss")) test_wss(atoi(argv[2]),atoi(argv[3]),(u8)strtoul(argv[4],NULL,16));
+	else board_86(argc > 2 ? (u8)strtoul(argv[2],NULL,16) : 0x32,argc > 3 ? (u8)atoi(argv[3]) : 0);
+	out(errors ? "%d errors\nFAILED" : "PASSED",errors);
+	fclose(lf);
+	return errors != 0;
+}

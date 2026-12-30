@@ -21,6 +21,7 @@
 #include "regs.h"
 #include "mixer.h"
 #include "callback.h"
+#include "mic_input.h"
 
 #include <assert.h>
 #include <string.h>
@@ -198,6 +199,29 @@ extern "C" void pc98_fm_dosbox_fmtimer_clearevent(unsigned int n) {
     PIC_RemoveEvents(n ? fmport_b_pic_event : fmport_a_pic_event);
 }
 
+// recording with the PCM part of the PC-9801-86: "recording source" of [pc98]
+
+static RecordingInput pc98_rec_in;
+
+static void PC98_FM_OnPropChange(Section *sec) {
+    pc98_rec_in.source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
+// for the time of s samples of the mixer
+static void pc98_record(unsigned int s) {
+    static double due = 0; // sample frames, the part that is not a whole one stays for the next call
+    int16_t in[512 * 2];
+
+    const double rate = pcm86rec_rate8() / 8.0;
+    due += s * rate / 44100.0;
+    while (due >= 1.0) {
+        const unsigned int n = due < 512.0 ? (unsigned int)due : 512u;
+        REC_GenerateInput(pc98_rec_in, in, n, rate);
+        pcm86rec_put(in, n);
+        due -= n;
+    }
+}
+
 // mixer callback
 
 static void pc98_mix_CallBack(Bitu len) {
@@ -230,7 +254,8 @@ static void pc98_mix_CallBack(Bitu len) {
 #if !defined(OSFREE)
     SINT32 start = pcm86.realbuf;
 #endif
-    pcm86gen_getpcm(NULL, (SINT32*)MixTemp, s);
+    if (!PCM86_RECORDING) pcm86gen_getpcm(NULL, (SINT32*)MixTemp, s);
+    else if (pcm86.fifo & 0x80) pc98_record(s);
 #if !defined(OSFREE)
 	avsdrv_check_size(start - pcm86.realbuf);
 #endif
@@ -464,6 +489,9 @@ void PC98_FM_OnEnterPC98(Section *sec) {
         fmirqidx = fmtimer_irq2index(irq);
 
         pc98fm_init = true;
+
+        PC98_FM_OnPropChange(pc98_section);
+        pc98_section->onpropchange.push_back(&PC98_FM_OnPropChange);
 
         unsigned int rate = 44100;
 

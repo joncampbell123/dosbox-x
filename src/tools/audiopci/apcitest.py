@@ -26,7 +26,7 @@ must end with IRQ 5, auto-init DMA, and the MPU-401 reset and UART mode. Passes 
 --keep    keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if the test passes."""
-import argparse, glob, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
+import argparse, glob, math, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
@@ -64,6 +64,17 @@ def tone(samples, rate, seconds=None):
     seg = samples[loud[0]:loud[-1]] if seconds is None else samples[loud[0]:loud[0] + int(seconds * rate)]
     zc = sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0))
     return zc / 2.0 / (len(seg) / rate)
+
+def fit(samples, rate, freq=1000.0):
+    """(amplitude of the sine wave of freq, effective value of everything else) in the samples"""
+    n = int(int(len(samples) * freq / rate) * rate / freq)          # whole periods
+    if n < rate / 20: return 0.0, 0.0
+    w = 2 * math.pi * freq / rate
+    mean = sum(samples[:n]) / n
+    s = sum((x - mean) * math.sin(w * i) for i, x in enumerate(samples[:n])) * 2 / n
+    c = sum((x - mean) * math.cos(w * i) for i, x in enumerate(samples[:n])) * 2 / n
+    rest = sum((x - s * math.sin(w * i) - c * math.cos(w * i)) ** 2 for i, x in enumerate(samples[:n])) / n
+    return math.hypot(s, c), rest ** 0.5
 
 class Control:
     """the debugger control channel: DOSBox-X connects to us; requests are "REQ <id> BREAK|EXEC <command>",

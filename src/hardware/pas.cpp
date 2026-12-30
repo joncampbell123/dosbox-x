@@ -36,6 +36,9 @@
  *
  * Not emulated: the NCR 5380 SCSI port (reads 0FFh), MIDI input, bass/treble and the
  * CD/line/mic/speaker mixer inputs, and moving the OPL along with a relocated base.
+ *
+ * Recording (F8Ah bit 4 clear, not in 86Box) puts the "recording source" of [sblaster] into the
+ * buffer, whatever the input mixer is set to. The other sources on the input mixer are not recorded.
  */
 
 #include <math.h>
@@ -44,7 +47,9 @@
 #include "inout.h"
 #include "logging.h"
 #include "mixer.h"
+#include "control.h"
 #include "dma.h"
+#include "mic_input.h"
 #include "pas.h"
 #include "pic.h"
 #include "timer.h"
@@ -54,7 +59,7 @@ void SB_PAS_SetCompat(bool enable, Bitu base, Bitu irq, Bitu dma);
 bool SB_PAS_IRQPending(void);
 
 enum { INT_SAMP = 0x04, INT_PCM = 0x08, INT_MIDI = 0x10 };                 /* B89h/B8Bh */
-enum { PCM_MONO = 0x20, PCM_ENA = 0x40, PCM_DMA_ENA = 0x80 };             /* F8Ah */
+enum { PCM_OUTPUT = 0x10, PCM_MONO = 0x20, PCM_ENA = 0x40, PCM_DMA_ENA = 0x80 };             /* F8Ah */
 enum { SC2_16BIT = 0x04, SC2_12BIT = 0x08, SC2_MSBINV = 0x10 };           /* 8389h */
 enum { FILT_UNMUTE = 0x20, FILT_GATE0 = 0x40, FILT_GATE1 = 0x80 };        /* B8Ah */
 
@@ -148,6 +153,7 @@ struct PAS_State {
     uint16_t dma8_dat = 0;
     unsigned int ticks = 0;
     uint16_t pcm_l = 0, pcm_r = 0;
+    RecordingInput rec_in;
 
     PasCounter pit[3];
     pic_tickindex_t c0_start = 0;
@@ -462,6 +468,42 @@ static uint16_t PAS_ReadSample(void) {
     return r;
 }
 
+/* Programs that play without bit 4 of F8Ah are left alone: only a DMA channel that is set up to write to memory records. */
+static bool PAS_Recording(void) {
+    return !(pas->pcm_ctrl & PCM_OUTPUT) && pas->dma_chan && pas->dma_chan->transfer_mode == DMAT_WRITE;
+}
+
+static void PAS_DmaWrite(uint16_t v) {
+    uint8_t buf[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    if ((pas->pcm_ctrl & PCM_DMA_ENA) && !pas->dma_chan->masked) pas->dma_chan->Write(1, buf);
+    pas->ticks++;
+}
+
+/* the reverse of PAS_ReadSample */
+static void PAS_WriteSample(int16_t sample) {
+    uint16_t v = (uint16_t)sample;
+    if (pas->sys_conf[1] & SC2_MSBINV) v ^= 0x8000;
+    if (pas->sys_conf[1] & SC2_16BIT) {
+        if (pas->sys_conf[1] & SC2_12BIT) v &= 0xfff0;
+        PAS_DmaWrite(v);
+        if (pas->dma < 5) PAS_DmaWrite(v >> 8);
+    }
+    else {
+        const uint16_t b = (uint16_t)((v >> 8) ^ 0x80);
+        if (pas->dma < 5) {
+            PAS_DmaWrite(b);
+        }
+        else if (!pas->dma8_ff) { /* two samples in a DMA word */
+            pas->dma8_dat = b;
+            pas->dma8_ff = true;
+        }
+        else {
+            PAS_DmaWrite((uint16_t)(pas->dma8_dat | (b << 8)));
+            pas->dma8_ff = false;
+        }
+    }
+}
+
 /* Counter 1 counts DMA transfers; each time it runs out the buffer interrupt fires. */
 static void PAS_ClockCounter1(void) {
     PasCounter &c = pas->pit[1];
@@ -476,14 +518,29 @@ static void PAS_ClockCounter1(void) {
 
 static void PAS_UpdateMidiIRQ(void);
 
-/* One timer 0 output edge. */
-static void PAS_Tick(void) {
+/* One timer 0 output edge. in: the input when recording, else NULL */
+static void PAS_Tick(const int16_t *in) {
     const bool readable = pas->dma_chan && !pas->dma_chan->masked;
     if (!readable && pas->type != PAS_ORIGINAL) return;
     if (pas->type != PAS_ORIGINAL) PAS_UpdateMidiIRQ();
 
     pas->ticks = 0;
-    if (pas->pcm_ctrl & PCM_MONO) {
+    if (in) {
+        pas->pcm_l = pas->pcm_r = 0;
+        if (pas->pcm_ctrl & PCM_MONO) {
+            PAS_WriteSample((int16_t)(((int)in[0] + in[1]) / 2));
+        }
+        else if (pas->sys_conf[0] & 0x02) {
+            PAS_WriteSample(in[0]);
+            PAS_WriteSample(in[1]);
+        }
+        else {
+            PAS_WriteSample(in[pas->stereo_lr ? 1 : 0]);
+            pas->stereo_lr = !pas->stereo_lr;
+            pas->irq_stat = (uint8_t)((pas->irq_stat & 0xdf) | (pas->stereo_lr ? 0x20 : 0x00));
+        }
+    }
+    else if (pas->pcm_ctrl & PCM_MONO) {
         pas->pcm_l = pas->pcm_r = PAS_ReadSample();
     }
     else if (pas->sys_conf[0] & 0x02) {
@@ -506,14 +563,16 @@ static void PAS_Tick(void) {
 }
 
 static void PAS_CallBack(Bitu len) {
-    int16_t buf[512][2];
+    int16_t buf[512][2], in[512][2];
     const unsigned int ticks_per_frame = PAS_CompatStereo() ? 2 : 1;
 
     while (len > 0) {
         const Bitu n = len < 512 ? len : 512;
+        const bool rec = PAS_Running() && PAS_Recording();
+        if (rec) REC_GenerateInput(pas->rec_in, &in[0][0], n, PAS_ClockHz() / pas->pit[0].reload / ticks_per_frame);
         for (Bitu i = 0; i < n; i++) {
             if (PAS_Running())
-                for (unsigned int t = 0; t < ticks_per_frame; t++) PAS_Tick();
+                for (unsigned int t = 0; t < ticks_per_frame; t++) PAS_Tick(rec ? in[i] : nullptr);
             const bool on = (pas->audiofilt & FILT_UNMUTE) != 0;
             buf[i][0] = on ? (int16_t)pas->pcm_l : 0;
             buf[i][1] = on ? (int16_t)pas->pcm_r : 0;
@@ -962,6 +1021,11 @@ void PAS_SetDefaults(int irq, int dma) {
     pas_def_dma = dma;
 }
 
+/* the recording source can change at any time */
+static void PAS_OnPropChange(Section *sec) {
+    if (pas) pas->rec_in.source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 /* irq/dma are the [sblaster] values: the original PAS's jumpered native IRQ/DMA, or
  * the Sound Blaster emulation's starting IRQ/DMA on the PAS Plus/16. */
 void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixer) {
@@ -970,6 +1034,13 @@ void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixe
     pas = new PAS_State();
     pas->type = type;
     pas->use_mixer = use_mixer;
+
+    Section *section = control->GetSection("sblaster");
+    static bool prop_handler = false;
+    if (!prop_handler) section->onpropchange.push_back(&PAS_OnPropChange);
+    prop_handler = true;
+    PAS_OnPropChange(section);
+
     pas->chan = pas->mixobj.Install(PAS_CallBack, 22050, "PAS");
     pas->chan->Enable(false);
     if (MixerChannel *fm = MIXER_FindChannel("FM")) pas->fm_scale = fm->scale[0];
