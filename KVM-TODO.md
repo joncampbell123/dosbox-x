@@ -868,8 +868,8 @@ throttles the guest by duty cycle.
 
   At 100000 cycles no difference. Not at `cycles=max`: OUTBENCH was 28% slower with it. Windows 98 at 30000 cycles is at
   the desktop after 19 instead of 23 s. 2 of about 140 starts stopped before the desktop, 0 of 137 with the build before;
-  0 of 80 each in the last series, so probably the known Windows 9x TLB fault (the image is not patched), but the
-  screens of the two were not seen.
+  0 of 80 each in the last series. The screens of those two were not seen. Later stops at 30000 cycles showed the known
+  crash of Explorer (Windows 9x TLB fault, the image is not patched): 2 of 128 starts, 5 of 143 with `KVM_RunFirst()`.
 - **Planar and unchained VGA modes** (16 colours, mode X/Y) exit for every video memory
   access under KVM; the guest runs on an emulated core while that dominates (step 26). It goes
   back after four periods of 50 ms in a row with little access (2026-12-28; one period before, four
@@ -886,9 +886,17 @@ throttles the guest by duty cycle.
   that ended more than 20 us late (the host ran something else) is charged a quarter of its
   budget. Test and numbers: `src/tools/pictest/ticktest.asm`. Taking the thread's CPU time for the
   time the guest ran did not help. CBBENCH takes about 5% longer.
-- [ ] **Cosmo still hangs at its start at times** (2026-12-30), the item above did not end it: 10 of 138 starts before the
-  change for exit-heavy guests, 3 of 138 with it, at 8000 and 20000 fixed cycles. The log at the exit then has only
-  `out 020h` (about 7900 in 8 s): the timer interrupt goes on, the program waits.
+- [x] **Cosmo still hung at its start at times** (fixed 2026-12-30, 776e4cff5), the item above did not end it: 10 of 138 starts
+  before the change for exit-heavy guests, 7 of 258 with it, at 8000 and 20000 fixed cycles. The log at the exit then had
+  only `out 020h` (about 7900 in 8 s): the timer interrupt went on, the program waited. The cause was the same: the next
+  tick waited already when the handler returned. Now the guest runs up to 64 instructions on the normal core before an IRQ
+  is delivered, below 200000 cycles (`KVM_RunFirst()`): 0 of 120 starts, and `ticktest` sees no late tick at all.
+  - Only once for each IRQ: Windows 98 waits for the timer in a loop that enables interrupts for an instant, and the 64
+    instructions always ended with interrupts disabled. The IRQ never came, and it hung at its logo every time.
+  - The rest of the time slice has to go to `CPU_CycleLeft` meanwhile. Without that the emulated time jumped ahead and
+    back: PITWAIT saw reloads that were none, and Windows 98 stopped with the NDIS protection error (the delay loop,
+    see below) in 6 of about 208 starts at 150000 cycles, 0 of 256 since.
+  - Not tested: a busy host, an Intel host.
 - **Short slices** (exit-bound guests at `cycles=max`): re-arming the slice timer takes about 5% of the time of a port
   read (measured 2026-12-30). Not worth a change.
 - [x] **Paging changes inside the guest were not noticed** until the state was fetched (fixed 2026-12-28): the EMS page
