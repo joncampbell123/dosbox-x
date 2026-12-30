@@ -4951,6 +4951,21 @@ AH=B1h).
   find the card.
 - How: set `timeconst` to 211 (22.2 kHz). The other field, `time_constant`, is not used anywhere.
 
+**Sound Blaster 16: a 16-bit recording is partly heard from the speakers** (25964edaf, the
+recording part of `GenerateDMASound()` in `src/hardware/sblaster.cpp`).
+- Why: with `listen to recording source` off, the recorded input is overwritten with silence
+  before it goes to the mixer. If 16-bit sound uses an 8-bit DMA channel (`DSP_DMA_16_ALIASED`,
+  always the case in PC-98 mode), only half of each block is muted. `gen_input_silence()` expects
+  the size in bytes in this mode and halves it, but the two calls for 16-bit sound (stereo and
+  mono) pass the number of samples, which is already half of that. The recorded data is right.
+- How: pass the size in bytes in these two calls when the mode is `DSP_DMA_16_ALIASED`. Leave the
+  variable `read` as it is, it is needed as the number of samples after that. The 8-bit modes and
+  `DSP_DMA_16` are right.
+- Test: `machine=pc98`, `sbtype=sb16`, `recording source=1khz tone`, record 16-bit sound and capture
+  the output: it has to be silent. On `main-ai`: `src/tools/pc98sound/pc98sound.py`, tests sb-5-3
+  and sb-10-0. PC mode with `hdma` set to an 8-bit channel was not tested.
+- Compared with master at `2b09a4d99` on 2026-12-30, not tried there.
+
 **CS4231 (Gravis Ultrasound MAX, Windows Sound System)** (c3f1c4460, 7a81f2467, 80cb242ac,
 `src/hardware/cs4231.cpp`).
 - `AuxVol()`: bits 4-0 of the AUX registers are a gain: 00h is +12 dB, 08h is 0 dB, 1Fh is -34.5
