@@ -573,7 +573,7 @@ cache stubs 4%. Candidates, largest first:
   Following an unconditional direct JMP within the same code page into the block
   (until the 32-instruction limit) keeps the guest registers in host registers
   longer. Only 42 of 9688 Doom blocks reach 32 instructions, so there is room.
-- [ ] dynamic_x86 only, dynamic_rec and the normal core are done:
+- [x] Done in all three cores, dynamic_x86 last:
   REP string instructions run one element per loop trip with a memory call and
   (since eb03acfad) a limit check per element. For REP MOVS/STOS with DF=0 whose
   whole range is inside one page and passes the limit once, a host memcpy/memset
@@ -588,8 +588,11 @@ cache stubs 4%. Candidates, largest first:
   Generated test (STR.COM, 588 cases: b/w/d, a16/a32, DF 0/1, overlaps, page crossings,
   16-bit index wrap, destination in the code page; buffer checksum + SI/DI/CX) same on
   normal, dynamic_x86 and dynamic_rec at cycles 3000 and max. REP MOVSD/STOSB/MOVSW
-  loop (RPB.COM): 1.78 s -> 0.42 s user time. Still per element: dynamic_x86, LODS, and
-  the normal core.
+  loop (RPB.COM): 1.78 s -> 0.42 s user time. LODS is still per element.
+  dynamic_x86 done in d87c8825a: dyn_repstr_run (core_dyn_x86/string.h), called from 8 (MOVS) or 16 (STOS) elements
+  on; the call for every count made short ones up to 2.5 times slower. RPB.COM 1.12 s -> 0.35 s, mode 13h screen copies
+  0.68 s -> 0.25 s, Doom, Quake and Windows 98 0 to 3%. STR.COM has 852 cases now. Tested with 64-bit and 32-bit builds,
+  Windows 2000, and the Recovery Console of XP; not with an installed XP.
   Normal core family done in 37bdca26d (core_normal/string.h, all 7 cores that include it):
   STRING_HOST_RUN at the top of the REP MOVS/STOS element loops; StrHostRun takes a run
   in one page with direct TLB pointers whose first and last element pass the same limit
