@@ -1,4 +1,11 @@
 Next version:
+  - [AI] Sound Blaster 16: full duplex. A guest can play and record at
+    the same time, one with the 8-bit and the other with the 16-bit DMA
+    channel, as Creative's drivers for Windows 98 do. Before, the second
+    transfer stopped the first. Not in PC-98 mode, where the card has
+    one DMA channel.
+  - [AI] Sound Blaster: a reset of the DSP at the moment a block ended
+    could leave an interrupt without a reason behind.
   - [AI] Sound Blaster 16: while the guest recorded 16-bit sound over an
     8-bit DMA channel (always in PC-98 mode), half of the input was
     heard from the speakers even with "listen to recording source" off.

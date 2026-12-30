@@ -1372,6 +1372,7 @@ extern void *RTL8139_RxEvent_PIC_Event;					// rtl8139.cpp
 extern void *RTL8139_TimerEvent_PIC_Event;				// rtl8139.cpp
 extern void *PAS_YM3802TimerEvent_PIC_Event;				// pas.cpp
 extern void *HPET_TimerEvent_PIC_Event;					// hpet.cpp
+extern void *SB16_DuplexEvent_PIC_Event;				// sblaster.cpp
 void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
@@ -1431,6 +1432,7 @@ const void *pic_state_event_table[] = {
 	RTL8139_TimerEvent_PIC_Event,
 	PAS_YM3802TimerEvent_PIC_Event,	// MIDI chip of the Pro AudioSpectrum (pas.cpp)
 	HPET_TimerEvent_PIC_Event,		// High Precision Event Timer (hpet.cpp)
+	SB16_DuplexEvent_PIC_Event,		// full duplex recording of the Sound Blaster 16 (sblaster.cpp)
 };
 
 

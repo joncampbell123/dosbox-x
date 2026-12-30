@@ -322,6 +322,7 @@ static void DSP_BusyComplete(Bitu val);
 static void DSP_RaiseIRQEvent(Bitu val);
 static void DSP_DMA_CallBack(DmaChannel * chan, DMAEvent event);
 static void DSP_E2_DMA_CallBack(DmaChannel *chan, DMAEvent event);
+static void SB16_DuplexEvent(Bitu val);
 static void DSP_SC400_E6_DMA_CallBack(DmaChannel *chan, DMAEvent event);
 
 static INLINE uint8_t expand16to32(const uint8_t t) {
@@ -628,6 +629,9 @@ struct SB_INFO {
 	void ESS_UpdateDMATotal();
 	void DSP_DoCommand(void);
 	void SB_OnEndOfDMA(void);
+	bool SB16_DuplexCommand(const bool bits16,const bool rec,const bool autoinit,const bool stereo,const bool sign,const Bitu length);
+	bool SB16_DuplexControl(const bool bits16);
+	void SB16_DuplexAck(const bool bits16);
 	void CTMIXER_Reset(void);
 	void DSP_FlushData(void);
 	std::string GetSBtype();
@@ -908,6 +912,191 @@ void SB_INFO::sb_update_recording_source_settings() {
 			recording_source = REC_MICROPHONE;
 		else
 			recording_source = REC_SILENCE;
+	}
+}
+
+/* Full duplex of the Sound Blaster 16: a transfer on the 8-bit DMA channel (commands Cxh) and one on the
+ * 16-bit DMA channel (Bxh) run at the same time, one plays and the other records. Not documented by
+ * Creative; this is what the driver of Windows 98 (SB16.VXD) does:
+ *  - both are auto-init and always of different sizes: what is opened first keeps its format, the driver
+ *    converts the other one. Both have the same sampling rate (41h and 42h), it refuses anything else.
+ *  - they share the IRQ. Mixer register 82h tells which one has reached the end of its block, each is
+ *    acknowledged at its own port (2xEh, 2xFh).
+ *  - to stop only one of them, its DMA channel is masked. D0h/D4h/DAh are for the 8-bit transfer,
+ *    D5h/D6h/D9h for the 16-bit one, a reset of the DSP ends both.
+ *
+ * sb[].dma stays the transfer that plays, with its connection to the mixer. This is the recording next to
+ * it. It is not in SB_INFO, because a save state has that as a whole. "listen to recording source" does not
+ * apply to it. */
+struct SB16_Duplex {
+	bool active;
+	bool paused;            /* D0h or D5h */
+	bool wait_ack;          /* the previous interrupt was not acknowledged in time, see SB_OnEndOfDMA() */
+	bool bits16,stereo,sign,autoinit;
+	uint8_t dma;            /* DMA channel */
+	uint32_t total,left;    /* length of the block and what is left of it, in bytes or 16-bit words */
+	uint32_t rate;          /* sample frames per second */
+	double start;           /* time (PIC_FullIndex) since which it runs without interruption */
+	uint64_t done;          /* and what has been transferred since then */
+};
+static SB16_Duplex duplex[MAX_CARDS];
+
+/* is this the DMA channel of the second transfer? */
+static bool SB16_DuplexOwns(const size_t ci,const DmaChannel * const chan) {
+	return duplex[ci].active && chan != NULL && chan == GetDMAChannel(duplex[ci].dma);
+}
+
+/* start counting the time from now on */
+static void SB16_DuplexResume(const size_t ci) {
+	SB16_Duplex &d = duplex[ci];
+	const DmaChannel * const chan = GetDMAChannel(d.dma);
+
+	PIC_RemoveSpecificEvents(SB16_DuplexEvent,(Bitu)ci);
+	d.start = PIC_FullIndex();
+	d.done = 0;
+	if (d.active && !d.paused && !d.wait_ack && chan != NULL && !chan->masked)
+		PIC_AddEvent(SB16_DuplexEvent,1.0,(Bitu)ci);
+}
+
+static void SB16_DuplexStop(const size_t ci) {
+	duplex[ci].active = false;
+	PIC_RemoveSpecificEvents(SB16_DuplexEvent,(Bitu)ci);
+}
+
+/* record what is due by now */
+static void SB16_DuplexUpdate(SB_INFO &c) {
+	SB16_Duplex &d = duplex[c.card_index];
+	DmaChannel * const chan = GetDMAChannel(d.dma);
+	uint16_t buf[1024];
+
+	if (!d.active || d.paused || d.wait_ack || chan == NULL) return;
+
+	const uint64_t due = (uint64_t)((PIC_FullIndex() - d.start) * d.rate / 1000.0) * (d.stereo ? 2u : 1u);
+	while (d.active && !d.wait_ack && !chan->masked && d.done < due) {
+		Bitu n = (due - d.done) < 1024u ? (Bitu)(due - d.done) : 1024u;
+		if (n > d.left) n = d.left;
+		if (n > (Bitu)chan->currcnt + 1u) n = (Bitu)chan->currcnt + 1u;
+
+		/* gen_input() takes the format from the main transfer */
+		const DMA_MODES mode = c.dma.mode;
+		const bool stereo = c.dma.stereo, sign = c.dma.sign;
+		const Bitu srcrate = c.dma_dac_srcrate;
+		c.dma.mode = d.bits16 ? DSP_DMA_16 : DSP_DMA_8;
+		c.dma.stereo = d.stereo;
+		c.dma.sign = d.sign;
+		c.dma_dac_srcrate = d.rate;
+		c.gen_input(n,(unsigned char*)buf);
+		c.dma.mode = mode;
+		c.dma.stereo = stereo;
+		c.dma.sign = sign;
+		c.dma_dac_srcrate = srcrate;
+
+		n = chan->Write(n,(uint8_t*)buf);
+		if (n == 0) break;
+		d.done += n;
+		d.left -= (uint32_t)n;
+		if (d.left == 0) {
+			const bool pending = d.bits16 ? c.irq.pending_16bit : c.irq.pending_8bit;
+
+			c.SB_RaiseIRQ(d.bits16 ? SB_IRQ_16 : SB_IRQ_8);
+			d.left = d.total;
+			if (!d.autoinit) SB16_DuplexStop(c.card_index);
+			else if (c.dsp.require_irq_ack && pending) d.wait_ack = true;
+		}
+	}
+}
+
+static void SB16_DuplexStart(const size_t ci,const uint8_t dma,const bool bits16,const bool stereo,const bool sign,const bool autoinit,const Bitu total,const Bitu left,const Bitu rate) {
+	SB16_Duplex &d = duplex[ci];
+	DmaChannel * const chan = GetDMAChannel(dma);
+
+	SB16_DuplexStop(ci);
+	if (chan == NULL) return;
+	d.paused = d.wait_ack = false;
+	d.bits16 = bits16;
+	d.stereo = stereo;
+	d.sign = sign;
+	d.autoinit = autoinit;
+	d.dma = dma;
+	d.total = (uint32_t)total;
+	d.left = (uint32_t)left;
+	d.rate = (uint32_t)rate;
+	d.active = true;
+	chan->userData = ci;
+	chan->Register_Callback(DSP_DMA_CallBack);
+	SB16_DuplexResume(ci);
+}
+
+/* A command Bxh or Cxh: does it start a second transfer next to the one that runs? Returns true if everything
+ * is done, false if it is one for sb[].dma. */
+bool SB_INFO::SB16_DuplexCommand(const bool bits16,const bool rec,const bool autoinit,const bool stereo,const bool sign,const Bitu length) {
+	SB16_Duplex &d = duplex[card_index];
+
+	/* it needs two DMA channels: not on a PC-98, where the card has one for both sizes */
+	if (type != SBT_16 || hw.dma8 >= 4 || hw.dma16 < 5 || hw.dma16 >= 8) return false;
+
+	const bool other = (mode == MODE_DMA || mode == MODE_DMA_MASKED || mode == MODE_DMA_PAUSE || mode == MODE_DMA_REQUIRE_IRQ_ACK) &&
+		dma.mode == (bits16 ? DSP_DMA_8 : DSP_DMA_16);
+
+	if (rec) {
+		if ((other && !dma.recording) || (d.active && d.bits16 == bits16)) {
+			LOG(LOG_SB,LOG_NORMAL)("Full duplex: %u-bit recording next to the playback",bits16 ? 16 : 8);
+			(bits16 ? irq.pending_16bit : irq.pending_8bit) = false;
+			SB16_DuplexStart(card_index,bits16 ? hw.dma16 : hw.dma8,bits16,stereo,sign,autoinit,length,length,DSP_RateLimitedFinalSB16Freq_New((unsigned int)freq));
+			return true;
+		}
+	}
+	else if (other && dma.recording) {
+		LOG(LOG_SB,LOG_NORMAL)("Full duplex: %u-bit playback next to the recording",bits16 ? 16 : 8);
+		chan->FillUp();
+		if (mode != MODE_NONE) { /* FillUp() can have been the end of a single cycle transfer */
+			const DSP_MODES old = mode;
+			SB16_DuplexStart(card_index,bits16 ? hw.dma8 : hw.dma16,!bits16,dma.stereo,dma.sign,dma.autoinit,dma.total,dma.left,dma_dac_srcrate);
+			d.paused = (old == MODE_DMA_PAUSE);
+			d.wait_ack = (old == MODE_DMA_REQUIRE_IRQ_ACK);
+			SB16_DuplexResume(card_index);
+		}
+		PIC_RemoveEvents(END_DMA_Event);
+		PIC_RemoveEvents(DMA_DAC_Event);
+		mode = MODE_NONE;
+		dma.mode = dma.mode_assigned = DSP_DMA_NONE;
+		dma.remain_size = 0;
+	}
+	else if (d.active && d.bits16 == bits16) {
+		SB16_DuplexStop(card_index); /* the DMA channel plays now */
+	}
+	return false;
+}
+
+/* The commands that halt, continue and end the transfer of one size. Returns true if there are two transfers and
+ * nothing is left to do for sb[].dma. */
+bool SB_INFO::SB16_DuplexControl(const bool bits16) {
+	SB16_Duplex &d = duplex[card_index];
+
+	if (!d.active) return false;
+	SB16_DuplexUpdate(*this);
+	if (!d.active || d.bits16 != bits16) return dma.mode != (bits16 ? DSP_DMA_16 : DSP_DMA_8);
+
+	switch (dsp.cmd) {
+		case 0xd0: case 0xd5: d.paused = true; break;
+		case 0xd4: case 0xd6: d.paused = false; break;
+		case 0xd9: case 0xda: d.autoinit = false; return true;
+		default: return true;
+	}
+	SB16_DuplexResume(card_index);
+	return true;
+}
+
+/* The interrupt of one size was acknowledged. Both share the IRQ line, and the interrupt handler can have read 82h
+ * before the other one came: it gets another interrupt then. */
+void SB_INFO::SB16_DuplexAck(const bool bits16) {
+	SB16_Duplex &d = duplex[card_index];
+
+	if (!d.active) return;
+	if (irq.pending_8bit || irq.pending_16bit) PIC_ActivateIRQ(hw.irq);
+	if (d.wait_ack && d.bits16 == bits16) {
+		d.wait_ack = false;
+		SB16_DuplexResume(card_index);
 	}
 }
 
@@ -1253,8 +1442,9 @@ void SB_INFO::DSP_DoDMATransfer(DMA_MODES new_mode,Bitu freq,bool stereo,bool do
 
 	dma.mode=dma.mode_assigned=new_mode;
 	dma.stereo=stereo;
-	irq.pending_8bit=false;
-	irq.pending_16bit=false;
+	/* not that of a recording next to it */
+	if (!duplex[card_index].active || duplex[card_index].bits16) irq.pending_8bit=false;
+	if (!duplex[card_index].active || !duplex[card_index].bits16) irq.pending_16bit=false;
 	switch (new_mode) {
 		case DSP_DMA_2:
 			type="2-bits ADPCM";
@@ -1508,6 +1698,7 @@ void SB_INFO::DSP_Reset(void) {
 	LOG(LOG_SB,LOG_NORMAL)("DSP:Reset");
 	PIC_DeActivateIRQ(hw.irq);
 
+	SB16_DuplexStop(card_index);
 	DSP_ChangeMode(MODE_NONE);
 	DSP_FlushData();
 	dsp.cmd=DSP_NO_COMMAND;
@@ -1567,6 +1758,7 @@ void SB_INFO::DSP_Reset(void) {
 	dsp.highspeed=0;
 	irq.pending_8bit=false;
 	irq.pending_16bit=false;
+	PIC_DeActivateIRQ(hw.irq); /* again: bringing the playback up to date (DSP_ChangeMode) can have ended a block */
 	chan->SetFreq(22050);
 	updateSoundBlasterFilter(22050);
 	//  DSP_SetSpeaker(false);
@@ -2633,6 +2825,9 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 
 			/* Generic 8/16 bit DMA */
 			//      DSP_SetSpeaker(true);       //SB16 always has speaker enabled
+			if (SB16_DuplexCommand((dsp.cmd & 0x10) > 0,(dsp.cmd & 0x8) > 0,(dsp.cmd & 0x4) > 0,
+					(dsp.in.data[0] & 0x20) > 0,(dsp.in.data[0] & 0x10) > 0,
+					1u+(unsigned int)dsp.in.data[1]+((unsigned int)dsp.in.data[2] << 8u))) break;
 			dma.sign=(dsp.in.data[0] & 0x10) > 0;
 			dma.recording=(dsp.cmd & 0x8) > 0;
 			DSP_PrepareDMA_New((dsp.cmd & 0x10) ? DSP_DMA_16 : DSP_DMA_8,
@@ -2644,6 +2839,7 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 		case 0xd5:  /* Halt 16-bit DMA */
 			DSP_SB16_ONLY;
 		case 0xd0:  /* Halt 8-bit DMA */
+			if (SB16_DuplexControl(dsp.cmd == 0xd5)) break;
 			chan->FillUp();
 			//      DSP_ChangeMode(MODE_NONE);
 			//      Games sometimes already program a new dma before stopping, gives noise
@@ -2689,6 +2885,7 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 		case 0xd6:  /* Continue DMA 16-bit */
 			DSP_SB16_ONLY;
 		case 0xd4:  /* Continue DMA 8-bit*/
+			if (SB16_DuplexControl(dsp.cmd == 0xd6)) break;
 			chan->FillUp();
 			if (mode==MODE_DMA_PAUSE) {
 				mode=MODE_DMA_MASKED;
@@ -2705,6 +2902,7 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 			DSP_SB16_ONLY;
 		case 0xda:  /* Exit Autoinitialize 8-bit */
 			DSP_SB2_ABOVE;
+			if (SB16_DuplexControl(dsp.cmd == 0xd9)) break;
 			/* Set mode to single transfer so it ends with current block */
 			dma.autoinit=false;      //Should stop itself
 			chan->FillUp();
@@ -3535,9 +3733,10 @@ Bitu SB_INFO::read_sb(Bitu port,Bitu /*iolen*/) {
 			if (irq.pending_8bit)  {
 				irq.pending_8bit=false;
 				PIC_DeActivateIRQ(hw.irq);
+				SB16_DuplexAck(false);
 			}
 
-			if (mode == MODE_DMA_REQUIRE_IRQ_ACK) {
+			if (mode == MODE_DMA_REQUIRE_IRQ_ACK && !(duplex[card_index].active && dma.mode == DSP_DMA_16)) {
 				chan->FillUp();
 				mode = MODE_DMA;
 			}
@@ -3555,9 +3754,10 @@ Bitu SB_INFO::read_sb(Bitu port,Bitu /*iolen*/) {
 				if (irq.pending_16bit)  {
 					irq.pending_16bit=false;
 					PIC_DeActivateIRQ(hw.irq);
+					SB16_DuplexAck(true);
 				}
 
-				if (mode == MODE_DMA_REQUIRE_IRQ_ACK) {
+				if (mode == MODE_DMA_REQUIRE_IRQ_ACK && !(duplex[card_index].active && dma.mode == DSP_DMA_8)) {
 					chan->FillUp();
 					mode = MODE_DMA;
 				}
@@ -4133,6 +4333,11 @@ std::string GetSBhdma() {
 static void DSP_DMA_CallBack(DmaChannel * chan, DMAEvent event) {
 	const size_t ci = chan->userData;
 	assert(ci < MAX_CARDS);
+	if (SB16_DuplexOwns(ci,chan)) {
+		if (event==DMA_READ_COUNTER) SB16_DuplexUpdate(sb[ci]);
+		else if (event==DMA_MASKED || event==DMA_UNMASKED) SB16_DuplexResume(ci);
+		return;
+	}
 	if (chan!=sb[ci].dma.chan || event==DMA_REACHED_TC) return;
 	else if (event==DMA_READ_COUNTER) {
 		sb[ci].chan->FillUp();
@@ -4304,6 +4509,18 @@ static void DMA_DAC_Event(Bitu val) {
 	}
 	else {
 		PIC_AddEvent(DMA_DAC_Event,1000.0 / sb[ci].dma_dac_srcrate,(ci << CARD_INDEX_BIT));
+	}
+}
+
+static void SB16_DuplexEvent(Bitu val) {
+	assert(val < MAX_CARDS);
+	SB16_Duplex &d = duplex[val];
+	const DmaChannel * const chan = GetDMAChannel(d.dma);
+
+	SB16_DuplexUpdate(sb[val]);
+	if (d.active && !d.paused && !d.wait_ack && chan != NULL && !chan->masked) {
+		PIC_RemoveSpecificEvents(SB16_DuplexEvent,val);
+		PIC_AddEvent(SB16_DuplexEvent,1.0,val);
 	}
 }
 
@@ -5290,6 +5507,7 @@ void *DMA_Silent_Event_PIC_Event = (void*)((uintptr_t)DMA_Silent_Event);
 void *DSP_FinishReset_PIC_Event = (void*)((uintptr_t)DSP_FinishReset);
 void *DSP_RaiseIRQEvent_PIC_Event = (void*)((uintptr_t)DSP_RaiseIRQEvent);
 void *END_DMA_Event_PIC_Event = (void*)((uintptr_t)END_DMA_Event);
+void *SB16_DuplexEvent_PIC_Event = (void*)((uintptr_t)SB16_DuplexEvent);
 
 void *SB_DSP_DMA_CallBack_Func = (void*)((uintptr_t)DSP_DMA_CallBack);
 void *SB_DSP_ADC_CallBack_Func = (void*)((uintptr_t)DSP_ADC_CallBack);
@@ -5335,6 +5553,8 @@ void POD_Save_Sblaster( std::ostream& stream )
 	// *******************************************
 
 	sb[ci].chan->SaveState(stream);
+
+	WRITE_POD( &duplex, duplex );
 }
 
 
@@ -5391,4 +5611,11 @@ void POD_Load_Sblaster( std::istream& stream )
 
 
 	sb[ci].chan->LoadState(stream);
+
+	/* older states end here */
+	READ_POD( &duplex, duplex );
+	if( stream.gcount() != (std::streamsize)sizeof(duplex) ) {
+		memset( &duplex, 0, sizeof(duplex) );
+		stream.clear();
+	}
 }
