@@ -280,7 +280,7 @@ src/tools/cputest.
   - KVM: see KVM-TODO.md.
   - Changing cputype while DOSBox-X runs ends core=kvm (the kernel does not take another CPUID after the vCPU
     ran). True for all types; the vCPU would have to be created again.
-- [ ] AMD Opteron emulation, including 64-bit long mode.
+- [x] AMD Opteron emulation, including 64-bit long mode: six stages, done 2026-12-27. Open: a KVM bug on Intel hosts, below.
   - [x] Stage 1: cputype=opteron without long mode, on all cores (CPUID does not report it, EFER.LME is #GP).
   - [x] Stage 2: long mode with core=kvm (cpu_long in cpu_state.h). The state counts in cpu_long while EFER.LMA is
     set, the 32-bit registers are its low halves, for reading only. Interrupts from the PIC go into the vCPU with
@@ -289,7 +289,7 @@ src/tools/cputest.
     does any address. Checked with LONG.COM and Linux 6.18 (64-bit, with 32-bit programs) against QEMU.
     Left for later stages: Planar VGA
     stays on KVM in long mode.
-    Not tested: 64-bit Windows (no install medium here), an Intel host.
+    64-bit Windows Vista came later, see stage 5.
   - [x] Stage 3: an interpreter for 64-bit code, src/cpu/core_long.cpp and core_long/. It is the decoder while EFER.LMA
     is set with every core but kvm (CPU_LongCheckCore; the core of the settings comes back after that), and core=kvm uses
     it for single instructions (video memory with x87, SSE and so on) and when KVM fails. Compatibility mode runs in it
@@ -533,7 +533,7 @@ cache stubs 4%. Candidates, largest first:
     with the cycle check exit, which needs them. Real mode without paging cannot
     be assumed at translation time: the same blocks run later in V86 mode with
     paging.
-- [ ] Profile after 873b3bf1a (cycles 42.5G, CPU 10.1 s): translated blocks 53%,
+- [x] Profile after 873b3bf1a (cycles 42.5G, CPU 10.1 s): translated blocks 53%,
   stub page 18% (mostly the dispatch stub: the table and TLB handler loads and
   its one shared indirect jump), DOSBox-X functions 26% (PIC_RunQueue 7.7%,
   CALLBACK_Idle 6.1%). CPU_Core_Dyn_X86_Run and MakeCodePage dropped off the top.
@@ -573,7 +573,8 @@ cache stubs 4%. Candidates, largest first:
   Following an unconditional direct JMP within the same code page into the block
   (until the 32-instruction limit) keeps the guest registers in host registers
   longer. Only 42 of 9688 Doom blocks reach 32 instructions, so there is room.
-- [ ] REP string instructions run one element per loop trip with a memory call and
+- [ ] dynamic_x86 only, dynamic_rec and the normal core are done:
+  REP string instructions run one element per loop trip with a memory call and
   (since eb03acfad) a limit check per element. For REP MOVS/STOS with DF=0 whose
   whole range is inside one page and passes the limit once, a host memcpy/memset
   (no code page in the range) would do the lot. Same idea for dynrec
@@ -601,8 +602,8 @@ cache stubs 4%. Candidates, largest first:
   default "interruptible rep string op" (-1 = 4 elements per execution, so each run is
   at most 4), 1.66 -> 0.38 s with it at 0. A larger default would let the runs pay
   off, at the cost of IRQ latency during long REPs (the reason for the setting).
-- [ ] No profile of protected-mode Windows workloads yet (all numbers are Doom and
-  Quake). Win98 boot/desktop and a Win32 game would show the cost of paging TLB
+- [x] Profiles of protected-mode Windows workloads (2026-12-16 to 20, below). Left: segment loads, far CALL and RET
+  still call C. The question was: Win98 boot/desktop and a Win32 game would show the cost of paging TLB
   misses, ring transitions and V86 INT reflection (all in C), and how often the 8 MB
   code cache (CACHE_TOTAL, 512 CACHE_PAGES) fills and resets (the "Cache full
   restarting" message is commented out; count it). Same for dynrec.
@@ -660,8 +661,8 @@ cache stubs 4%. Candidates, largest first:
     subtraction for every stack access), string range check. A loop through an expand-down
     segment 1.6 -> 0.58 s, as fast as expand-up (dynamic_x86 1.0 -> 0.5 s). Doom, Quake,
     FastDoom: medians within 1%. No real Win32 program measured.
-  - [ ] The same for the ARM64 backend, where dynamic_rec runs Windows 95 with "use dynamic
-    core with paging on=true". Not done: no ARM64 compiler or machine here to test with.
+  - [ ] The same for the ARM64 backend, where dynamic_rec runs Windows 95 too. Not done; it can be tested on the
+    user's MacBook (M1) now.
     risc_armv8le.h: in gen_im_seg_check take access, base and limit from Segs_check instead of
     Segs_fast, Segs.phys and Segs.limit (the flat bits stay in Segs_fast); in gen_stack_inline
     check the linear address against Segs_check as risc_x64.h does. The C parts
@@ -674,7 +675,8 @@ cache stubs 4%. Candidates, largest first:
     40.4 -> 37.4 s of host time; the Windows 98 boot: not known (timed at cycles=max).
     The test (cputest/stidelay) also found an old bug in the normal, full and dynamic cores: a
     time slice ending at the STI let an interrupt in without the delay (CPU_STI_SliceEnd).
-  - [ ] Exits left before BT was translated (Windows 98 boot / The Sims, millions): INSD (6D) 7.1 / 18, BTS/BT
+  - [x] BT, INS and OUTS are done, see below.
+    Exits left before BT was translated (Windows 98 boot / The Sims, millions): INSD (6D) 7.1 / 18, BTS/BT
     r/m,imm (0F BA) 3.2 / 6.4, BT r/m,r (0F A3) 0.03 / 24, INT (CD) 0.2 / 2.1, OUTSD 0.7 / 0.5.
     BR_Normal 13 / 20: far transfers and blocks whose target was not in the dispatch table, not
     looked into.
@@ -759,8 +761,8 @@ cache stubs 4%. Candidates, largest first:
     during its boot once the check above made this path common. InvalidateFlags() leaves the code alone now.
   - [x] 32-bit hosts: dynamic_rec had no page fault restart, PAGELINK failed at the EIP of the fault
     (the start of the block). Done for x86 in ffb02d808, PAGELINK passes (2026-12-28).
-  - [ ] Not checked: the ARM64 build of this. The code it uses passed PAGELINK on x86-64 without
-    DRC_PAGE_CHECK. ARMv4-v7 and MIPS are unchanged, with "use dynamic core with paging=auto" they
+  - [x] The ARM64 build of this: Windows 10 runs from its start to power-off on the M1, and the programs of cputest pass
+    there (2026-12-28). ARMv4-v7 and MIPS are unchanged, with "use dynamic core with paging=auto" they
     use the normal core for a booted guest with paging.
   - [x] dynamic_rec on 32-bit x86 hosts: PFSWITCH ended DOSBox-X ("Illegal descriptor type 0 for int
     8"), the page fault restart was only for x86-64 hosts (2ccd0e8e0). Done in ffb02d808. Checked with
@@ -912,7 +914,8 @@ cache stubs 4%. Candidates, largest first:
   first 8 bytes of FLD/FBLD m80. Double loop (FPD.COM, dynrec): 248.6 G ->
   101.3 G host cycles; Quake timedemo on dynrec 133.0/132.6 -> 135.0/135.9 fps.
   m80 loads still store 8 + 2 bytes (rare).
-- [ ] A 64-bit access in the generated code (one TLB check, one 64-bit host load
+- [ ] dynamic_x86 only (dynamic_rec has it for FPU reads, e5d901e6b, see above):
+  A 64-bit access in the generated code (one TLB check, one 64-bit host load
   or store when the 8 bytes are in one page, C otherwise) would replace the two
   dword accesses of MMX and FPU qword operands.
 - [x] mem_readq/mem_writeq (mem.h) are two out-of-line mem_readd/mem_writed
@@ -931,14 +934,9 @@ cache stubs 4%. Candidates, largest first:
   result 0D2F instead of 8000. No longer seen (2026-12-28): the x87, MMX and SSE
   programs of src/tools/cputest and the new XMIX give the normal core's results.
   NMT.COM itself was not kept, so which change fixed it is not known.
-- [ ] SSE/SSE2 (cputype=pentium_iii, pentium_4) are not translated: every SSE
-  instruction ends the block and runs in the normal core's C emulation. x86-64
-  hosts always have SSE2, so guest SSE/SSE2 could run as host instructions on
-  XMM registers loaded from and stored to fpu.xmmreg per instruction (host XMM
-  registers are caller-saved, the C calls of the translated code clobber them),
-  with the guest MXCSR in the host MXCSR while translated code runs (rounding,
-  FTZ/DAZ; unmasked exceptions to the normal core). 32-bit hosts need a CPUID
-  check. Measure how often Win98-era programs use SSE first.
+- [x] SSE and SSE2 no longer end the block (5b0dfea70, 2026-12-27): the translated code calls CPU_MediaInsn, which computes
+  with the host's SSE2 (sse_fp.cpp). Times are in the part about SSE below. Not done: SSE as host instructions within
+  the block, as dynamic_rec has them on ARMv8.
 - [ ] FWAIT still calls FPU_WaitException in C each time (#NM needs CR0.MP and
   TS both set, so a one-bit test cannot take the exception path); a stub that
   calls it and jumps back would do. Rare in 387+ compiler output; count first.
@@ -1055,7 +1053,8 @@ backends fall back to the normal core for a booted OS with paging.
     32-bit addressing, long runs) gives the same SI/DI/CX/flags on normal,
     dynamic_rec and dynamic_x86 at cycles 3000 and max; doslib CPU tests, the
     Win95 code/paging test, Doom and Quake unchanged.
-  - [ ] Lazy flags still not inline (2e86c8e83): PF conditions, CF after INC/DEC,
+  - [x] Lazy flags, inline now except for rotates, SHLD/SHRD and CF/OF of shift counts other than 1.
+    Not inline before (2e86c8e83): PF conditions, CF after INC/DEC,
     ADC/SBB/NEG/shift results. Count which ones remain hot in a profile before
     adding them. PF conditions done in bc5916320.
     ADC/SBB done in 1401baf61: the host redoes them from var1/var2 with CF set from lflags.oldcf (mov
@@ -1077,8 +1076,8 @@ backends fall back to the normal core for a booted OS with paging.
     normal, dynamic_x86 and dynamic_rec; neg/js + neg/jc + dec/jbe loop (NDB.COM):
     2.77 s -> 1.85 s. Still in C: rotates, SHLD/SHRD, MUL/IMUL, shift CF/OF for counts
     other than 1.
-  - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
-    still use the C path (790c19347).
+  - [ ] Only POP r/m is left. Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
+    used the C path (790c19347).
     RMW reads done in 4cf93b231: gen_im_tlb_access(rmw) also requires a direct TLB write pointer for
     the page (no fault possible on the write), else the C path with
     dynrec_rmw_unwritable as before. Real-mode test (420 ADC/SBB/RCL/RCR cases, data
@@ -1276,7 +1275,8 @@ backends fall back to the normal core for a booted OS with paging.
     Tried and dropped: storing 8/16-bit guest registers as a dword (ldr, bfi, str) so that a
     32-bit load of the register after it is forwarded from the store: Eden 20.2 -> 20.3 s, no
     gain (Apple M cores forward the narrow stores).
-  - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
+  - [ ] Windows runs in dynamic_rec now, below. Left: the cost of TLB misses and page faults in a profile.
+    Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
     Found 2026-12-16: dynamic_rec does not run Windows 9x at all by default. With
@@ -1326,11 +1326,11 @@ backends fall back to the normal core for a booted OS with paging.
     faults lost the value it popped since 4fad2fb7f (the inline write reports the fault as
     a db_exception, whose stub did not reload the value), and a faulting FSAVE lost the x87
     state (it has reset the FPU; the stub reloads the image with FRSTOR).
-  - [ ] Not checked: the ARM64 build of the changes above (gen_mov_direct_ptr_keep wrapper,
-    the wrapped raw helpers, auto now runs Win9x in dynrec there). A dropped instruction
+  - [x] The ARM64 build of the changes above runs Windows 10 on the M1 (2026-12-28), and Windows XP and 2000 run in
+    dynamic_rec on x86-64. Only a thought: a dropped instruction
     may already have made the flags of the one before it unused (InvalidateFlags patches at
     decode time); the normal core then runs it and sets the flags itself, except for
-    shifts by a count of 0 (not seen). Windows XP/2000 not tried with dynrec.
+    shifts by a count of 0 (not seen).
 
 - [x] Idle loop skipping (both dynamic cores, src/cpu/dyn_idle.h): a block
   that only loads, compares and branches back to its own start (Doom's
@@ -1625,7 +1625,8 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
 - [ ] Callback round trips (about 10 us, CBBENCH 1.4 s against 0.55 s): most is KVM's
   exit and entry, so fewer exits rather than cheaper ones: `CALLBACK_Idle()` in
   DOSBox-X's own wait loops (keyboard, INT 16h, INT 15h waits) could wait in the host
-  until the next event instead of a round trip per pass.
+  until the next event instead of a round trip per pass. Done with CALLBACK_IdleUntil(): the disk
+  delays, the beep and the printer. Left: the RTC in INT 1Ah, retrace waits, serial ports, IPX, floppy.
 - [ ] Planar and unchained VGA (16 colours, mode X/Y) exit for every video memory
   access, so the guest goes to the emulated core (step 26). Ways to keep it in KVM:
   coalesced (queued) writes for the write modes whose result does not depend on
@@ -1709,7 +1710,7 @@ table) through memory. Branch prediction is not the problem.
   last_ea86_offset, ea_table, BaseDS/BaseSS, base_val_ds/ss and ea_seg are all
   written before every instruction. Reset them only after an instruction that
   had a prefix (or a segment load), from values cached at CS/DS/SS loads.
-- [ ] Segment limit checks: every memory operand of a segment with
+- [x] Segment limit checks: every memory operand of a segment with
   do_seg_limits calls the out-of-line Core_SegLimitCheckSlow (4%, Doom runs a
   flat 4 GB DOS4GW segment). Precompute per segment register at load time
   whether reads/writes can fault at all (expand-up, limit FFFFFFFF or a 32-bit
@@ -1776,7 +1777,7 @@ table) through memory. Branch prediction is not the problem.
   could test the stored result directly (as dynrec's gen_branchflag_inline does).
   Small here.
 - [ ] Not in this profile: x87 (Doom uses none; Quake would show the C FPU, the
-  dynamic cores gained most from their host FPU paths), REP MOVS/STOS per element,
+  dynamic cores gained most from their host FPU paths; REP MOVS/STOS are done, 37bdca26d),
   and protected-mode Windows workloads (paging, V86). Profile Quake and a Win9x
   workload too.
 - Not worth it on this host: computed goto for the opcode dispatch (0.09% branch
@@ -2156,10 +2157,9 @@ table, field, flag, object and AML opcode.
   waiting (KVM: 17-21 s of CPU time): 13 s for the seeks and the rotation of the
   emulated disk (`hard disk instant mode=true`: 48 s, dynamic_x86 51 s), 20-25 s
   in pauses of 0.1 to 4 s without a disk command.
-- [ ] Test each version, both a new installation with ACPI and an existing
-  APM installation with `acpi=off`: boot, Device Manager without conflicts,
-  shutdown powers off, power button, sound/network/IDE interrupts. Run with
-  the normal, dynamic and KVM cores.
+- [ ] ACPI versions, not tested yet: complete installations with 3.0 and later other than Windows 10, Windows 98 and 2000
+  with 3.0 and later, Windows 11. Done, see above: Windows 98, 2000 and XP with 1.0b, 2000 and XP with `acpi=off`,
+  64-bit Vista with 2.0c, Windows 10 with 2.0 and 4.0a to 6.0 (KVM, partly dynamic_x86).
 - [x] The "very experimental" warning is gone from the `acpi` help text,
   2026-12-29. The default stays `off`.
 
@@ -3126,7 +3126,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - xHCI: NEC's driver with Windows XP to 7, and suspend in Windows.
   - EHCI: installed Windows systems other than 10 and 64-bit Vista, and Windows 2000 SP4.
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
-    `pci isa bridge=piix4` is added, with and without USB.
+    `pci isa bridge=piix4` is added. A copy sees it (2026-12-29) once pci.sys, intelide.sys, pciide.sys and pciidex.sys
+    of its driver.cab and Microsoft's registry entries for another IDE controller (KB 314082) are in it.
   - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
   - Not emulated: isochronous transfers, hubs, keyboards and mice, legacy support (SMI), PC-98.
 
