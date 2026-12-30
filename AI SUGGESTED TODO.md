@@ -5046,6 +5046,25 @@ recording part of `GenerateDMASound()` in `src/hardware/sblaster.cpp`).
   the mute of the board, which master does not have.
 - Compared with master at `31b1e62da` on 2026-12-30, not tried there.
 
+**No microphone in the 32-bit MinGW builds** (2144c2ebe, `src/hardware/mic_input_win32.cpp`,
+`src/hardware/sblaster.cpp`).
+- Why: the code is compiled if `_MSC_VER` or `__MINGW64__` is defined. `__MINGW64__` means a 64-bit
+  target, not the MinGW-w64 toolchain. So the 32-bit builds of that toolchain record silence with
+  `recording source=microphone`, although it has the headers for WASAPI too.
+- How: check `__MINGW64_VERSION_MAJOR` instead, in `mic_input_win32.cpp` and at the four places in
+  `sblaster.cpp`. It is defined for 32 and 64 bits, but not by the old MinGW of the HX-DOS build.
+  - It comes from the headers of MinGW. `mic_input_win32.cpp` has the check before its first
+    include: include a standard header such as `stdint.h` above it, or the file is empty and the
+    link fails.
+  - The libraries of MinGW-w64 that were checked do not have `PKEY_Device_FriendlyName`. Define
+    the key in the file, as it is done there for `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`.
+  - Leave the code out if `_WIN32_WINDOWS` is defined (the build for Windows 9x). WASAPI needs
+    Windows Vista.
+- Test: a 32-bit build with `recording source=microphone` and a program that records. On `main-ai`
+  such a build recorded a 1000 Hz tone under Wine, before the change it recorded silence.
+- In master at `218026a23` the two files were compiled for 32 bits with these changes on
+  2026-12-30, except the one for Windows 9x. No recording was tried there.
+
 **HX-DOS version: the last bit of sound repeats at the exit** (1fe9658f2, `DIB_WaitDone()` in
 `vs/sdl/src/audio/windib/SDL_dibaudio.c`).
 - Why: SDL waits until its last two buffers are played. HX reports the second one as done only
