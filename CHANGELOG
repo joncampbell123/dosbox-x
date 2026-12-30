@@ -1,4 +1,8 @@
 Next version:
+  - [AI] PC speaker: the sound is right while other sound cards play.
+    AdLib music, for example, made tones too high and digitized sound
+    noisy, also the beep of a PC-98 with an FM board, and "sample
+    accurate=true" made it unrecognizable.
   - [AI] Pro AudioSpectrum: recording takes the sources that the guest
     has put on the input mixer, with their levels: FM music, the CD, the
     PC speaker and, as the line input or microphone, "recording source".
