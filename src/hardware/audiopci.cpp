@@ -57,8 +57,9 @@
  * Playback: the channels read their buffer from guest memory as the mixer asks for samples (the real
  * chip fetches 8 longword bursts into its 64 byte caches ahead of time). DAC1 runs at the WTSRSEL rate
  * (5512.5, 11025, 22050, 44100 Hz), DAC2 at 1411200 / (PCLKDIV + 2) Hz. 8 bit samples are unsigned,
- * 16 bit samples signed; mono plays on both sides. The ADC records silence at the DAC2 rate (the codec
- * clocks the ADC from the DAC2 clock) into its buffer. Each channel counts the sample frames down from the
+ * 16 bit samples signed; mono plays on both sides. The ADC records at the DAC2 rate (the codec clocks the
+ * ADC from the DAC2 clock) into its buffer: "recording source" of the configuration, whatever the input
+ * switches and volumes of the AK4531 are. Each channel counts the sample frames down from the
  * sample count; past zero it sets its interrupt (if enabled) and reloads, or stops in stop mode.
  *
  * ES1371 (AudioPCI 97) and ES1373, from the ES1371 (Rev 1.0) and ES1373 specifications: PCI 1274h:1371h,
@@ -78,11 +79,14 @@
  *       is 48 kHz; here it interpolates linearly where the chip has an FIR filter.
  *   14h AC'97 codec: write PIRD (23, 1 = read), address (22-16), data (15-0); read RDY (31), WIP (30, never
  *       set), PORD, address, data. The codec is an AK4540 (vendor ID 414Bh 4D00h); its master and PCM
- *       out volumes and mutes apply to the output, the other registers are kept.
+ *       out volumes and mutes apply to the output, record select (the microphone and the line input have
+ *       the "recording source", all others are silent) and record gain to the ADC. The other registers
+ *       are kept.
  *   1Ch (ES1373) S/PDIF channel status, kept. The S/PDIF output itself is not emulated.
  *   Legacy events assert SERR# (the NMI) when the PCI command register enables SERR#: these chips have
  *       no SERR_DISABLE bit. */
 
+#define _USE_MATH_DEFINES /* M_PI with Visual C++ */
 #include <string.h>
 #include <math.h>
 
@@ -97,6 +101,7 @@
 #include "pci_bus.h"
 #include "logging.h"
 #include "cpu.h"
+#include "mic_input.h"
 
 void MIDI_RawOutByte(uint8_t data);
 Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
@@ -196,6 +201,11 @@ public:
 	AudioPCI_Channel ch[3];
 	MixerObject	mixobj[2];
 
+	unsigned int	rec_source = MIC_SOURCE_SILENCE;
+	MicClient	mic_client;
+	double		rec_tone = 0;		/* 1 kHz tone phase, 0 to 1 */
+	uint32_t	rec_hiss = 1;
+
 	uint16_t	base = 0;
 	unsigned int	irq = 11;
 	bool		io_enabled = true;
@@ -244,7 +254,8 @@ public:
 	void ac97_write(unsigned int reg,uint16_t v);
 	void fetch_frame(unsigned int c,int16_t out[2]);
 	void render_src(unsigned int c,Bitu len);
-	void record_frames(Bitu frames);
+	void record_input(int16_t *buf,unsigned int frames,double rate);
+	void record_frames(Bitu frames,double rate);
 };
 
 static uint32_t mem_rd32(const uint8_t *p) {
@@ -487,17 +498,65 @@ bool AudioPCI::adc_stopped(void) const {
 	return (ctrl & (ac97_model() ? (1u << 13u) : APCI_CTRL_ADC_STOP)) != 0;
 }
 
-/* the ADC records silence: frames sample frames */
-void AudioPCI::record_frames(Bitu frames) {
+/* what the ADC hears: frames stereo sample frames at rate Hz */
+void AudioPCI::record_input(int16_t *buf,unsigned int frames,double rate) {
+	switch (rec_source) {
+		case MIC_SOURCE_HISS:
+			for (unsigned int i=0;i < frames;i++) {
+				rec_hiss = rec_hiss * 1103515245u + 12345u;
+				buf[i*2u] = buf[i*2u+1u] = (int16_t)((int)((rec_hiss >> 16) & 0x3FFu) - 512);
+			}
+			break;
+		case MIC_SOURCE_1KHZ_TONE:
+			for (unsigned int i=0;i < frames;i++) {
+				buf[i*2u] = buf[i*2u+1u] = (int16_t)(16384.0 * sin(2.0 * M_PI * rec_tone));
+				rec_tone += 1000.0 / rate;
+				rec_tone -= floor(rec_tone);
+			}
+			break;
+		case MIC_SOURCE_MICROPHONE:
+			MIC_GenerateInput(mic_client,(uint8_t*)buf,frames * 4u,rate,true,true);
+			break;
+		default:
+			memset(buf,0,frames * 4u);
+			break;
+	}
+
+	if (ac97_model()) {
+		/* record select 1Ah (0 microphone, 4 line in) and record gain 1Ch (mute, 0 to 22.5 dB), left in the high byte */
+		for (unsigned int s=0;s < 2;s++) {
+			const unsigned int sh = s ? 0u : 8u;
+			const unsigned int sel = (ac97[0x1A/2] >> sh) & 7u;
+			const unsigned int db = (ac97[0x1C/2] >> sh) & 0xFu;
+			const bool on = !(ac97[0x1C/2] & 0x8000u) && (sel == 0 || sel == 4);
+			if (on && db == 0) continue;
+			const double g = on ? pow(10.0,1.5 * (double)db / 20.0) : 0.0;
+			for (unsigned int i=0;i < frames;i++) {
+				const double v = (double)buf[i*2u+s] * g;
+				buf[i*2u+s] = (int16_t)(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
+			}
+		}
+	}
+}
+
+/* the ADC records frames sample frames at rate Hz */
+void AudioPCI::record_frames(Bitu frames,double rate) {
 	AudioPCI_Channel &h = ch[2];
 	if (!(ctrl & APCI_CTRL_ADC_EN) || adc_stopped() || !h.running || !bus_ready(2)) return;
 
 	const unsigned int fmt = (sctrl >> 4u) & 3u;
 	const unsigned int bps = ((fmt & 2u) ? 2u : 1u) * ((fmt & 1u) ? 2u : 1u);
+	const unsigned int chans = (fmt & 1u) ? 2u : 1u;
+	int16_t buf[256 * 2];
 	for (Bitu i=0;i < frames && h.running && bus_ready(2);i++) {
+		const unsigned int n = (unsigned int)(i & 255u);
+		if (n == 0) record_input(buf,(unsigned int)((frames - i) < 256u ? (frames - i) : 256u),rate);
 		const PhysPt a = (PhysPt)(frame_addr(2) + h.byte_pos);
-		for (unsigned int b=0;b < bps;b++)
-			phys_writeb(a + b,(fmt & 2u) ? 0x00 : 0x80); /* 8 bit samples have the msb inverted */
+		for (unsigned int s=0;s < chans;s++) {
+			const int v = (chans == 2u) ? buf[n*2u+s] : ((int)buf[n*2u] + (int)buf[n*2u+1u]) / 2;
+			if (fmt & 2u) phys_writew(a + s * 2u,(uint16_t)v);
+			else phys_writeb(a + s,(uint8_t)((v >> 8) ^ 0x80)); /* 8 bit samples have the msb inverted */
+		}
 		bus_transfer(2,bps);
 		h.byte_pos += bps;
 		if (h.byte_pos >= frame_bytes(2)) h.byte_pos = 0;
@@ -509,16 +568,16 @@ void AudioPCI::record_frames(Bitu frames) {
 /* the ADC, clocked with DAC2: len output samples of DAC2 (ES1370: the ADC runs at the DAC2 rate;
  * ES1371/ES1373: len 48 kHz samples, the ADC at the rate of the converter's record channel) */
 void AudioPCI::record(Bitu len) {
+	AudioPCI_Channel &h = ch[2];
 	if (!ac97_model()) {
-		record_frames(len);
+		record_frames(len,(double)h.rate);
 		return;
 	}
-	AudioPCI_Channel &h = ch[2];
 	if (!(ctrl & APCI_CTRL_ADC_EN) || adc_stopped() || !h.running || !bus_ready(2)) return;
 	if ((src_reg & (1u << 22u)) || (src_reg & (1u << 19u))) return; /* SRC_DISABLE, DIS_REC */
 	const uint64_t total = (uint64_t)h.acc + (uint64_t)src_step(2) * len;
 	h.acc = (uint32_t)(total % APCI_SRC_STEP_ONE);
-	record_frames((Bitu)(total / APCI_SRC_STEP_ONE));
+	record_frames((Bitu)(total / APCI_SRC_STEP_ONE),48000.0 * (double)src_step(2) / (double)APCI_SRC_STEP_ONE);
 }
 
 static void AudioPCI_DAC1_Callback(Bitu len) {
@@ -1003,6 +1062,7 @@ static void AudioPCI_OnPowerOn(Section *sec) {
 	}
 	audiopci_pci = pci;
 	audiopci = new AudioPCI(model,iobase,irq);
+	audiopci->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
 	static const char *const names[3] = { "ES1370", "ES1371", "ES1373" };
 	LOG_MSG("AudioPCI: Ensoniq %s at I/O %04Xh IRQ %u",names[model],iobase,irq);
 }
@@ -1018,7 +1078,13 @@ static void AudioPCI_ShutDown(Section *sec) {
 	AudioPCI_Destroy();
 }
 
+/* the recording source can change at any time */
+static void AudioPCI_OnPropChange(Section *sec) {
+	if (audiopci != NULL) audiopci->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 void AUDIOPCI_Init() {
+	control->GetSection("audiopci")->onpropchange.push_back(&AudioPCI_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(AudioPCI_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(AudioPCI_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(AudioPCI_OnReset));

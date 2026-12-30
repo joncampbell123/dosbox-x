@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--type TYPE] [--driver DIR] [--savestate] [--keep]
+"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--type TYPE] [--record 8|16] [--driver DIR] [--savestate] [--keep]
 
 Ensoniq AudioPCI test: runs aptest.c in DOSBox-X with [audiopci] type=es1370 (or es1371, es1373) and the
 integration device on. The program finds the card through the PCI BIOS, checks the power-on registers, plays a 16 bit
@@ -19,6 +19,7 @@ must end with IRQ 5, auto-init DMA, and the MPU-401 reset and UART mode. Passes 
           copy
 --type    the [audiopci] type: es1370 (default), es1371 or es1373 (the plain test; Ensoniq's DOS driver of
           --driver is for the ES1370)
+--record  record the 1 kHz tone of "recording source", in 8 bit mono or 16 bit stereo, instead of silence
 --savestate  save a state 1 s into the playback (through the debugger's control channel, mcp_server),
           let it run 1 s more, then load the state and run on: the program must still pass, with the
           interrupts after the load coming at the restored rates. Needs a DOSBox-X built with the debugger.
@@ -128,6 +129,7 @@ def main():
     ap.add_argument('--exe')
     ap.add_argument('--driver')
     ap.add_argument('--type', default='es1370', choices=['es1370', 'es1371', 'es1373'])
+    ap.add_argument('--record', type=int, choices=[8, 16])
     ap.add_argument('--savestate', action='store_true')
     ap.add_argument('--keep', action='store_true')
     args = ap.parse_args()
@@ -157,7 +159,7 @@ def main():
         else:
             if args.exe: shutil.copy(args.exe, os.path.join(work, 'aptest.exe'))
             else: build(work)
-            dos, run = '', 'aptest\n'
+            dos, run = '', 'aptest%s\n' % {None: '', 8: ' tone', 16: ' tone16'}[args.record]
         cap = os.path.join(work, 'capture')
         os.mkdir(cap)
         conf = os.path.join(work, 'test.conf')
@@ -170,8 +172,9 @@ def main():
         with open(conf, 'w') as f:
             f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=svga_s3\nmemsize=16\nenable pci bus=true\n'
                     '%scaptures=%s\n[cpu]\ncycles=max\nintegration device=true\n[mixer]\nrate=44100\n%s'
-                    '[audiopci]\ntype=%s\n[autoexec]\nmount c "%s"\nc:\n%sexit\n'
-                    % (os.path.join(work, 'dosbox.log'), extra, cap, dos, args.type, work, run))
+                    '[audiopci]\ntype=%s\nrecording source=%s\n[autoexec]\nmount c "%s"\nc:\n%sexit\n'
+                    % (os.path.join(work, 'dosbox.log'), extra, cap, dos, args.type,
+                       '1khz tone' if args.record else 'silence', work, run))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.out'), 'w') as out:
             subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60',

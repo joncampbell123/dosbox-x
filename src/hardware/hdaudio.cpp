@@ -47,6 +47,7 @@
  * Playback: the streams move as the mixer asks for samples. The mixer channel has the rate of the stream that the output
  * converter plays, the other streams follow at their own rate. */
 
+#define _USE_MATH_DEFINES /* M_PI with Visual C++ */
 #include <string.h>
 #include <math.h>
 

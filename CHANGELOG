@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Ensoniq AudioPCI: the new setting "recording source" (silence,
+    hiss, 1khz tone, microphone) of [audiopci], for the ES1370, ES1371
+    and ES1373. They recorded silence only. The Sound menu sets it too.
   - [AI] Linux and macOS: "recording source=microphone" records from the
     host's microphone too, with SDL1 and SDL2 builds. Linux: the default
     recording device of ALSA, on a desktop the one chosen in the sound

@@ -4818,6 +4818,11 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->SetBasic(true);
     }
     Pint->Set_help("IRQ the card's PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->SetBasic(true);
+    Pstring->Set_help("Audio source for the codec's microphone and line inputs when the guest records.\n"
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("sblive",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");

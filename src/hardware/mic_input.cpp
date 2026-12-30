@@ -21,7 +21,7 @@ static const char* const micSourceNames[] = { "silence", "hiss", "1khz tone", "m
 /* the sections with a recording source, and the setting that enables the card (not "none" or "false") */
 static const struct { const char* section; const char* enable; } micCards[] = {
     { "sblaster", "sbtype" }, { "sblaster2", "sbtype" }, { "gus", "gus" }, { "wss", "wss" },
-    { "sblive", "type" }, { "ac97", "type" }, { "hdaudio", "type" }
+    { "sblive", "type" }, { "audiopci", "type" }, { "ac97", "type" }, { "hdaudio", "type" }
 };
 
 unsigned int MIC_SourceFromString(const char* s) {

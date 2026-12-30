@@ -52,6 +52,7 @@
  * the rate of the codec's ADC. With two different rates, or with the microphone channel, the mixer channel runs at 48 kHz;
  * the playback and the recording are then interpolated here. */
 
+#define _USE_MATH_DEFINES /* M_PI with Visual C++ */
 #include <string.h>
 #include <math.h>
 

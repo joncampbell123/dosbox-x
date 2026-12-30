@@ -11,14 +11,17 @@
  *   - DAC2 plays a looping 16 bit stereo buffer at 22050 Hz (PCLKDIV 62): left 93 and right 46 sine
  *     cycles per 2048 sample frames (about 1001 and 495 Hz), with an interrupt every 1024 frames
  *   - the ADC records 8 bit mono at the same rate into a buffer filled with 55h, with an interrupt every
- *     2048 frames; it must become 80h (silence)
+ *     4096 frames; it must become 80h (silence)
+ *   - "aptest tone" and "aptest tone16", with [audiopci] recording source=1khz tone: the recording, 8 bit mono
+ *     or 16 bit stereo, must be 1 kHz at half the full volume without noise. ES1371/ES1373: at first silence,
+ *     as the record gain of the codec is muted
  *   - with the DOSBox-X integration device (port 28h) the playback is captured to a WAV file, which
  *     apcitest.py checks
  *
  * Writes APTEST.LOG (PASSED or FAILED on the last line).
  *
  * Build (Open Watcom): wcl -bt=dos -ml -3 aptest.c (386 instructions for the 32 bit I/O)
- * Run: aptest */
+ * Run: aptest [tone | tone16] */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,7 +150,30 @@ static void __interrupt __far apci_irq(void) {
 	outp(0x20,0x20);
 }
 
-int main(void) {
+/* the newest 1764 sample frames (80 cycles of 1 kHz at 22050 Hz) before the frame at pos: the tone must have half the
+ * full volume, and what is left without it is noise */
+static int check_tone(const unsigned char far *adc,unsigned pos,int wide) {
+	const unsigned frames = wide ? ADC_BYTES / 4u : ADC_BYTES, n = wide ? 882u : 1764u;
+	double re = 0, im = 0, e = 0, dc = 0, amp, noise;
+	unsigned i, differ = 0;
+	for (i = 0; i < n; i++) {
+		const unsigned f = (pos + frames - n - 8u + i) % frames;
+		const double w = 2.0 * 3.14159265358979 * 1000.0 * i / 22050.0;
+		const double x = wide ? ((const short far *)adc)[f * 2u] / 32768.0 : ((int)adc[f] - 128) / 128.0;
+		if (wide && ((const short far *)adc)[f * 2u] != ((const short far *)adc)[f * 2u + 1u]) differ++;
+		re += x * cos(w); im += x * sin(w); e += x * x; dc += x;
+	}
+	re *= 2.0 / n; im *= 2.0 / n; dc /= n;
+	amp = sqrt(re * re + im * im);
+	noise = e / n - amp * amp / 2.0 - dc * dc;
+	noise = noise > 0 ? sqrt(noise) : 0;
+	fprintf(lg,"recording: 1 kHz amplitude %.3f, noise %.5f, %u frames with different sides\n",amp,noise,differ);
+	return amp > 0.49 && amp < 0.51 && noise < (wide ? 0.001 : 0.006) && differ == 0;
+}
+
+int main(int argc,char **argv) {
+	const int tone = argc > 1 && !strncmp(argv[1],"tone",4), wide = tone && !strcmp(argv[1],"tone16");
+	unsigned silent = 0;
 	union REGS r;
 	unsigned bus, devfn, i;
 	unsigned long v, bar;
@@ -241,9 +267,10 @@ int main(void) {
 	outpd(base + 0x30,phys(adc));
 	outpd(base + 0x34,(ADC_BYTES / 4UL) - 1UL);
 	outpd(base + 0x28,FRAMES / 2u - 1u);	/* DAC2: interrupt every 1024 frames */
-	outpd(base + 0x2C,ADC_BYTES - 1u);	/* ADC: every 4096 frames (8 bit mono), the whole buffer */
-	/* serial control: DAC2 16 bit stereo (bits 3-2 = 11), ADC 8 bit mono (bits 5-4 = 00), interrupt enables */
-	outpd(base + 0x20,0x0000060CUL);
+	outpd(base + 0x2C,ADC_BYTES - 1u);	/* ADC: every 4096 frames, the whole buffer in 8 bit mono */
+	/* serial control: DAC2 16 bit stereo (bits 3-2 = 11), ADC 8 bit mono (bits 5-4 = 00) or
+	 * 16 bit stereo (11), interrupt enables */
+	outpd(base + 0x20,wide ? 0x0000063CUL : 0x0000060CUL);
 
 	capture_wave_toggle();
 	/* control: PCLKDIV 62 (1411200 / 64 = 22050 Hz), DAC2_EN, ADC_EN, CDC_EN, SERR_DISABLE; ES1371/ES1373
@@ -251,6 +278,11 @@ int main(void) {
 	if (ac97) outpd(base + 0x00,0x00000030UL);
 	else outpd(base + 0x00,(62UL << 16) | 0x20UL | 0x10UL | 0x02UL | 0x01UL);
 	t = now();
+	if (tone && ac97) {
+		while (since(t) < 100);
+		for (i = 0; i < ADC_BYTES; i++) if (adc[i] == (wide ? 0x00 : 0x80)) silent++;
+		codec_write(0x1C,0x0000);		/* record gain 0 dB, not muted */
+	}
 	while (since(t) < 300);
 	cnt2 = inpd(base + 0x28); cnta = inpd(base + 0x2C);
 	outpd(base + 0x0C,0x0C); fr2 = inpd(base + 0x3C);
@@ -268,9 +300,18 @@ int main(void) {
 	/* 22050 Hz: 64.6 DAC2 interrupts and 16.2 ADC interrupts in 3 s (DOS time has 55 ms steps) */
 	if (dac2_irqs < 55 || dac2_irqs > 75) ok = 0;
 	if (adc_irqs < 13 || adc_irqs > 19) ok = 0;
-	for (i = 0; i < ADC_BYTES; i++) if (adc[i] != 0x80) break;
-	fprintf(lg,"ADC buffer: %u of %u bytes are 80h\n",i,ADC_BYTES);
-	if (i != ADC_BYTES) ok = 0;
+	if (tone) {
+		if (ac97) {
+			fprintf(lg,"record gain muted: %u of %u bytes are silent\n",silent,ADC_BYTES);
+			if (silent != ADC_BYTES) ok = 0;
+		}
+		if (!check_tone(adc,(unsigned)(fra >> 16) * (wide ? 1u : 4u),wide)) ok = 0;
+	}
+	else {
+		for (i = 0; i < ADC_BYTES; i++) if (adc[i] != 0x80) break;
+		fprintf(lg,"ADC buffer: %u of %u bytes are 80h\n",i,ADC_BYTES);
+		if (i != ADC_BYTES) ok = 0;
+	}
 	fprintf(lg,"%s\n",ok ? "PASSED" : "FAILED");
 	fclose(lg);
 	return ok ? 0 : 1;
