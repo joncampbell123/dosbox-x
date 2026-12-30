@@ -2451,7 +2451,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   Windows 3.1, 95 and 2000 for the PC-9821. 0F48h and 0F49h ("details unknown") and 0F4Ah/0F4Bh are not emulated: look
   at what the drivers do with them.
 - [ ] The PAS and the 86 board record only the chosen source, not FM music or a CD (input mixer, A66Eh). The sample ports of
-  the PAS (F88h, F89h) are not emulated. Sound Blaster 16 in PC-98 mode: recording not tested.
+  the PAS (F88h, F89h) are not emulated.
+- [x] Sound Blaster 16 in PC-98 mode: recording and playback are right with all IRQs and DMA channels (`src/tools/pc98sound`,
+  sb-*). 16-bit recordings were partly heard from the speakers, fixed in 25964edaf. PC mode with 16-bit sound on an 8-bit DMA
+  channel had the same fault, not tested there.
 
 # Sound Blaster 16 emulation
 
