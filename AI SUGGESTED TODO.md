@@ -4796,6 +4796,30 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   change. For WAIT, let a timer interrupt handler change its return address to get behind it. On
   `main-ai`: NOFPU in `src/tools/cputest`.
 
+**A single stepped program reads the wrong time** (2a38e1865, `CPU_..._Trap_Run()` in
+`src/cpu/core_normal.cpp`, `core_normal_286.cpp`, `core_normal_8086.cpp`, `core_prefetch.cpp`,
+`core_prefetch_286.cpp`, `core_prefetch_8086.cpp`, `core_simple.cpp`, `core_dynrec.cpp` and
+`core_dyn_x86.cpp`).
+- Why: with the trap flag set, these functions run one instruction by setting `CPU_Cycles` to 1, and
+  put the old value back afterwards. The emulated time within a millisecond is what is left in
+  `CPU_CycleLeft` and `CPU_Cycles` together (`PIC_TickIndexND()`), so during that instruction the
+  rest of the time slice counts as used. If the instruction reads a timer, it gets a time that is up
+  to a millisecond too late, and the next read without the trap flag is earlier again. This can
+  matter for debuggers and for programs that trace their own code and look at the timer, but no
+  program is known that fails because of it.
+- How: before the instruction, add the rest of the slice (all cycles but the one) to
+  `CPU_CycleLeft`. After it, take it away there again and put it back into `CPU_Cycles`. The sum
+  stays right all the time. The dynamic cores do the same already where they give an instruction to
+  the normal core. If a guest page fault leaves the function as a C++ exception, nothing has to be
+  put back: the rest is in `CPU_CycleLeft`, where `PIC_RunQueue()` finds it. Before, it was lost.
+- `main-ai` has the same change in code that `master` does not have: the V20 core, the breakpoints
+  in the debug registers (`CPU_Debug_Run()`) and the KVM core.
+- Test: with interrupts off, let channel 0 of the PIT count down in mode 2. Latch and read it
+  without the trap flag, with it, and without it again, some thousand times. The three counts must
+  come in this order. On `main-ai`: STEPTIME in `src/tools/cputest`. Before the fix about 1900 of
+  3000 reads were too late, on all of these cores; after it none. The other tests there gave the
+  same results as before. Not run on `master`.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
