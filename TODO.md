@@ -2422,6 +2422,23 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   for the FM scale of 7f7f3de92, and FM at 0% could be heard. Now all three cards are equally loud (`pastest.py --levels`).
   MVSOUND.SYS 3.24 oddities in the emulation: see `src/tools/pastest/README.md`.
 
+# Recording from the host's microphone
+
+- [ ] (user, 2026-12-29) The Sound Blaster is supposed to let the user record from the host computer's microphone. Does
+  that still work, and can it be extended to the other sound cards? From reading the code, nothing is tested:
+  - Windows builds only: src/hardware/mic_input_win32.cpp (WASAPI), with "recording source=microphone" in [sblaster]. On
+    Linux and macOS the setting is accepted, but the guest records silence.
+  - These have the setting and use the same code: Sound Blaster, GUS, [wss] and other CS4231 codecs, Sound Blaster
+    Live!, AC'97, HD Audio. The ES1370/ES1371/ES1373 always record silence. Pro AudioSpectrum and the PC-98 sound
+    boards: find out if they record at all.
+  - Test in Windows with a real microphone, with each card: right pitch and speed at several rates, 8 and 16 bits, mono and
+    stereo, no gaps; the direct mode of the Sound Blaster (DSP command 20h) too.
+  - The microphone seems to be opened when DOSBox-X starts (SBLASTER_Init), whatever the settings say. Better only when
+    a card with "microphone" records, as Windows shows the user that a program uses it.
+  - Linux and macOS: SDL2 can record (SDL_OpenAudioDevice with iscapture, 2.0.5 or later), SDL1 cannot; there it needs
+    ALSA or PulseAudio, and CoreAudio. macOS also asks the user for permission (NSMicrophoneUsageDescription).
+  - One common interface for all hosts, without the #if for Windows in each card.
+
 # Sound Blaster 16 emulation
 
 - [ ] Port 624h (base+404h): do all Sound Blaster 16 cards have a configuration register there to read the IRQ and
