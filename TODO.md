@@ -2458,9 +2458,11 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   its level there. "recording source" is the line input or the microphone, whichever is louder. The 86 board has two
   volumes for the A/D converter at A466h, 001b for FM and 011b for line and CD. The cards get the sound of the other mixer
   channels from `MixerTap` (mixer.h). Tests: `pastest.py --mixer`, `pc98sound.py --only mix`.
-- [ ] Left there: the sample ports of the PAS (F88h, F89h); on the 86 board the volumes of FM and line for the output (A466h
-  000b and 010b) and the mute at A66Eh; the state of its volumes after a reset is not known, 15 (all is recorded) is a
-  guess.
+- [ ] Left there: the sample ports of the PAS (F88h, F89h).
+- [x] 86 board: the volumes of FM (A466h 000b) and of line and CD (010b) for the output, and the mute (A66Eh). The volumes after
+  a reset are those that the ITF writes (00h, 2Fh, 40h, 6Fh, AFh): FM and CD are heard, PCM is silent, and nothing is recorded
+  before a program sets 001b and 011b. The curve of the volumes is not known, linear is a guess. Bit 7 of A466h (FIFO full) never
+  came during playback, now it comes at 32 KB. Done in 025c37117. Test: `pc98sound.py --only vol mix`. Not tested: NEC's drivers.
 - [x] PC speaker: its sound was squeezed whenever something rendered the mixer within a millisecond: AdLib register writes, a
   program that reads the DMA counter of the PAS, "sample accurate=true". Each change of the output now has an absolute
   time, and the callback renders only the time it is asked for. `CheckPITSynchronization` also lost or added an edge if
