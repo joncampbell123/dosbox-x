@@ -2444,7 +2444,14 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - [x] The ES1370, ES1371 and ES1373 recorded silence only: "recording source" added in 65e355050 (apcitest.py --record).
 - [ ] ES1370/ES1371/ES1373: record with the Windows drivers. The AK4531 mixer of the ES1370 is not emulated, neither for
   playback nor for recording. The ES1371/ES1373 record silence from "stereo mix" and the other inputs.
-- [ ] Pro AudioSpectrum and the PC-98 sound boards: find out if they record at all.
+- [x] Pro AudioSpectrum and PC-9801-86: they did not record, except for the Sound Blaster part of the PAS. Added in
+  980a035f1, with a CS4231 for PC-98 mode ([wss] wss=true). Tests: `pastest.py --record`, `src/tools/pc98sound`. The
+  microphone was tested with the 86 board (Linux, virtual microphone). The PC-9801-14 and -26K have no input.
+- [ ] Not tested with real software: recording programs for the PAS and the 86 board, and the PC-98 WSS with the drivers of
+  Windows 3.1, 95 and 2000 for the PC-9821. 0F48h and 0F49h ("details unknown") and 0F4Ah/0F4Bh are not emulated: look
+  at what the drivers do with them.
+- [ ] The PAS and the 86 board record only the chosen source, not FM music or a CD (input mixer, A66Eh). The sample ports of
+  the PAS (F88h, F89h) are not emulated. Sound Blaster 16 in PC-98 mode: recording not tested.
 
 # Sound Blaster 16 emulation
 
