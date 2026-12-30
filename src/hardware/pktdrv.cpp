@@ -380,7 +380,7 @@ unsigned int PacketDriver::Send(void) {
 	const unsigned int framelen = len < MIN_FRAME ? MIN_FRAME : len;
 
 	/* A card sends one packet after the other. The driver waits until it can give this one to the card. */
-	while (upcall == IDLE && PIC_FullIndex() < tx_busy_until) CALLBACK_Idle();
+	while (upcall == IDLE && CALLBACK_IdleUntil(tx_busy_until));
 
 	if (!NE2K_SendPacket(frame,framelen)) {
 		stats.errors_out++;

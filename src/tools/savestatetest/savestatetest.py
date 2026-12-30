@@ -116,7 +116,7 @@ def main():
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
     a.dosbox = os.path.abspath(a.dosbox)
-    if not a.what: a.what = ['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb', '8di', 'd8i', 'pbi', 'dP', 'dB', '8B', 'ss', 's8', 'ds'] + (['ed', '8e', 'fd', 'gdi'] if a.pc98 else ['odi'])
+    if not a.what: a.what = ['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb', '8di', 'd8i', 'pbi', 'dP', 'dB', '8B', 'ss', 's8', 'ds'] + (['ed', '8e', 'fd', 'gdi'] if a.pc98 else ['odi', 'kk'])
     work = tempfile.mkdtemp(prefix='savestatetest.')
     good = True
     try:

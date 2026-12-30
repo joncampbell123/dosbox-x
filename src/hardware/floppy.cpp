@@ -2794,8 +2794,7 @@ bool FLOPPY_INT13_FakeV86IO(unsigned char drive,uint16_t &port,uint8_t &value) {
 static void floppy_wait_until(double t) {
 	/* the BIOS waits with interrupts enabled */
 	CPU_STI();
-	while (PIC_FullIndex() < t)
-		CALLBACK_Idle();
+	while (CALLBACK_IdleUntil(t));
 }
 
 void FLOPPY_INT13_Access(unsigned char drive,unsigned int cylinder,unsigned int head,unsigned int sector,

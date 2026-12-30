@@ -126,6 +126,13 @@ static int input(char how) {
 		if (how == 'g') return buf[1] == 2 && memcmp(buf + 2,"ab\r",3) == 0;
 		return buf[1] == 3 && memcmp(buf + 2,"abc\r",4) == 0;
 	}
+	if (how == 'k') { /* the BIOS, not from DOS */
+		r.x.ax = 0;
+		r.x.bx = 0x1234;
+		r.x.si = 0x5678;
+		int86(0x16,&r,&r);
+		return r.h.al == 'x' && r.x.bx == 0x1234 && r.x.si == 0x5678;
+	}
 	r.x.ax = how == 'c' ? 0x0C08 : how == '1' ? 0x0100 : 0x0800;
 	r.x.bx = 0x1234; r.x.si = 0x5678;
 	intdos(&r,&r);

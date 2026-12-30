@@ -98,6 +98,7 @@ uint8_t CALLBACK_AllocateLast();
 
 void CALLBACK_Idle(void);
 bool CALLBACK_IdleUntil(double endtime);
+void CALLBACK_HaltFor(double ms);
 
 
 void CALLBACK_RunRealInt(uint8_t intnum);

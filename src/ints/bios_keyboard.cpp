@@ -726,7 +726,7 @@ static Bitu IRQ1_Handler(void) {
                 /* normal pause key, enter loop */
                 mem_writeb(BIOS_KEYBOARD_FLAGS2,flags2|8);
                 IO_Write(0x20,0x20);
-                while (mem_readb(BIOS_KEYBOARD_FLAGS2)&8) CALLBACK_Idle();  // pause loop
+                while (mem_readb(BIOS_KEYBOARD_FLAGS2)&8) CALLBACK_IdleUntil(PIC_FullIndex()+1.0);  // pause loop
                 reg_ip+=5;  // skip out 20,20
                 return CBRET_NONE;
             }
@@ -1408,6 +1408,7 @@ Bitu INT16_Handler(void) {
         } else {
             /* enter small idle loop to allow for irqs to happen */
             reg_ip+=1;
+            CALLBACK_HaltFor(1.0);
         }
         break;
     case 0x10: /* GET KEYSTROKE (enhanced keyboards only) */
@@ -1431,6 +1432,7 @@ Bitu INT16_Handler(void) {
         } else {
             /* enter small idle loop to allow for irqs to happen */
             reg_ip+=1;
+            CALLBACK_HaltFor(1.0);
         }
         break;
     case 0x01: /* CHECK FOR KEYSTROKE */

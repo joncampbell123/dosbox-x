@@ -3,6 +3,11 @@ Next version:
     when DOS was running already took 17 seconds instead of one, because
     of a wrong motor start time in the disk parameter table for an empty
     drive.
+  - [AI] BIOS: DOSBox-X no longer uses a whole host CPU at cycles=max,
+    or with core=kvm at any setting, while a program waits for a key in
+    INT 16h (INT 18h on PC-98), also in a DOS box of Windows, for a time
+    in INT 15h AH=86h, for a serial port in INT 14h or for a floppy
+    disk. The emulated time of these waits stays the same.
   - [AI] CPU: programs that are single stepped or use the debug
     registers read the right time from timers, it was up to 1 ms late.
     The same for an x87 instruction that reads the HPET on the KVM core.

@@ -4820,6 +4820,7 @@ static Bitu INT18_PC98_Handler(void) {
                 IO_WriteB(0x02,IO_ReadB(0x02) & (~(1u << /*IRQ*/1u))); // unmask IRQ1
 
                 reg_ip += 1; /* step over IRET, to NOPs which then JMP back to callback */
+                CALLBACK_HaltFor(1.0);
             }
             break;
         case 0x01: /* Sense of key buffer state (キー・バッファ状態のセンス) */
@@ -8124,7 +8125,7 @@ static bool INT14_Wait(uint16_t port, uint8_t mask, uint8_t timeout, uint8_t* re
         if (starttime < (PIC_FullIndex() - timeout_f)) {
             return false;
         }
-        CALLBACK_Idle();
+        CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
     }
     return true;
 }
@@ -8483,7 +8484,8 @@ static Bitu INT15_Handler(void) {
                     }
                 }
 
-                CALLBACK_Idle();
+                /* the RTC interrupt ends it */
+                CALLBACK_IdleUntil(PIC_FullIndex()+1.0);
             }
             CALLBACK_SCF(false);
             break;
