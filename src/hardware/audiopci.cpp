@@ -71,7 +71,8 @@
  *   04h status: bits 30-9 read 1 (ES1373: 30-24, 19, 11-9; 23-16 GPIO interrupt enables and the S/PDIF
  *       and test bits, kept).
  *   10h sample rate converter: RAM address (31-25), write enable (24), busy (23, never set here),
- *       SRC_DISABLE, DIS_P1, DIS_P2, DIS_REC (22-19), data (15-0). The 128 word RAM holds each channel's
+ *       SRC_DISABLE, DIS_P1, DIS_P2, DIS_REC (22-19), the converter's state (18-16, "undefined" in the
+ *       specification, but Linux's driver waits for states 0 and 1), data (15-0). The 128 word RAM holds each channel's
  *       rate (VF) and the playback volumes; the DACs play at VF * 3000 / 32768 Hz (up to 48 kHz), the ADC
  *       records at 48000 * N * 32768 / VF Hz. The converter's output, and so DAC1 and DAC2 in the mixer,
  *       is 48 kHz; here it interpolates linearly where the chip has an FIR filter.
@@ -186,6 +187,7 @@ public:
 	/* ES1371/ES1373 */
 	uint16_t	src_ram[128] = {};	/* sample rate converter RAM */
 	uint32_t	src_reg = 0;		/* 10h: bits 31-16 as written (SRC_RAM_BUSY 0), RAM data 15-0 */
+	uint8_t		src_state = 0;		/* 10h: what bits 18-16 read, see readb() */
 	uint16_t	ac97[64] = {};		/* AC'97 codec registers 00h-7Eh */
 	uint32_t	codec_rd = 0;		/* 14h read: RDY, PORD, POADD, PODAT */
 	uint32_t	cstat = 0;		/* ES1373 1Ch S/PDIF channel status */
@@ -540,7 +542,11 @@ uint8_t AudioPCI::readb(unsigned int off) {
 				if (model == APCI_ES1373) v = 0x7F080E00u | (status & 0x00F70000u) | (status & 0x800001FFu);
 				else v = 0x7FFFFE00u | (status & 0x800001FFu);
 				break;
-			case 0x10: v = src_reg; break;
+			case 0x10:
+				/* drivers wait for state 0 and then 1 before they access the codec; go on with each read */
+				if (off == 0x12) src_state = (src_state + 1u) & 7u;
+				v = (src_reg & 0xFFF8FFFFu) | ((uint32_t)src_state << 16u);
+				break;
 			case 0x14: v = codec_rd; break;
 			case 0x1C: v = (model == APCI_ES1373) ? cstat : 0u; break;
 			case 0x20: v = 0xFF800000u | sctrl; break;

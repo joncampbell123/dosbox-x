@@ -2,7 +2,8 @@
 
 `ac97test.c` is a DOS program that programs the Intel 82801AA's audio function directly: registers and
 reset, the descriptor list (halting after the last valid buffer, going on after a write to LVI), 3 seconds
-of playback at 22050 Hz with interrupts, and a recording at 44100 Hz at the same time.
+of playback at 22050 Hz with interrupts, and a recording at 44100 Hz at the same time. Then a recording alone
+at 44100 Hz. Neither recording may have noise.
 
 `ac97test.py` builds it with Open Watcom, runs it in DOSBox-X without a window, and checks the frequencies
 of the captured playback:
