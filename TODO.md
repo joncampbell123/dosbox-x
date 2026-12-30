@@ -2433,9 +2433,12 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   PipeWire: Sound Blaster 16 and Pro (8 and 16 bits, mono, stereo, direct mode), WSS, GUS, AC'97, HD Audio.
 - [ ] Test in Windows with a real microphone; a Visual C++ build; the Sound Blaster Live! with the microphone (it is open
   only while a capture buffer is active, so the monitoring of the input is silent without a recording).
-- [ ] Linux and macOS: only silence so far. SDL2 can record (SDL_OpenAudioDevice with iscapture, 2.0.5 or later), SDL1
-  cannot; there it needs ALSA or PulseAudio, and CoreAudio. macOS also asks the user for permission
-  (NSMicrophoneUsageDescription). The cards need no change: MIC_GenerateInput in mic_input_win32.h is for all hosts.
+- [x] (user, 2026-12-29) Linux and macOS, also with SDL1. Done in 177dee102 without SDL: ALSA's default device and a CoreAudio
+  audio queue. Sound Blaster 16 and Pro, WSS and GUS checked with SDL1 builds and a 1000 Hz tone (Linux: a private
+  PipeWire; macOS: made in a test copy at the pace of a virtual input).
+- [ ] Linux and macOS: test with a real microphone, an SDL2 build, AC'97, HD Audio and the Sound Blaster Live!. macOS: the
+  permission question of the app bundle (does the sound start after "Allow", or only at the next recording?), the menu,
+  an input with two channels.
 - [ ] 32-bit MinGW builds have no microphone either (the WASAPI code is for Visual C++ and 64-bit MinGW).
 - [ ] The ES1370/ES1371/ES1373 always record silence: add a "recording source" setting. Pro AudioSpectrum and the PC-98
   sound boards: find out if they record at all.
