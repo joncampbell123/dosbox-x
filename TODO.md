@@ -2442,8 +2442,11 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   an input with two channels.
 - [ ] 32-bit MinGW builds have no microphone either (the WASAPI code is for Visual C++ and 64-bit MinGW).
 - [x] The ES1370, ES1371 and ES1373 recorded silence only: "recording source" added in 65e355050 (apcitest.py --record).
-- [ ] ES1370/ES1371/ES1373: they record silence from "stereo mix" (what the card plays), the CD and the other inputs, only
-  the microphone and the line input have the recording source. The mixer of the ES1370 is done, see "Ensoniq AudioPCI".
+- [x] ES1370/ES1371/ES1373: they recorded silence from "stereo mix" (what the card plays). Now the ADC gets both DACs
+  through the mixer of the ES1370, or the stereo and mono mix of the ES1371/ES1373 (`apcitest.py --loop`), d5dcd51b4. Tried with
+  Ensoniq's driver on Windows 95: by default it records all inputs, playback and microphone together, "Wave" only the
+  playback. With the ES1371 on Windows 2000, "Sum" is the playback; the driver sets 22.5 dB of record gain for it, so loud
+  sound clips. The CD, aux, phone and video inputs are silent, nothing is connected to them.
 - [x] Pro AudioSpectrum and PC-9801-86: they did not record, except for the Sound Blaster part of the PAS. Added in
   980a035f1, with a CS4231 for PC-98 mode ([wss] wss=true). Tests: `pastest.py --record`, `src/tools/pc98sound`. The
   microphone was tested with the 86 board (Linux, virtual microphone). The PC-9801-14 and -26K have no input.
@@ -2794,8 +2797,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     voice DAC. Volumes, mutes and switches of both, microphone and line for the ADC, reset and power down. Test:
     `apcitest.py --mixer`. A program that does not set up the mixer is silent, as after a reset of the chip; the DOS driver
     2.37 and the Windows driver set it up. The Windows driver always has the 30 dB microphone amplifier on, so the
-    recording source is taken as 30 dB below line level at that input. Not emulated: recording the DACs, mono out,
-    the clock selection (17h).
+    recording source is taken as 30 dB below line level at that input. The ADC can record both DACs
+    (`apcitest.py --loop`). Not emulated: mono out, the clock selection (17h).
   - MIDI in (UART receive, RXRDY/RXINT, the UART FIFO pages 0Eh/0Fh),
     the joystick enable, XCTL0/XCTL1, MPEG/I2S input (M_CB, M_SBB),
     DAC_SYNC, P2_ST_INC/P2_END_INC, the CCB (PCI abort) interrupt, the 64
