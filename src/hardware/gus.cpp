@@ -41,7 +41,7 @@
 #include "cpu.h"
 #include "cs4231.h"
 #include "gusmax.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 using namespace std;
 
 #if defined(_MSC_VER)

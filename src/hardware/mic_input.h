@@ -2,17 +2,27 @@
  *  Copyright (C) 2024 DOSBox-X Team
  *
  *  Host microphone input for the sound cards that can record. The interface is the same on every
- *  host; only Windows (WASAPI, 64-bit MinGW and Visual C++ builds) has a microphone so far, the
- *  others record silence.
+ *  host. mic_input.cpp has what is common to all, and one of the others (or none) records:
+ *  mic_input_win32.cpp (WASAPI), mic_input_alsa.cpp or mic_input_coreaudio.cpp. Without one the cards record silence.
  */
 
-#ifndef DOSBOX_MIC_INPUT_WIN32_H
-#define DOSBOX_MIC_INPUT_WIN32_H
+#ifndef DOSBOX_MIC_INPUT_H
+#define DOSBOX_MIC_INPUT_H
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "config.h"
+
 #if defined(WIN32) && !defined(HX_DOS) && (defined(_MSC_VER) || defined(__MINGW64__))
+# define MIC_WASAPI 1
+#elif defined(LINUX) && defined(HAVE_ALSA)
+# define MIC_ALSA 1
+#elif defined(MACOSX)
+# define MIC_COREAUDIO 1
+#endif
+
+#if defined(MIC_WASAPI) || defined(MIC_ALSA) || defined(MIC_COREAUDIO)
 # define C_HOST_MICROPHONE 1
 #endif
 
@@ -47,4 +57,26 @@ void MIC_GenerateInput(MicClient& client, uint8_t* buffer, size_t bytes,
 /* At exit */
 void MIC_Shutdown();
 
-#endif // DOSBOX_MIC_INPUT_WIN32_H
+#if defined(C_HOST_MICROPHONE)
+#include <string>
+
+/* What the host has to do. The capture thread calls all of it but the constructor. */
+class MicBackend {
+public:
+    virtual ~MicBackend() {}
+
+    /* Opens the microphone and starts it. rate is that of the frames it will give. */
+    virtual bool Open(unsigned int& rate, std::string& error) = 0;
+
+    /* Waits about 10 ms and gives the new sound to MIC_Captured(). False: it does not work any more. */
+    virtual bool Capture(std::string& error) = 0;
+
+    /* Also after Open() has failed */
+    virtual void Close() = 0;
+};
+
+MicBackend* MIC_CreateBackend();
+void MIC_Captured(const float* stereo, size_t frames);
+#endif
+
+#endif // DOSBOX_MIC_INPUT_H

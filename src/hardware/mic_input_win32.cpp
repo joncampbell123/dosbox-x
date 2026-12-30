@@ -7,51 +7,9 @@
 #include "dosbox.h"
 #include "control.h"
 #include "logging.h"
-#include "menu.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 
-#include <string.h>
-
-// ============================================================================
-// The "recording source" setting of the sound cards
-// ============================================================================
-
-static const char* const micSourceNames[] = { "silence", "hiss", "1khz tone", "microphone" };
-
-/* the sections with a recording source, and the setting that enables the card (not "none" or "false") */
-static const struct { const char* section; const char* enable; } micCards[] = {
-    { "sblaster", "sbtype" }, { "sblaster2", "sbtype" }, { "gus", "gus" }, { "wss", "wss" },
-    { "sblive", "type" }, { "ac97", "type" }, { "hdaudio", "type" }
-};
-
-unsigned int MIC_SourceFromString(const char* s) {
-    for (unsigned int i = 0; i < sizeof(micSourceNames) / sizeof(micSourceNames[0]); i++)
-        if (!strcmp(s, micSourceNames[i])) return i;
-    return MIC_SOURCE_SILENCE;
-}
-
-void MIC_SetSourceOfAllCards(unsigned int source) {
-    if (source > MIC_SOURCE_MICROPHONE) return;
-    for (const auto& card : micCards)
-        SetVal(card.section, "recording source", micSourceNames[source]);
-}
-
-int MIC_GetSourceOfAllCards() {
-    int all = -1, first = -1;
-    for (const auto& card : micCards) {
-        const Section_prop* section = static_cast<Section_prop*>(control->GetSection(card.section));
-        if (!section) continue;
-        const int source = (int)MIC_SourceFromString(section->Get_string("recording source"));
-        if (first < 0) first = source;
-        const std::string on = section->GetPropValue(card.enable);
-        if (on == "none" || on == "false") continue;
-        if (all >= 0 && all != source) return -1;
-        all = source;
-    }
-    return all >= 0 ? all : first;
-}
-
-#if defined(C_HOST_MICROPHONE)
+#if defined(MIC_WASAPI)
 
 // Prevent Windows min/max macros from conflicting with std::min/std::max
 #ifndef NOMINMAX
@@ -62,9 +20,6 @@ int MIC_GetSourceOfAllCards() {
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
-#include <algorithm>
-#include <atomic>
-#include <mutex>
 #include <string>
 #include <vector>
 #include <cstdarg>
@@ -87,72 +42,47 @@ static const GUID LOCAL_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT =
 // WASAPI buffer duration in milliseconds
 #define CAPTURE_BUFFER_DURATION_MS  100
 
-// The microphone is closed when no card has asked for sound for this time (host time)
-#define CAPTURE_IDLE_CLOSE_MS  3000
-
-// A card starts this far behind the newest sound, as reserve for the uneven timing of both sides, and
-// jumps there again when it is more than CAPTURE_MAX_DELAY_MS behind
-#define CAPTURE_DELAY_MS  60
-#define CAPTURE_MAX_DELAY_MS  200
-
-// Captured sound kept for the cards, in frames (a power of 2, 0.7 s at 96 kHz)
-#define CAPTURE_RING_FRAMES  65536u
-
-/* The capture thread does everything with the device: it opens it, moves the sound to the ring, and
- * closes it when no card records any more. The emulation only reads the ring. */
-class MicrophoneInput {
+class MicBackendWASAPI : public MicBackend {
 public:
-    ~MicrophoneInput() { Stop(); }
-    void Generate(MicClient& client, uint8_t* buffer, size_t bytes, double sampleRate, bool stereo, bool signed16bit);
-    void Stop();
+    MicBackendWASAPI() {
+        preferHFP_ = static_cast<Section_prop*>(control->GetSection("sblaster"))->Get_bool("prefer hfp");
+    }
+    bool Open(unsigned int& rate, std::string& error) override;
+    bool Capture(std::string& error) override;
+    void Close() override;
 
 private:
     enum SampleType { SAMPLE_FLOAT, SAMPLE_S16, SAMPLE_S24, SAMPLE_S32 };
 
-    // WASAPI interfaces, used by the capture thread only
     IMMDeviceEnumerator* deviceEnumerator_ = nullptr;
     IMMDevice* device_ = nullptr;
     IAudioClient* audioClient_ = nullptr;
     IAudioCaptureClient* captureClient_ = nullptr;
     WAVEFORMATEX* mixFormat_ = nullptr;
     SampleType sampleType_ = SAMPLE_FLOAT;
+    std::vector<float> out_;
     char lastError_[256] = {};
     bool preferHFP_ = false;
+    bool com_ = false;
 
-    // Capture thread, used by the emulation thread only
-    HANDLE thread_ = nullptr;
-    HANDLE stopEvent_ = nullptr;
-    DWORD lastStart_ = 0;
-
-    // Both threads
-    std::atomic<DWORD> lastRequest_{0};
-    std::atomic<bool> threadDone_{true};
-    std::mutex mutex_; // for the rest
-    std::vector<float> ring_;
-    uint64_t written_ = 0;       // frames written since the microphone was opened
-    unsigned int session_ = 0;   // number of the opening
-    unsigned int rate_ = 0;      // 0: not open
-
-    void Start();
-    static DWORD WINAPI ThreadProc(LPVOID param);
-    void Run();
-    void CaptureLoop();
     void Write(const BYTE* data, size_t frames, bool silent);
     bool InitializeDevice();
     void ReleaseDevice();
     void SetError(const char* format, ...);
 };
 
-static MicrophoneInput* microphone = nullptr;
+MicBackend* MIC_CreateBackend() {
+    return new MicBackendWASAPI();
+}
 
-void MicrophoneInput::SetError(const char* format, ...) {
+void MicBackendWASAPI::SetError(const char* format, ...) {
     va_list args;
     va_start(args, format);
     vsnprintf(lastError_, sizeof(lastError_), format, args);
     va_end(args);
 }
 
-bool MicrophoneInput::InitializeDevice() {
+bool MicBackendWASAPI::InitializeDevice() {
     HRESULT hr;
 
 
@@ -350,7 +280,7 @@ bool MicrophoneInput::InitializeDevice() {
     return true;
 }
 
-void MicrophoneInput::ReleaseDevice() {
+void MicBackendWASAPI::ReleaseDevice() {
     if (captureClient_) {
         captureClient_->Release();
         captureClient_ = nullptr;
@@ -372,45 +302,9 @@ void MicrophoneInput::ReleaseDevice() {
     }
 }
 
-/* called by the emulation when a card records and no thread runs */
-void MicrophoneInput::Start() {
-    const DWORD now = GetTickCount();
+bool MicBackendWASAPI::Open(unsigned int& rate, std::string& error) {
+    com_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
 
-    // not again and again when the microphone can not be opened
-    if (lastStart_ != 0 && now - lastStart_ < CAPTURE_IDLE_CLOSE_MS) return;
-    lastStart_ = now ? now : 1;
-
-    Stop();
-    preferHFP_ = static_cast<Section_prop*>(control->GetSection("sblaster"))->Get_bool("prefer hfp");
-    stopEvent_ = CreateEvent(nullptr, TRUE, FALSE, nullptr);
-    if (!stopEvent_) return;
-    threadDone_ = false;
-    thread_ = CreateThread(nullptr, 0, ThreadProc, this, 0, nullptr);
-    if (!thread_) threadDone_ = true;
-}
-
-void MicrophoneInput::Stop() {
-    if (thread_) {
-        SetEvent(stopEvent_);
-        WaitForSingleObject(thread_, INFINITE);
-        CloseHandle(thread_);
-        thread_ = nullptr;
-    }
-    if (stopEvent_) {
-        CloseHandle(stopEvent_);
-        stopEvent_ = nullptr;
-    }
-}
-
-DWORD WINAPI MicrophoneInput::ThreadProc(LPVOID param) {
-    static_cast<MicrophoneInput*>(param)->Run();
-    return 0;
-}
-
-void MicrophoneInput::Run() {
-    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-
-    lastError_[0] = 0;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
         __uuidof(IMMDeviceEnumerator), (void**)&deviceEnumerator_);
     if (FAILED(hr)) {
@@ -418,74 +312,62 @@ void MicrophoneInput::Run() {
     }
     else if (InitializeDevice()) {
         hr = audioClient_->Start();
-        if (FAILED(hr)) {
-            SetError("Failed to start audio client: 0x%08X", (unsigned int)hr);
+        if (SUCCEEDED(hr)) {
+            rate = mixFormat_->nSamplesPerSec;
+            return true;
         }
-        else {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                ring_.assign(CAPTURE_RING_FRAMES * 2u, 0.0f);
-                written_ = 0;
-                session_++;
-                rate_ = mixFormat_->nSamplesPerSec;
-            }
-            CaptureLoop();
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                rate_ = 0;
-            }
-            audioClient_->Stop();
-            LOG_MSG("mic_input: microphone closed");
-        }
+        SetError("Failed to start audio client: 0x%08X", (unsigned int)hr);
     }
-    if (lastError_[0]) LOG_MSG("mic_input: %s", lastError_);
+    error = lastError_;
+    return false;
+}
 
+void MicBackendWASAPI::Close() {
+    if (audioClient_) audioClient_->Stop();
     ReleaseDevice();
     if (deviceEnumerator_) {
         deviceEnumerator_->Release();
         deviceEnumerator_ = nullptr;
     }
-    if (SUCCEEDED(com)) CoUninitialize();
-    threadDone_ = true;
+    if (com_) CoUninitialize();
 }
 
-void MicrophoneInput::CaptureLoop() {
-    // process every 10 ms, until stopped or no card records
-    while (WaitForSingleObject(stopEvent_, 10) != WAIT_OBJECT_0 &&
-           GetTickCount() - lastRequest_ < CAPTURE_IDLE_CLOSE_MS) {
-        UINT32 packetLength = 0;
-        HRESULT hr = captureClient_->GetNextPacketSize(&packetLength);
+bool MicBackendWASAPI::Capture(std::string& error) {
+    Sleep(10);
 
-        while (SUCCEEDED(hr) && packetLength > 0) {
-            BYTE* data = nullptr;
-            UINT32 numFrames = 0;
-            DWORD flags = 0;
+    UINT32 packetLength = 0;
+    HRESULT hr = captureClient_->GetNextPacketSize(&packetLength);
 
-            hr = captureClient_->GetBuffer(&data, &numFrames, &flags, nullptr, nullptr);
-            if (FAILED(hr)) break;
-            Write(data, numFrames, (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data);
-            captureClient_->ReleaseBuffer(numFrames);
-            hr = captureClient_->GetNextPacketSize(&packetLength);
-        }
+    while (SUCCEEDED(hr) && packetLength > 0) {
+        BYTE* data = nullptr;
+        UINT32 numFrames = 0;
+        DWORD flags = 0;
 
-        if (FAILED(hr)) { // unplugged, or its format was changed: opened again at the next request
-            SetError("Capture failed: 0x%08X", (unsigned int)hr);
-            break;
-        }
+        hr = captureClient_->GetBuffer(&data, &numFrames, &flags, nullptr, nullptr);
+        if (FAILED(hr)) break;
+        Write(data, numFrames, (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data);
+        captureClient_->ReleaseBuffer(numFrames);
+        hr = captureClient_->GetNextPacketSize(&packetLength);
     }
+
+    if (FAILED(hr)) { // unplugged, or its format was changed
+        SetError("Capture failed: 0x%08X", (unsigned int)hr);
+        error = lastError_;
+        return false;
+    }
+    return true;
 }
 
-/* frames of the device's format to the ring, as float stereo */
-void MicrophoneInput::Write(const BYTE* data, size_t frames, bool silent) {
+/* frames of the device's format as float stereo */
+void MicBackendWASAPI::Write(const BYTE* data, size_t frames, bool silent) {
     const size_t align = mixFormat_->nBlockAlign;
     const size_t size = mixFormat_->wBitsPerSample / 8u;
-    const unsigned int channels = mixFormat_->nChannels >= 2 ? 2 : 1;
+    unsigned int channels = mixFormat_->nChannels >= 2 ? 2 : 1;
 
-    std::lock_guard<std::mutex> lock(mutex_);
+    out_.assign(frames * 2u, 0.0f);
+    if (silent) channels = 0;
     for (size_t i = 0; i < frames; i++) {
-        float* out = &ring_[(size_t)(written_++ & (CAPTURE_RING_FRAMES - 1u)) * 2u];
-        out[0] = out[1] = 0.0f;
-        if (silent) continue;
+        float* out = &out_[i * 2u];
         for (unsigned int c = 0; c < channels; c++) {
             const BYTE* p = data + i * align + c * size;
             int32_t v = 0;
@@ -499,106 +381,7 @@ void MicrophoneInput::Write(const BYTE* data, size_t frames, bool silent) {
         }
         if (channels == 1) out[1] = out[0];
     }
+    MIC_Captured(out_.data(), frames);
 }
 
-void MicrophoneInput::Generate(MicClient& client, uint8_t* buffer, size_t bytes,
-                               double sampleRate, bool stereo, bool signed16bit) {
-    const size_t channels = stereo ? 2 : 1;
-    const size_t frames = bytes / (channels * (signed16bit ? 2 : 1));
-
-    lastRequest_ = GetTickCount();
-    if (threadDone_) Start();
-
-    std::lock_guard<std::mutex> lock(mutex_);
-    double step = 1.0;
-
-    if (rate_ == 0 || sampleRate <= 0.0) {
-        client.waiting = true;
-        client.last[0] = client.last[1] = 0.0f;
-    }
-    else {
-        step = (double)rate_ / sampleRate;
-        if (client.session != session_) {
-            client = MicClient();
-            client.session = session_;
-        }
-
-        // the input frames of this call, and how far behind the newest sound to be
-        const uint64_t want = (uint64_t)((double)frames * step) + 3u;
-        const uint64_t delay = std::min<uint64_t>((uint64_t)rate_ * CAPTURE_DELAY_MS / 1000u + want, CAPTURE_RING_FRAMES);
-        const uint64_t most = std::min<uint64_t>((uint64_t)rate_ * CAPTURE_MAX_DELAY_MS / 1000u + want, CAPTURE_RING_FRAMES);
-        const uint64_t behind = written_ > client.frame ? written_ - client.frame : 0;
-        if (behind > most) {
-            // old sound: from before this recording, or the emulation is slower than real time
-            client.frame = written_ - delay;
-            client.frac = 0.0;
-            client.waiting = false;
-        }
-        else if (client.waiting && behind >= delay) {
-            client.waiting = false;
-        }
-    }
-
-    const uint64_t reach = (uint64_t)step + 2u; // input frames that one of the output can touch
-    for (size_t i = 0; i < frames; i++) {
-        if (!client.waiting && client.frame + reach > written_) client.waiting = true;
-        if (!client.waiting) {
-            for (unsigned int c = 0; c < 2; c++) {
-                if (step > 1.0) {
-                    // a lower rate: the average of the input from frac to frac + step, or high notes come back as low ones
-                    double sum = 0.0, from = client.frac;
-                    const double to = client.frac + step;
-                    for (uint64_t k = 0; from < to; k++) {
-                        const double end = std::min((double)k + 1.0, to);
-                        if (end <= from) continue;
-                        sum += ring_[(size_t)((client.frame + k) & (CAPTURE_RING_FRAMES - 1u)) * 2u + c] * (end - from);
-                        from = end;
-                    }
-                    client.last[c] = (float)(sum / step);
-                }
-                else {
-                    const float a = ring_[(size_t)(client.frame & (CAPTURE_RING_FRAMES - 1u)) * 2u + c];
-                    const float b = ring_[(size_t)((client.frame + 1u) & (CAPTURE_RING_FRAMES - 1u)) * 2u + c];
-                    client.last[c] = a + (b - a) * (float)client.frac;
-                }
-            }
-            client.frac += step;
-            const uint64_t skip = (uint64_t)client.frac;
-            client.frame += skip;
-            client.frac -= (double)skip;
-        }
-
-        // else the last sample goes on, that makes no click
-        const float v[2] = { stereo ? client.last[0] : (client.last[0] + client.last[1]) * 0.5f, client.last[1] };
-        for (size_t c = 0; c < channels; c++) {
-            const float x = std::max(-1.0f, std::min(1.0f, v[c]));
-            if (signed16bit) {
-                const int16_t w = (int16_t)(x * 32767.0f);
-                memcpy(buffer + (i * channels + c) * 2u, &w, 2);
-            }
-            else buffer[i * channels + c] = (uint8_t)(x * 127.0f + 128.0f);
-        }
-    }
-}
-
-void MIC_GenerateInput(MicClient& client, uint8_t* buffer, size_t bytes,
-                       double sampleRate, bool stereo, bool signed16bit) {
-    if (!microphone) microphone = new MicrophoneInput();
-    microphone->Generate(client, buffer, bytes, sampleRate, stereo, signed16bit);
-}
-
-void MIC_Shutdown() {
-    delete microphone;
-    microphone = nullptr;
-}
-
-#else // no microphone on this host
-
-void MIC_GenerateInput(MicClient&, uint8_t* buffer, size_t bytes, double, bool, bool signed16bit) {
-    memset(buffer, signed16bit ? 0 : 0x80, bytes);
-}
-
-void MIC_Shutdown() {
-}
-
-#endif // C_HOST_MICROPHONE
+#endif // MIC_WASAPI

@@ -34,7 +34,7 @@
 #include "pic.h"
 #include "logging.h"
 #include "mixer.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 
 static int cs4231_vols_7bits[128];
 static bool cs4231_vols_ready = false;

@@ -1,9 +1,14 @@
 Next version:
+  - [AI] Linux and macOS: "recording source=microphone" records from the
+    host's microphone too, with SDL1 and SDL2 builds. Linux: the default
+    recording device of ALSA, on a desktop the one chosen in the sound
+    settings. macOS: the default input device; the system asks for
+    permission at the first recording.
   - [AI] Sound menu: "Record from the microphone" (checkbox) and
     "Recording source" (silence, hiss, 1 kHz tone, microphone). They set
     "recording source" of all cards that have it and work while the
-    guest records. The microphone is there in 64-bit MinGW and in Visual
-    C++ Windows builds only.
+    guest records. The microphone is greyed out in builds without it:
+    HX-DOS, 32-bit MinGW, and Linux without ALSA.
   - [AI] Recording from the host's microphone: right pitch, no gaps and
     no old sound at the start, with all cards that have a "recording
     source" setting. 16-bit and stereo recordings of the Sound Blaster

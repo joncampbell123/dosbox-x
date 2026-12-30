@@ -4335,7 +4335,7 @@ void DOSBOX_SetupConfigSections(void) {
 
 			Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
 			Pstring->Set_values(sb_recording_sources);
-			Pstring->Set_help("Audio source to use when guest is recording audio. Options: silence, hiss, 1khz tone, or microphone (that of the host, Windows builds only).");
+			Pstring->Set_help("Audio source to use when guest is recording audio. Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 			Pstring->SetBasic(true);
 
             Pbool = secprop->Add_bool("prefer hfp", Property::Changeable::WhenIdle, false);
@@ -4723,7 +4723,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
     Pstring->Set_values(sb_recording_sources);
-    Pstring->Set_help("Audio source for the GF1 sampling input when the guest records with the Gravis Ultrasound (including SBOS). Options: silence, hiss, 1khz tone, or microphone (that of the host, Windows builds only).");
+    Pstring->Set_help("Audio source for the GF1 sampling input when the guest records with the Gravis Ultrasound (including SBOS). Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
     Pstring->SetBasic(true);
 
     Pstring = secprop->Add_string("irq hack",Property::Changeable::WhenIdle,"none");
@@ -4793,7 +4793,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->SetBasic(true);
     Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
     Pstring->Set_values(sb_recording_sources);
-    Pstring->Set_help("Audio source for the codec's line and microphone inputs when the guest records with the Windows Sound System. Options: silence, hiss, 1khz tone, or microphone (that of the host, Windows builds only).");
+    Pstring->Set_help("Audio source for the codec's line and microphone inputs when the guest records with the Windows Sound System. Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
     Pstring->SetBasic(true);
 
     secprop = control->AddSection_prop("audiopci",&Null_Init,true);
@@ -4844,7 +4844,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(sb_recording_sources);
     Pstring->SetBasic(true);
     Pstring->Set_help("Audio source for the card's AC'97 codec input when the guest records (Wave In) or monitors it.\n"
-                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, Windows builds only).");
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("ac97",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
@@ -4872,7 +4872,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(sb_recording_sources);
     Pstring->SetBasic(true);
     Pstring->Set_help("Audio source for the codec's microphone and line inputs when the guest records.\n"
-                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, Windows builds only).");
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("hdaudio",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
@@ -4898,7 +4898,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(sb_recording_sources);
     Pstring->SetBasic(true);
     Pstring->Set_help("Audio source for the line input and the microphone when the guest records.\n"
-                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, Windows builds only).");
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("imfc", &Null_Init, Property::Changeable::WhenIdle);
     Pbool = secprop->Add_bool("imfc", Property::Changeable::WhenIdle, false);

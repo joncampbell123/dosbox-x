@@ -93,7 +93,7 @@
 #include "sb16_csp.h"
 using namespace std;
 
-#include "mic_input_win32.h"
+#include "mic_input.h"
 
 #define MAX_CARDS 2
 

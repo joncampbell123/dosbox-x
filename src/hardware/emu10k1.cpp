@@ -62,7 +62,7 @@
 #include <algorithm>
 
 #include "dosbox.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 #include "inout.h"
 #include "pic.h"
 #include "setup.h"

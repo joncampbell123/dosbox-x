@@ -17,7 +17,7 @@
 #include "mixer.h"
 #include "setup.h"
 #include "control.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 #include "cs4231.h"
 
 static const int wss_dma[4] = { 0, 0, 1, 3 };

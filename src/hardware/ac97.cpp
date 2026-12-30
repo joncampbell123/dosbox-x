@@ -67,7 +67,7 @@
 #include "paging.h"
 #include "pci_bus.h"
 #include "logging.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 
 Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
 

@@ -37,7 +37,7 @@
 #include "usb.h"
 #include "../dos/drives.h"
 #include "../ints/int10.h"
-#include "../hardware/mic_input_win32.h"
+#include "../hardware/mic_input.h"
 #include "paging.h"
 #include "voodoo.h"
 #include "../libs/tinyfiledialogs/tinyfiledialogs.h"

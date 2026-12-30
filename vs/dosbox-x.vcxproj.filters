@@ -1863,6 +1863,15 @@
     <ClCompile Include="..\src\builtin\ipsmake.cpp">
       <Filter>Sources\builtin</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\mic_input.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\mic_input_alsa.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\mic_input_coreaudio.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\mic_input_win32.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -2976,7 +2985,7 @@
     <ClInclude Include="..\src\cpu\dynamic_alloc_common.h">
       <Filter>Sources\cpu</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\hardware\mic_input_win32.h">
+    <ClInclude Include="..\src\hardware\mic_input.h">
       <Filter>Sources\hardware</Filter>
     </ClInclude>
     <ClInclude Include="..\src\output\output_direct3d11.h">
