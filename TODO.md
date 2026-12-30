@@ -3656,8 +3656,10 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
   CL stays that of the disk: with 18 MS-DOS 5.0 does not format 720 KB disks, also not with
   /F:720. No setting for the type: nobody needed another one so far.
   Tested 2026-12-29: XP SP2 Setup (Recovery Console, reading) with and without ACPI, Windows
-  98, FORMAT of MS-DOS 5.0, 3.21 and 4.0; test src/tools/floppytype. FORMAT of MS-DOS 3.3 hung
-  in the test setup (input from a file, CTTY COM1), also before the change: not looked into.
+  98, FORMAT of MS-DOS 5.0, 3.21, 3.30, 4.0 and Compaq 3.31; test src/tools/floppytype.
+  FORMAT.COM on decomp-001/DOS/3.3-msdos/bin-image/disk1.ima is damaged and hangs (see the
+  Knowledge.md there), use another copy. That of Zenith 3.30 Plus cannot write the boot sector
+  on Microsoft's 3.30: it uses INT 26h with CX=FFFFh, which that version does not have.
 - [x] Windows 98, one of the two "Standard IDE/ESDI Hard Disk Controller" entries has code 10: not ACPI, but
   `int13fakev86io=false` in [ide, primary], which was the default until 2026-12-28. Windows 95 the same.
 - With its own IDE driver Windows 98 copies files more slowly than through the BIOS (30 MB: dynamic_x86 45 against 35 s,
