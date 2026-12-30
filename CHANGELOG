@@ -1,4 +1,8 @@
 Next version:
+  - [AI] BIOS: After the Pause key, any letter, digit or the space bar
+    lets the program go on. Keys that the DOS keyboard layout translates
+    did not (E, U, I, O, A and space with the US layout, more with
+    others).
   - [AI] BIOS: The first read of a floppy disk image that was mounted
     when DOS was running already took 17 seconds instead of one, because
     of a wrong motor start time in the disk parameter table for an empty

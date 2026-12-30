@@ -7,3 +7,12 @@ read, IRQ 1 comes when it is enabled with a byte waiting, a keyboard reset
 answers FAh, AAh and nothing else, and command D3h (write to the mouse output
 buffer) takes one byte only (skipped without a mouse port). No key has to be
 pressed. Prints PASS or FAIL for each check. It has not run on a real machine.
+
+# PAUSEKEY: the end of the Pause key's wait
+
+`pausekey.asm` (DOS, `nasm -f bin -o PAUSEKEY.COM pausekey.asm`) sends the end of the
+Pause key's scan code to the BIOS and then one of 54 keys: each has to end the wait,
+must not be entered itself, and the next key has to be. No key has to be pressed. Prints
+the scan codes of the keys that fail and FAIL, or PASS, after about 20 seconds. Run it with
+several layouts (`keyboardlayout=us`, `gr` and `fr` in `[dos]`): until 2026-12-30 the keys
+that the layout translates did not end the wait. It has not run on a real machine.

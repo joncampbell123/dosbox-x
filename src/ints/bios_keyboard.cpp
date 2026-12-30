@@ -630,7 +630,8 @@ static Bitu IRQ1_Handler(void) {
     flags2&=~(0x40+0x20);//remove numlock/capslock pressed (hack for sdl only reporting states)
 #endif
 #if !defined(OSFREE)
-    if (DOS_LayoutKey(scancode,flags1,flags2,flags3)) {
+    /* not after the Pause key: the key that ends the pause is not entered, and only the code below ends it */
+    if (!(flags2&8) && DOS_LayoutKey(scancode,flags1,flags2,flags3)) {
         if (!(scancode & 0x80)) PASDriver_Key((uint8_t)scancode);
         return CBRET_NONE;
     }
