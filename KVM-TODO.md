@@ -1006,8 +1006,11 @@ throttles the guest by duty cycle.
       failed), as expected if Windows uses the page right after it maps it
       again, without an exit in between.
     - Not tested: an image patched with patcher9x under load.
-- [ ] Linux 6.18 (pentium_iii, ACPI 2.0c, 256 MB, type=bt948 with a CD-ROM), 2026-12-29: 1 start printed nothing on the serial
-  console in 60 s (kernel with loglevel=1, so the test program had not got to its first line). It stopped before the driver of
-  the SCSI card used its ports; 1814 HLT, 9100 reads of port 61h, 9120 of the ACPI timer. Not seen in 175 other starts.
-  - Not the cause: INT3. The one that is counted is Linux's self-test (in most starts it runs on the emulated core), and
-    1562 of them at code that Linux was patching (sched_schedstats switched all the time) were passed on correctly.
+- [ ] Linux 6.18 measures its TSC too high on a busy host (up to 11.4 GHz instead of 3.99), and its clock and waits are then
+  up to three times too slow. Found as a start that printed nothing in 60 s (pentium_iii, ACPI 2.0c, 256 MB, type=bt948),
+  2026-12-29. It does not hang, and the SCSI card has nothing to do with it: a memory dump of two such starts has the messages.
+  - The guest's TSC is the host's and goes on while the emulated time falls behind it. Linux compares it with the PIT and the
+    ACPI timer.
+  - 6 machines on 2 host CPUs: 2 of 16 starts measured 8.9 and 9.2 GHz. 3 or 20 machines on all 16: 0 of 144. Series with 4 to
+    8 machines: 1 of 2052 starts too slow. With all kernel messages on the serial port 3.4 to 4.1 GHz, also on an idle host.
+  - Not the cause: INT3 (the one that is counted is Linux's self-test).
