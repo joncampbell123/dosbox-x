@@ -1,4 +1,7 @@
 Next version:
+  - [AI] KVM core: with a low fixed cycle count, programs that access
+    I/O ports or call DOS all the time got only a part of their cycles.
+    They run up to several times faster now.
   - [AI] Windows: recording from the host's microphone also works in the
     32-bit MinGW builds, except those for Windows 9x and HX-DOS. It
     needs Windows Vista or later.

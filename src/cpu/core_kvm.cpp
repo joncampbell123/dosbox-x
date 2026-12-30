@@ -162,6 +162,7 @@ static struct {
 	double		masked_since = 0;
 
 	uint64_t	exit_guest = 0;	/* running average of the guest time of a short KVM_RUN, as capped (see KVM_Overhead()) */
+	int64_t		exit_credit = 0; /* KVM host time: nanoseconds (0 or less) that quicker exits left for slower ones, with fixed cycles (see KVM_Overhead()) */
 
 	/* statistics, logged when DOSBox-X exits */
 	uint64_t	runs = 0,io = 0,mmio = 0,x87s = 0,coalesced = 0,callbacks = 0,int3 = 0,hlt = 0,windows = 0,slices = 0,puts = 0,gets = 0,emulated = 0;
@@ -1490,11 +1491,30 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 	 * so that a guest that does more between its exits gets there within a few dozen exits.
 	 * KVM host time: nanoseconds. */
 	uint64_t ran = std::min(elapsed - std::min(elapsed,overhead),max_ran);
+	if (CPU_CycleAutoAdjust) kvm.exit_credit = 0;
 	if (i >= 0 && i != 3 && kvm.last_exit_cost != 0 && elapsed < 4u * kvm.last_exit_cost) {
+		/* With fixed cycles an emulated millisecond may have only a few microseconds for the guest,
+		 * and charging the exits that took longer than the estimate, while a quicker one took
+		 * nothing off, cost the guest most of them: it got a fraction of its cycles. So quicker
+		 * exits pay for slower ones, up to 20 us. Not at cycles=max, where the cycles follow what the
+		 * host can do. KVM host time: nanoseconds. */
+		if (!CPU_CycleAutoAdjust) {
+			const int64_t left = (int64_t)std::min(elapsed,max_ran) - (int64_t)overhead + kvm.exit_credit;
+			kvm.exit_credit = std::max(std::min(left,(int64_t)0),(int64_t)-20000);
+			ran = (uint64_t)std::max(left,(int64_t)0);
+		}
 		const uint64_t cap = 2u * kvm.exit_guest + 200u;
 		ran = std::min(ran,cap);
 		if (ran >= kvm.exit_guest) kvm.exit_guest += (ran - kvm.exit_guest) / 16u;
 		else kvm.exit_guest -= (kvm.exit_guest - ran) / 16u;
+	}
+	/* The slice timer ended a KVM_RUN that queued writes: the way into the guest and out again (about
+	 * half of what a port I/O exit costs) was charged to the guest. With fixed cycles again, see
+	 * above. KVM host time: nanoseconds. */
+	if (!CPU_CycleAutoAdjust && r < 0 && KVM_QueuedWrites() != 0) {
+		const uint64_t cost = overhead + kvm.exit_cost[0].avg / 2u;
+		const uint64_t most = std::min(elapsed,max_ran);
+		ran = std::min(ran,most - std::min(most,cost));
 	}
 	overhead = elapsed - ran;
 
