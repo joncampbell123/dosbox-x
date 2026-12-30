@@ -1018,7 +1018,7 @@ throttles the guest by duty cycle.
     off, never back to before the guest was left), and while the guest polls a port the time that the host ran something
     else counts as emulated time. The TSC alone was not enough: the host takes the CPU away within a KVM_RUN. All starts under
     overload finish, but still measure 2.6 to 6.1 GHz at worst. Quake, FastDoom, Windows 95, 98 and 10 are as fast as before.
-- [ ] Windows 98 (the test image, not patched with patcher9x) stopped at an empty desktop in 1 of 62 starts, both with and
-  without `KVM_FollowTSC()` (2026-12-29): no icons, the mouse pointer is there, and Windows is idle (APM "CPU idle", interrupts
-  on). Perhaps the missing TLB flush of Windows 9x again (1 of 35 starts before, see above). A saved state with its disk image:
-  ~/.cache/dosbox-x-ai-kvm-tools/w98/empty-desktop.
+- [x] Windows 98 (the test image, not patched with patcher9x) stopped at an empty desktop in 1 of 62 starts, both with and
+  without `KVM_FollowTSC()` (2026-12-29). Most likely the known crash of Explorer from the Windows 9x TLB bug, about 1% of the
+  starts, see TODO.md: in a saved state Explorer had ended (its task was freed, no icons), while the other tasks of Windows
+  waited. What ended it was not to be seen any more.
