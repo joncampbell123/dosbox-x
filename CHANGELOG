@@ -1,4 +1,13 @@
 Next version:
+  - [AI] AudioPCI: the guest can record what the card plays, from "Wave"
+    and "Synthesizer" with the ES1370, and from the stereo or mono mix
+    ("Sum" on Windows 2000) with the ES1371 and ES1373. Ensoniq's
+    Windows driver for the ES1370 records the playback together with the
+    microphone unless only the microphone is selected, like on the card.
+  - [AI] AudioPCI ES1371 and ES1373: recording from the microphone input
+    is no longer much too loud on Windows 2000. The microphone boost of
+    the codec works, and "recording source" is taken as a microphone's
+    level at that input.
   - [AI] AudioPCI: the volumes, mutes and switches of the ES1370's mixer
     chip (AK4531) work now, for playback and for recording from the
     microphone and line inputs. Before, the volume control of the guest

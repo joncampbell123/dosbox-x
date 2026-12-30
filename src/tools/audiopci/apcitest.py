@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--type TYPE] [--record 8|16] [--mixer] [--driver DIR]
-            [--savestate] [--keep]
+"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--type TYPE] [--record 8|16] [--mixer] [--loop]
+            [--driver DIR] [--savestate] [--keep]
 
 Ensoniq AudioPCI test: runs aptest.c in DOSBox-X with [audiopci] type=es1370 (or es1371, es1373) and the
 integration device on. The program finds the card through the PCI BIOS, checks the power-on registers, plays a 16 bit
@@ -22,6 +22,8 @@ must end with IRQ 5, auto-init DMA, and the MPU-401 reset and UART mode. Passes 
           --driver is for the ES1370)
 --record  record the 1 kHz tone of "recording source", in 8 bit mono or 16 bit stereo, instead of silence
 --mixer   the volumes, mutes, switches and the reset of the AK4531 mixer (ES1370 only), for playback and recording
+--loop    record what the card plays itself: DAC1 and DAC2 through the mixer of the ES1370, or the stereo and mono
+          mix of the ES1371 and ES1373, together with the recording source
 --savestate  save a state 1 s into the playback (through the debugger's control channel, mcp_server),
           let it run 1 s more, then load the state and run on: the program must still pass, with the
           interrupts after the load coming at the restored rates. Needs a DOSBox-X built with the debugger.
@@ -178,12 +180,15 @@ def main():
     ap.add_argument('--type', default='es1370', choices=['es1370', 'es1371', 'es1373'])
     ap.add_argument('--record', type=int, choices=[8, 16])
     ap.add_argument('--mixer', action='store_true')
+    ap.add_argument('--loop', action='store_true')
     ap.add_argument('--savestate', action='store_true')
     ap.add_argument('--keep', action='store_true')
     args = ap.parse_args()
     if args.savestate and args.driver: sys.exit('--savestate is for the plain test, not --driver')
     if args.mixer and (args.type != 'es1370' or args.driver or args.record or args.savestate):
         sys.exit('--mixer is a test of its own, for the ES1370')
+    if args.loop and (args.mixer or args.driver or args.record or args.savestate):
+        sys.exit('--loop is a test of its own')
     if not os.path.exists(args.dosbox):
         sys.exit('no DOSBox-X binary at %s (--dosbox)' % args.dosbox)
     if args.driver:
@@ -210,7 +215,7 @@ def main():
             if args.exe: shutil.copy(args.exe, os.path.join(work, 'aptest.exe'))
             else: build(work)
             dos = ''
-            run = 'aptest%s\n' % (' mixer' if args.mixer else {None: '', 8: ' tone', 16: ' tone16'}[args.record])
+            run = 'aptest%s\n' % (' mixer' if args.mixer else ' loop' if args.loop else {None: '', 8: ' tone', 16: ' tone16'}[args.record])
         cap = os.path.join(work, 'capture')
         os.mkdir(cap)
         conf = os.path.join(work, 'test.conf')
@@ -222,13 +227,14 @@ def main():
             ss_thread.start()
         with open(conf, 'w') as f:
             f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=svga_s3\nmemsize=16\nenable pci bus=true\n'
-                    '%scaptures=%s\n[cpu]\ncycles=max\nintegration device=true\n[mixer]\nrate=44100\n%s'
+                    '%scaptures=%s\n[cpu]\ncycles=%s\nintegration device=true\n[mixer]\nrate=44100\n%s'
                     '[audiopci]\ntype=%s\nrecording source=%s\n[autoexec]\nmount c "%s"\nc:\n%sexit\n'
-                    % (os.path.join(work, 'dosbox.log'), extra, cap, dos, args.type,
-                       '1khz tone' if args.record or args.mixer else 'silence', work, run))
+                    % (os.path.join(work, 'dosbox.log'), extra, cap,
+                       'fixed 200000' if args.loop else 'max', dos, args.type,
+                       '1khz tone' if args.record or args.mixer or args.loop else 'silence', work, run))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.out'), 'w') as out:
-            subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60',
+            subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '100' if args.loop else '60',
                             '-conf', conf], env=env, stdout=out, stderr=subprocess.STDOUT, timeout=120,
                            preexec_fn=limit_memory if os.name == 'posix' else None)
 
@@ -250,7 +256,8 @@ def main():
         if args.savestate and (not ss_result or ss_result[-1] != 'ok'): ok = False
 
         wavs = glob.glob(os.path.join(cap, '*.wav'))
-        if not wavs:
+        if args.loop: pass      # the program checks the recording, there is no capture
+        elif not wavs:
             print('no WAV capture')
             ok = False
         else:

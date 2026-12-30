@@ -59,7 +59,7 @@
  * (5512.5, 11025, 22050, 44100 Hz), DAC2 at 1411200 / (PCLKDIV + 2) Hz. 8 bit samples are unsigned,
  * 16 bit samples signed; mono plays on both sides. The ADC records at the DAC2 rate (the codec clocks the
  * ADC from the DAC2 clock) into its buffer: "recording source" of the configuration is what the microphone
- * and the line input of the AK4531 hear, the other inputs are silent, and the DACs cannot be recorded. Each
+ * and the line input of the AK4531 hear, and it can record both DACs. The other inputs are silent. Each
  * channel counts the sample frames down from the sample count; past zero it sets its interrupt (if enabled) and
  * reloads, or stops in stop mode.
  *
@@ -81,8 +81,8 @@
  *   14h AC'97 codec: write PIRD (23, 1 = read), address (22-16), data (15-0); read RDY (31), WIP (30, never
  *       set), PORD, address, data. The codec is an AK4540 (vendor ID 414Bh 4D00h); its master and PCM
  *       out volumes and mutes apply to the output, record select (the microphone and the line input have
- *       the "recording source", all others are silent) and record gain to the ADC. The other registers
- *       are kept.
+ *       the "recording source", stereo and mono mix the DACs, all others are silent) and record gain to
+ *       the ADC. The other registers are kept.
  *   1Ch (ES1373) S/PDIF channel status, kept. The S/PDIF output itself is not emulated.
  *   Legacy events assert SERR# (the NMI) when the PCI command register enables SERR#: these chips have
  *       no SERR_DISABLE bit. */
@@ -173,6 +173,23 @@ struct AudioPCI_Channel {
 	int16_t		prev[2] = { 0, 0 };
 };
 
+/* What a DAC plays, for the ADC, which can record it. Frames are counted from the start (wr); rd is the place of the
+ * ADC, which follows behind the newest frame. Not in save states: a few milliseconds of sound. */
+#define APCI_TAP_FRAMES 16384u
+struct AudioPCI_Tap {
+	int16_t		buf[APCI_TAP_FRAMES][2];
+	int64_t		wr = APCI_TAP_FRAMES;
+	double		rd = 0.0;
+	AudioPCI_Tap() { memset(buf,0,sizeof(buf)); }
+	void put(int32_t l,int32_t r) {
+		int16_t *p = buf[(size_t)(wr++ & (int64_t)(APCI_TAP_FRAMES - 1u))];
+		p[0] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+		p[1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+	}
+	void begin(double frames,double rate);
+	void get(double step,double out[2]);
+};
+
 class AudioPCI {
 public:
 	AudioPCI_Model	model = APCI_ES1370;
@@ -202,6 +219,7 @@ public:
 	MixerObject	mixobj[2];
 
 	RecordingInput	rec_in;
+	AudioPCI_Tap	tap[2];		/* DAC1 and DAC2 */
 
 	uint16_t	base = 0;
 	unsigned int	irq = 11;
@@ -252,6 +270,7 @@ public:
 	bool ak4531_running(void) const { return (codec_reg[0x16] & 3u) == 3u; } /* not reset, not powered down */
 	double ak4531_gain(unsigned int reg) const;
 	double ak4531_out(unsigned int c,unsigned int side) const;
+	double tap_gain(unsigned int c,unsigned int side,unsigned int from) const;
 	void ak4531_input(int16_t *buf,unsigned int frames) const;
 	void ac97_reset(void);
 	void ac97_write(unsigned int reg,uint16_t v);
@@ -402,6 +421,7 @@ void AudioPCI::render(unsigned int c,Bitu len) {
 	static const uint32_t en[2] = { APCI_CTRL_DAC1_EN, APCI_CTRL_DAC2_EN };
 	static const uint32_t pause[2] = { APCI_SCTRL_P1_PAUSE, APCI_SCTRL_P2_PAUSE };
 	int16_t *out = (int16_t*)MixTemp;
+	const bool taped = (ctrl & APCI_CTRL_ADC_EN) != 0;
 	if (len > MIXER_BUFSIZE / 4u) len = MIXER_BUFSIZE / 4u;
 
 	const bool enabled = (ctrl & en[c]) != 0;
@@ -414,6 +434,7 @@ void AudioPCI::render(unsigned int c,Bitu len) {
 			/* a disabled channel plays zeros (DAC2 the last sample with P2_DAC_SEN, once stopped) */
 			h.last[0] = h.last[1] = 0;
 		}
+		if (taped) tap[c].put(h.last[0],h.last[1]);
 		for (unsigned int k=0;k < 2;k++) {
 			const int32_t v = ((int32_t)h.last[k] * g[k]) / 4096; /* up to +12 dB, fits in 32 bits */
 			out[i*2u+k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -463,6 +484,7 @@ void AudioPCI::render_src(unsigned int c,Bitu len) {
 	static const uint32_t en[2] = { APCI_CTRL_DAC1_EN, APCI_CTRL_DAC2_EN };
 	static const uint32_t pause[2] = { APCI_SCTRL_P1_PAUSE, APCI_SCTRL_P2_PAUSE };
 	int16_t *out = (int16_t*)MixTemp;
+	const bool taped = (ctrl & APCI_CTRL_ADC_EN) != 0;
 	if (len > MIXER_BUFSIZE / 4u) len = MIXER_BUFSIZE / 4u;
 
 	const bool enabled = (ctrl & en[c]) != 0;
@@ -470,6 +492,7 @@ void AudioPCI::render_src(unsigned int c,Bitu len) {
 	const bool src_run = !(src_reg & (1u << 22u)) && !(src_reg & (1u << (21u - c)));
 	const uint32_t step = src_step(c);
 	const int32_t gl = out_gain(c,0), gr = out_gain(c,1);
+	const int32_t sl = (int16_t)src_ram[c ? APCI_SRC_VOL_DAC2 : APCI_SRC_VOL_DAC1], sr = (int16_t)src_ram[(c ? APCI_SRC_VOL_DAC2 : APCI_SRC_VOL_DAC1) + 1];
 	for (Bitu i=0;i < len;i++) {
 		if (enabled && h.running && bus_ready(c) && src_run && !(sctrl & pause[c])) {
 			h.acc += step;
@@ -490,6 +513,7 @@ void AudioPCI::render_src(unsigned int c,Bitu len) {
 			const int32_t a = h.prev[k], b = h.last[k];
 			v[k] = a + (int32_t)(((int64_t)(b - a) * h.acc) / APCI_SRC_STEP_ONE);
 		}
+		if (taped) tap[c].put((v[0] * sl) / 4096,(v[1] * sr) / 4096);
 		int32_t l = (int32_t)(((int64_t)v[0] * gl) >> 12), r = (int32_t)(((int64_t)v[1] * gr) >> 12);
 		if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
 		if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
@@ -504,24 +528,94 @@ bool AudioPCI::adc_stopped(void) const {
 	return (ctrl & (ac97_model() ? (1u << 13u) : APCI_CTRL_ADC_STOP)) != 0;
 }
 
+/* the ADC is about to take the time of frames frames of the DAC, which plays rate frames per second: they are the newest
+ * ones, or a little older, as the DACs are not rendered in step with the ADC */
+void AudioPCI_Tap::begin(double frames,double rate) {
+	const double behind = (double)wr - rd, spare = rate / 500.0 + 2.0;
+	if (behind < frames + 1.0 || behind > frames + 8.0 * spare + 256.0) rd = (double)wr - frames - spare;
+	if (rd < 0.0 || rd < (double)wr - (double)APCI_TAP_FRAMES + 2.0) rd = (double)wr;
+}
+
+/* the average of the next step frames (at least one, between two frames) */
+void AudioPCI_Tap::get(double step,double out[2]) {
+	const int64_t i = (int64_t)rd;
+	const double f = rd - (double)i;
+	const int16_t *a = buf[(size_t)(i & (int64_t)(APCI_TAP_FRAMES - 1u))], *b = buf[(size_t)((i + 1) & (int64_t)(APCI_TAP_FRAMES - 1u))];
+	if (step <= 1.0) {
+		for (unsigned int s=0;s < 2;s++) out[s] = (double)a[s] + ((double)b[s] - (double)a[s]) * f;
+	}
+	else {
+		double left = step, at = rd;
+		out[0] = out[1] = 0.0;
+		while (left > 1e-9) {
+			const int64_t n = (int64_t)at;
+			double w = (double)(n + 1) - at;
+			if (w > left) w = left;
+			const int16_t *p = buf[(size_t)(n & (int64_t)(APCI_TAP_FRAMES - 1u))];
+			out[0] += (double)p[0] * w;
+			out[1] += (double)p[1] * w;
+			at = (w < left) ? (double)(n + 1) : at + w;
+			left -= w;
+		}
+		out[0] /= step;
+		out[1] /= step;
+	}
+	rd += step;
+}
+
+/* from side from of DAC c to side side of the ADC */
+double AudioPCI::tap_gain(unsigned int c,unsigned int side,unsigned int from) const {
+	if (!ac97_model()) {
+		if (!ak4531_running() || (codec_reg[0x18] & 1u)) return 0.0;
+		if (c == 0) return (codec_reg[0x12u + side] & (0x40u >> from)) ? ak4531_gain(0x04u + from) : 0.0;
+		return (side == from && (codec_reg[0x14u + side] & 0x04u)) ? ak4531_gain(0x02u + from) : 0.0;
+	}
+	/* record select 5 stereo mix, 6 mono mix: PCM out (18h) without the master volume */
+	const uint16_t pcm = ac97[0x18 / 2], gain = ac97[0x1C / 2];
+	const unsigned int sel = (ac97[0x1A / 2] >> (side ? 0u : 8u)) & 7u;
+	if ((pcm & 0x8000u) || (gain & 0x8000u) || (sel != 5 && sel != 6) || (sel == 5 && side != from)) return 0.0;
+	const double db = (8.0 - (double)((pcm >> (from ? 0u : 8u)) & 0x1Fu)) * 1.5 + (double)((gain >> (side ? 0u : 8u)) & 0xFu) * 1.5;
+	return pow(10.0,db / 20.0) * (sel == 6 ? 0.5 : 1.0);
+}
+
 /* what the ADC hears: frames stereo sample frames at rate Hz */
 void AudioPCI::record_input(int16_t *buf,unsigned int frames,double rate) {
 	REC_GenerateInput(rec_in,buf,frames,rate);
 	if (!ac97_model()) ak4531_input(buf,frames);
 	else {
-		/* record select 1Ah (0 microphone, 4 line in) and record gain 1Ch (mute, 0 to 22.5 dB), left in the high byte */
+		/* record select 1Ah (0 microphone, 4 line in) and record gain 1Ch (mute, 0 to 22.5 dB), left in the high byte.
+		 * The recording source is taken as 30 dB lower at the microphone input, as in ak4531_input(). The 20 dB boost
+		 * (0Eh bit 6) and 15 dB of record gain, the defaults of the Windows 2000 driver, make it 5 dB louder. */
 		for (unsigned int s=0;s < 2;s++) {
 			const unsigned int sh = s ? 0u : 8u;
 			const unsigned int sel = (ac97[0x1A/2] >> sh) & 7u;
 			const unsigned int db = (ac97[0x1C/2] >> sh) & 0xFu;
 			const bool on = !(ac97[0x1C/2] & 0x8000u) && (sel == 0 || sel == 4);
-			if (on && db == 0) continue;
-			const double g = on ? pow(10.0,1.5 * (double)db / 20.0) : 0.0;
+			if (on && db == 0 && sel == 4) continue;
+			const double level = (sel == 4) ? 0.0 : (ac97[0x0E/2] & 0x40u) ? -10.0 : -30.0;
+			const double g = on ? pow(10.0,(level + 1.5 * (double)db) / 20.0) : 0.0;
 			for (unsigned int i=0;i < frames;i++) {
 				const double v = (double)buf[i*2u+s] * g;
 				buf[i*2u+s] = (int16_t)(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
 			}
 		}
+	}
+	/* and the DACs */
+	double g[2][2][2];
+	bool any = false;
+	for (unsigned int c=0;c < 2;c++) for (unsigned int side=0;side < 2;side++) for (unsigned int from=0;from < 2;from++) {
+		g[c][side][from] = tap_gain(c,side,from);
+		if (g[c][side][from] != 0.0) any = true;
+	}
+	for (unsigned int i=0;i < frames;i++) {
+		double v[2] = { (double)buf[i*2u], (double)buf[i*2u+1u] };
+		for (unsigned int c=0;c < 2;c++) {
+			double t[2];
+			tap[c].get((double)ch[c].rate / rate,t);
+			for (unsigned int side=0;side < 2;side++) v[side] += t[0] * g[c][side][0] + t[1] * g[c][side][1];
+		}
+		if (any) for (unsigned int side=0;side < 2;side++)
+			buf[i*2u+side] = (int16_t)(v[side] > 32767.0 ? 32767.0 : v[side] < -32768.0 ? -32768.0 : floor(v[side] + 0.5));
 	}
 }
 
@@ -534,6 +628,7 @@ void AudioPCI::record_frames(Bitu frames,double rate) {
 	const unsigned int bps = ((fmt & 2u) ? 2u : 1u) * ((fmt & 1u) ? 2u : 1u);
 	const unsigned int chans = (fmt & 1u) ? 2u : 1u;
 	int16_t buf[256 * 2];
+	for (unsigned int c=0;c < 2;c++) tap[c].begin((double)frames * ch[c].rate / rate,(double)ch[c].rate);
 	for (Bitu i=0;i < frames && h.running && bus_ready(2);i++) {
 		const unsigned int n = (unsigned int)(i & 255u);
 		if (n == 0) record_input(buf,(unsigned int)((frames - i) < 256u ? (frames - i) : 256u),rate);
