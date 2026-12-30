@@ -5031,6 +5031,21 @@ recording part of `GenerateDMASound()` in `src/hardware/sblaster.cpp`).
   one half period in each run, always the same one (`spktest.py --only pc98-opl`). Do this one
   after the fix above, whose fault is much larger and hides it.
 
+**PC-9801-86: "FIFO full" never comes** (part of 025c37117, `pcm86_ia466()` in
+`src/hardware/snd_pc98/cbus/pcm86io.c`).
+- Why: bit 7 of A466h is set if `realbuf` is at least `PCM86_REALBUFSIZE`. But the write to A46Ch
+  takes away 4 bytes as soon as `realbuf` reaches that number, so it is always lower when the guest
+  reads the status. A program that writes until the FIFO is full never stops, and overwrites the
+  sound that has not been played yet.
+- How: compare with `PCM86_LOGICALBUF` there. That is 32 KB, the size of the real FIFO; the bit
+  means that it is exactly full. Leave the limit in the write as it is: the buffer of the emulation
+  is larger, for programs that write more.
+- Test: play a tone with 16 bits, stereo and 11025 Hz, and write to A46Ch whenever bit 7 is clear.
+  On `main-ai` the tone could not be recognized before the change and was right after it.
+  `src/tools/pc98sound/pc98sound.py --only vol` there does this, but it also tests the volumes and
+  the mute of the board, which master does not have.
+- Compared with master at `31b1e62da` on 2026-12-30, not tried there.
+
 **HX-DOS version: the last bit of sound repeats at the exit** (1fe9658f2, `DIB_WaitDone()` in
 `vs/sdl/src/audio/windib/SDL_dibaudio.c`).
 - Why: SDL waits until its last two buffers are played. HX reports the second one as done only
