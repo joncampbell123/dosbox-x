@@ -2436,12 +2436,15 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - [x] (user, 2026-12-29) Linux and macOS, also with SDL1. Done in 177dee102 without SDL: ALSA's default device and a CoreAudio
   audio queue. Sound Blaster 16 and Pro, WSS and GUS checked with SDL1 builds and a 1000 Hz tone (Linux: a private
   PipeWire; macOS: made in a test copy at the pace of a virtual input).
-- [ ] Linux and macOS: test with a real microphone, an SDL2 build, AC'97, HD Audio and the Sound Blaster Live!. macOS: the
+- [x] Linux with SDL2 checked in the same way (2026-12-30), also with the ES1370, ES1371 and ES1373.
+- [ ] Linux and macOS: test with a real microphone, AC'97, HD Audio and the Sound Blaster Live!. macOS: an SDL2 build, the
   permission question of the app bundle (does the sound start after "Allow", or only at the next recording?), the menu,
   an input with two channels.
 - [ ] 32-bit MinGW builds have no microphone either (the WASAPI code is for Visual C++ and 64-bit MinGW).
-- [ ] The ES1370/ES1371/ES1373 always record silence: add a "recording source" setting. Pro AudioSpectrum and the PC-98
-  sound boards: find out if they record at all.
+- [x] The ES1370, ES1371 and ES1373 recorded silence only: "recording source" added in 65e355050 (apcitest.py --record).
+- [ ] ES1370/ES1371/ES1373: record with the Windows drivers. The AK4531 mixer of the ES1370 is not emulated, neither for
+  playback nor for recording. The ES1371/ES1373 record silence from "stereo mix" and the other inputs.
+- [ ] Pro AudioSpectrum and the PC-98 sound boards: find out if they record at all.
 
 # Sound Blaster 16 emulation
 
