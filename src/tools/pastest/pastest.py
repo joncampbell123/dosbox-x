@@ -16,6 +16,8 @@ The helpers are those of ../audiopci/apcitest.py.
 --levels     measure how loud FM music and digital sound are, on all three cards. They have to be the same on all of them,
              50% has to be less than 100%, and 0% silent.
 --record     record the 1 kHz tone of "recording source" with the PCM of the card, in all formats it has
+--mixer      record FM music, a CD, the PC speaker and "recording source" with different settings of the input mixer. Needs
+             genisoimage.
 --parts      the parts to run (default: functions device blocks keys)
 --set        more lines for [sblaster], separated by ;
 --keep       keep the work directory and print its path (it is deleted otherwise)
@@ -114,6 +116,31 @@ def recordings(d, card_type):
             if abs(level - 16384) > 330 or rest > (160 if bits == 8 else 33): good = False
     return good
 
+# record_mixer() in pastest.c: what is recorded, 1 = as loud as it is
+MIXES = (('as the driver starts', 1, 1, 1, 0), ('FM only', 1, 0, 0, 0), ('line input only', 0, 1, 0, 0), ('CD only', 0, 0, 1, 0),
+         ('microphone only', 0, 1, 0, 0), ('FM and CD at 50%', 0.5, 0, 0.5, 0), ('FM and CD on the output mixer', 0, 0, 0, 0),
+         ('FM only, the volume at 0', 1, 0, 0, 0), ('PC speaker only', 0, 0, 0, 1))
+
+def mixes(d, card_type):
+    good, rate = True, 1193180 / (1193180 // 22050 // 2 * 2)
+    for i, (what, fm, source, cd, speaker) in enumerate(MIXES):
+        name = find(d, 'mix%u.raw' % i)
+        if not name: print('FAIL no recording,', what); good = False; continue
+        with open(name, 'rb') as f: b = f.read()
+        s = array.array('h', b) if card_type == 'pas16' else [(x - 128) * 256 for x in b]
+        ok, text = True, []
+        for c, side in enumerate(('left', 'right')):
+            x = s[c::2][:4096]
+            # the speaker has a level of its own, and an own weakness: its sound is squeezed when a program reads the DMA counter
+            got = [ap.amplitude(x, f, rate) for f in (171.8, 1000, 2000, 600.2)]
+            for g, want in zip(got, (6075 * fm, 16384 * source, (8000, 4000)[c] * cd)):
+                if abs(g - want) > (want * 0.03 if want else 90): ok = False
+            if (got[3] < 2500) if speaker else (got[3] > 90): ok = False
+            text.append('%s: FM %.0f, source %.0f, CD %.0f, speaker %.0f' % (side, *got))
+        print('%s %s: %s' % ('ok  ' if ok else 'FAIL', what, '; '.join(text)))
+        good = good and ok
+    return good
+
 def savestate(a, work, load, card):
     """run 1 saves a state and loads it, run 2 is a new process that loads it"""
     good, levels, d, sav = True, [], work, os.path.join(work, 'test.sav')
@@ -183,6 +210,7 @@ def main():
     p.add_argument('--savestate', action='store_true')
     p.add_argument('--levels', action='store_true')
     p.add_argument('--record', action='store_true')
+    p.add_argument('--mixer', action='store_true')
     p.add_argument('--parts', nargs='*', default=['functions', 'device', 'blocks', 'keys'])
     p.add_argument('--timeout', type=int, default=60)
     p.add_argument('--keep', action='store_true')
@@ -205,9 +233,13 @@ def main():
         if a.record:
             a.parts = ['record']
             card += 'recording source=1khz tone\n'
+        if a.mixer:
+            a.parts = ['mixer %u' % ap.audio_cd(work)]
+            load += 'imgmount d "%s" -t cdrom\n' % os.path.join(work, 'cd.cue')
+            card += 'recording source=1khz tone\n'
         runs = []
         for part in a.parts:                    # all at once
-            d = os.path.join(work, part)
+            d = os.path.join(work, part.split()[0])
             os.mkdir(d)
             shutil.copy(os.path.join(work, 'pastest.exe'), d)
             if a.driver: shutil.copy(a.driver, os.path.join(d, 'MVSOUND.SYS'))
@@ -230,6 +262,7 @@ def main():
             print(log)
             if not log.rstrip().endswith('PASSED'): good = False
             if a.record and not recordings(d, a.type): good = False
+            if a.mixer and not mixes(d, a.type): good = False
     finally:
         if a.keep: print('work directory:', work)
         else: shutil.rmtree(work, ignore_errors=True)

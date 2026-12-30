@@ -5,6 +5,7 @@ Sound recording in PC-98 mode: runs pc98snd.c in DOSBox-X with the 1 kHz tone as
 those of ../audiopci/apcitest.py.
 
   86-*     the PCM part of the PC-9801-86 in different formats: pitch, level, noise, interrupts, speed
+  mix      the same with FM music and a CD, and different volumes for the recording (A466h). Needs genisoimage.
   over     the FIFO of the PC-9801-86 is not read: full, overflow, reset
   wss-*    the Windows Sound System of the later PC-9821 models, [wss] wss=true: capture and playback by DMA, with the
            IRQs and DMA channels it can have. The playback has to be in the output of DOSBox-X.
@@ -34,6 +35,7 @@ TESTS = {
     '86-8s': ('86 72 1', 8, True, 2, RATES[1], None, 'board86c'),
     '86-8m': ('86 52 4', 8, True, 1, RATES[4], None, 'auto'),
     '86-8k': ('86 32 5', 16, True, 2, RATES[5], None, 'board86'),
+    'mix': ('mix', 16, True, 2, RATES[1], None, 'board86'),
     'over': ('over', 0, True, 0, 0, None, 'board86'),
     'wss-12-1': ('wss 12 1 50', 16, False, 2, 22050, 'irq=12\ndma=1\n', 'auto'),
     'wss-3-0': ('wss 3 0 40', 16, False, 1, 22050, 'irq=3\ndma=0\n', 'auto'),
@@ -86,22 +88,45 @@ def state(ctl, d, log):
     except Exception as e:
         log.append('error: %s' % e)
 
+# mixer_86() in pc98snd.c: how loud FM, the recording source and the CD are
+MIXES = (('all', 1, 1, 1), ('FM only', 1, 0, 0), ('line input and CD', 0, 1, 1), ('FM 10/15, line and CD 5/15', 2 / 3, 1 / 3, 1 / 3),
+         ('nothing', 0, 0, 0))
+
+def mixes(d, log):
+    good = True
+    for i, (what, fm, source, cd) in reversed(list(enumerate(MIXES))):  # the first one is so loud that it is clipped
+        name = find(d, 'mix%d.raw' % i)
+        if not name: log.append('FAIL no recording, ' + what); good = False; continue
+        with open(name, 'rb') as f: s = samples(f.read(), 16, True, True)
+        ok, text = True, []
+        for c, side in enumerate(('left', 'right')):
+            got = [ap.amplitude(s[c::2][:4096], f, RATES[1]) for f in (300.04, 1000, 2000)]
+            for g, want in zip(got, (18765 * fm, 16384 * source, (8000, 4000)[c] * cd)):
+                if abs(g - want) > (want * (0.1 if i == 0 else 0.03) if want else 60): ok = False
+            text.append('%s: FM %.0f, source %.0f, CD %.0f' % (side, *got))
+        log.append('%s %s: %s' % ('ok  ' if ok else 'FAIL', what, '; '.join(text)))
+        good = good and ok
+    return good
+
 def run(a, work, name, result):
     args, bits, big, channels, rate, wss, board = TESTS[name]
     d = os.path.join(work, name)
     os.mkdir(d)
     shutil.copy(os.path.join(work, 'pc98snd.exe'), d)
     log, good, conf, raw = [], True, os.path.join(d, 'test.conf'), os.path.join(d, 'sound.raw')
-    sb = 'sbtype=none'
+    sb, cd = 'sbtype=none', ''
+    if name == 'mix':
+        args += ' %d' % ap.audio_cd(d)
+        cd = 'imgmount d "%s" -t cdrom\n' % os.path.join(d, 'cd.cue')
     if name.startswith('sb'):
         sb = 'sbtype=sb16\nsbbase=220\nirq=%s\ndma=%s\nhdma=%s\nrecording source=1khz tone' % ((args.split()[1],) + (args.split()[2],) * 2)
     ctl = ap.Control() if name == 'state' else None
     with open(conf, 'w') as f:
         f.write('[dosbox]\nmachine=pc98\nmemsize=8\n%s[cpu]\ncore=%s\ncycles=fixed 40000\n[mixer]\nrate=44100\n'
                 '[midi]\nmpu401=none\nmididevice=none\n[sblaster]\n%s\n'
-                '[pc98]\npc-98 fm board=%s\nrecording source=1khz tone\n%s[autoexec]\nmount c "%s"\nc:\npc98snd %s\nexit\n' %
+                '[pc98]\npc-98 fm board=%s\nrecording source=1khz tone\n%s[autoexec]\n%smount c "%s"\nc:\npc98snd %s\nexit\n' %
                 ('mcp_server=%d\ndebugger headless=true\n' % ctl.port if ctl else '', a.core, sb, board,
-                 '' if wss is None else '[wss]\nwss=true\nrecording source=1khz tone\n' + wss, d, args))
+                 '' if wss is None else '[wss]\nwss=true\nrecording source=1khz tone\n' + wss, cd, d, args))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE=raw, SDL_DISKAUDIODELAY='22')
     with open(os.path.join(d, 'dosbox.txt'), 'wb') as o:
         proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60'],
@@ -118,7 +143,8 @@ def run(a, work, name, result):
     text = open(text, errors='replace').read().rstrip() if text else '(no log)'
     if not text.endswith('PASSED') or log: good = False
     log.insert(0, text)
-    if bits:
+    if name == 'mix': good = mixes(d, log) and good
+    elif bits:
         rec = find(d, 'rec.raw')
         if rec:
             with open(rec, 'rb') as f: s = samples(f.read(), bits, big, signed=big)

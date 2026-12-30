@@ -29,6 +29,11 @@ static void IOOUTCALL pcm86_oa466(UINT port, REG8 val) {
 		pcm86.vol5 = (~val) & 15;
 		pcm86.volume = pcm86cfg.vol * pcm86.vol5;
 	}
+	else if ((val & 0xa0) == 0x20) {
+		/* 001b FM and 011b line input and CD, to the A/D converter */
+		sound_sync();
+		pcm86.recvol[(val >> 6) & 1] = (~val) & 15;
+	}
 	(void)port;
 }
 

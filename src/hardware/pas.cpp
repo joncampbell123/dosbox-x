@@ -35,10 +35,11 @@
  * in 86Box: B89h is 0x0801, F8Ah is 0x0C02, 1388h-138Bh (the 8253) is 0x1000-0x1003.
  *
  * Not emulated: the NCR 5380 SCSI port (reads 0FFh), MIDI input, bass/treble and the
- * CD/line/mic/speaker mixer inputs, and moving the OPL along with a relocated base.
+ * CD/line/mic/speaker inputs of the output mixer, and moving the OPL along with a relocated base.
  *
- * Recording (F8Ah bit 4 clear, not in 86Box) puts the "recording source" of [sblaster] into the
- * buffer, whatever the input mixer is set to. The other sources on the input mixer are not recorded.
+ * Recording (F8Ah bit 4 clear, not in 86Box) puts what is on the input mixer into the buffer, each source with
+ * its level there: FM, the CD, the PC speaker, on the PAS 16 the Sound Blaster, and the "recording source" of
+ * [sblaster] as the line input or the microphone, whichever is louder.
  */
 
 #include <math.h>
@@ -80,12 +81,13 @@ enum {
 };
 
 enum { LMC1982_ISELECT = 0, LMC1982_BASS = 2, LMC1982_TREBLE = 3, LMC1982_VOL_L = 4, LMC1982_VOL_R = 5, LMC1982_MODE = 6 };
-enum { LMC835_MODE = 0, LMC835_FM_L = 1, LMC835_IMIXER_L = 2, LMC835_PCM_L = 6, LMC835_FM_R = 8, LMC835_IMIXER_R = 9, LMC835_PCM_R = 0x0d };
+enum { LMC835_MODE = 0, LMC835_FM_L = 1, LMC835_IMIXER_L = 2, LMC835_EXT_L = 3, LMC835_INT_L = 4, LMC835_MIC_L = 5, LMC835_PCM_L = 6, LMC835_SPK_L = 7, LMC835_FM_R = 8, LMC835_IMIXER_R = 9, LMC835_PCM_R = 0x0d };
 enum { IM_1982_ADDR = 0, IM_1982_DATA = 1, IM_835_ADDR = 2, IM_835_DATA = 3 };
 
 /* MV508 (PAS 16) register indices: bit 4 = mixer input, 20h = left, 40h = right */
 enum { MV_MASTER_L = 0x21, MV_MASTER_R = 0x41, MV_FM_L = 0x30, MV_FM_R = 0x50,
        MV_IMIXER_L = 0x31, MV_IMIXER_R = 0x51,
+       MV_EXT_L = 0x32, MV_INT_L = 0x33, MV_MIC_L = 0x34, MV_SPK_L = 0x36, /* the right ones are 20h higher */
        MV_PCM_L = 0x35, MV_PCM_R = 0x55, MV_SB_L = 0x37, MV_SB_R = 0x57 };
 
 static const int pas_dmas[8]    = { 4, 1, 2, 3, 0, 5, 6, 7 };
@@ -154,6 +156,7 @@ struct PAS_State {
     unsigned int ticks = 0;
     uint16_t pcm_l = 0, pcm_r = 0;
     RecordingInput rec_in;
+    MixerTap tap_fm{"FM"}, tap_cd{"CDAUDIO"}, tap_spk{"SPKR"}, tap_sb{"SB"};
 
     PasCounter pit[3];
     pic_tickindex_t c0_start = 0;
@@ -222,6 +225,19 @@ static float PAS_LMC835Level(unsigned int reg) {
     return level * t[pas->lmc835[right ? LMC835_IMIXER_R : LMC835_IMIXER_L] & 0x3f];
 }
 
+/* The level of a source on the input mixer, for the A/D converter: 0 if it is on the output mixer. mv and lmc are the
+ * registers for the left side. */
+static float PAS_InputLevel(unsigned int mv, unsigned int lmc, unsigned int side) {
+    if (!pas->use_mixer) return (mv == MV_SPK_L || mv == MV_SB_L) ? 0.0f : 1.0f;
+    if (pas->type == PAS_16) {
+        const unsigned int reg = mv + side * 0x20;
+        return pas->mv_input[reg] ? mv508_att_2db_5bit[pas->mv_regs[1][reg] & 0x1f] / 32767.0f : 0.0f;
+    }
+    if (lmc == 0) return 0.0f; /* the Sound Blaster has no input on the LMC835 */
+    const uint8_t v = pas->lmc835[lmc + side * 7];
+    return (v & 0x40) ? lmc835_level[(pas->lmc835[LMC835_MODE] & (side ? 0x08 : 0x20)) ? 1 : 0][v & 0x3f] : 0.0f;
+}
+
 static void PAS_ApplyMixer(void) {
     if (!pas->use_mixer) return;
 
@@ -277,6 +293,15 @@ static void PAS_ResetMixer(void) {
     memset(pas->mv_input, 0, sizeof(pas->mv_input));
     for (unsigned int i = 0x30; i <= 0x37; i++) pas->mv_regs[0][i] = pas->mv_regs[0][i + 0x20] = 0x1f;
     pas->mv_regs[2][MV_MASTER_L] = pas->mv_regs[2][MV_MASTER_R] = 0x3f;
+
+    /* FM, line and CD on the input mixer, as MVSOUND.SYS has them, so that they can be recorded without it */
+    for (unsigned int side = 0; side < 2; side++) {
+        for (const unsigned int reg : { MV_FM_L, MV_EXT_L, MV_INT_L }) {
+            pas->mv_regs[1][reg + side * 0x20] = 0x1f;
+            pas->mv_input[reg + side * 0x20] = true;
+        }
+        for (const unsigned int reg : { LMC835_FM_L, LMC835_EXT_L, LMC835_INT_L }) pas->lmc835[reg + side * 7] |= 0x40;
+    }
 
     PAS_ApplyMixer();
 }
@@ -396,11 +421,20 @@ static double PAS_ClockHz(void) {
     return (double)PIT_TICK_RATE_IBM;
 }
 
+/* what this card can record from the other channels of the mixer */
+static void PAS_EnableTaps(bool on) {
+    pas->tap_fm.Enable(on);
+    pas->tap_cd.Enable(on);
+    pas->tap_spk.Enable(on);
+    pas->tap_sb.Enable(on && pas->type == PAS_16);
+}
+
 /* The PCM channel runs at the timer 0 rate and its callback clocks the card, so the
  * channel only exists while the card is actually fetching samples. */
 static void PAS_UpdateChannel(void) {
     if (!PAS_Running()) {
         pas->chan->Enable(false);
+        PAS_EnableTaps(false);
         return;
     }
 
@@ -562,6 +596,35 @@ static void PAS_Tick(const int16_t *in) {
     if (pas->irq_ena & INT_SAMP) PAS_RaiseIRQ();
 }
 
+/* what the A/D converter hears: n frames (up to 512) */
+static void PAS_RecordInput(int16_t (*in)[2], Bitu n, double rate) {
+    float sum[512][2], t[512][2];
+
+    REC_GenerateInput(pas->rec_in, &in[0][0], (unsigned int)n, rate);
+    for (unsigned int side = 0; side < 2; side++) {
+        const float line = PAS_InputLevel(MV_EXT_L, LMC835_EXT_L, side), mic = PAS_InputLevel(MV_MIC_L, LMC835_MIC_L, side);
+        for (Bitu i = 0; i < n; i++) sum[i][side] = (float)in[i][side] * (line > mic ? line : mic);
+    }
+
+    const MixerChannel *cd = MIXER_FindChannel("CDAUDIO"); /* the scale of this one is the volume of the drive */
+    const struct { MixerTap &tap; unsigned int mv, lmc; float scale[2]; } from[4] = {
+        { pas->tap_fm, MV_FM_L, LMC835_FM_L, { pas->fm_scale, pas->fm_scale } },
+        { pas->tap_cd, MV_INT_L, LMC835_INT_L, { cd ? cd->scale[0] : 0.0f, cd ? cd->scale[1] : 0.0f } },
+        { pas->tap_spk, MV_SPK_L, LMC835_SPK_L, { 1.0f, 1.0f } },
+        { pas->tap_sb, MV_SB_L, 0, { 1.0f, 1.0f } }
+    };
+    for (const auto &f : from) {
+        const float l = f.scale[0] * PAS_InputLevel(f.mv, f.lmc, 0), r = f.scale[1] * PAS_InputLevel(f.mv, f.lmc, 1);
+        if (l == 0.0f && r == 0.0f) continue;
+        f.tap.Read(t, n, rate);
+        for (Bitu i = 0; i < n; i++) { sum[i][0] += t[i][0] * l; sum[i][1] += t[i][1] * r; }
+    }
+    for (Bitu i = 0; i < n; i++) for (unsigned int side = 0; side < 2; side++) {
+        const float v = floorf(sum[i][side] + 0.5f);
+        in[i][side] = v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : (int16_t)v;
+    }
+}
+
 static void PAS_CallBack(Bitu len) {
     int16_t buf[512][2], in[512][2];
     const unsigned int ticks_per_frame = PAS_CompatStereo() ? 2 : 1;
@@ -569,7 +632,8 @@ static void PAS_CallBack(Bitu len) {
     while (len > 0) {
         const Bitu n = len < 512 ? len : 512;
         const bool rec = PAS_Running() && PAS_Recording();
-        if (rec) REC_GenerateInput(pas->rec_in, &in[0][0], n, PAS_ClockHz() / pas->pit[0].reload / ticks_per_frame);
+        PAS_EnableTaps(rec);
+        if (rec) PAS_RecordInput(in, n, PAS_ClockHz() / pas->pit[0].reload / ticks_per_frame);
         for (Bitu i = 0; i < n; i++) {
             if (PAS_Running())
                 for (unsigned int t = 0; t < ticks_per_frame; t++) PAS_Tick(rec ? in[i] : nullptr);

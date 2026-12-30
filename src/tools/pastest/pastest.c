@@ -728,7 +728,27 @@ static const u8 page_port[8] = { 0x87,0x83,0x81,0x82,0x8F,0x8B,0x89,0x8A };
 
 #define REC_SIZE	16384U
 
-static void record(unsigned bits,unsigned channels) {
+/* ---- the CD, for the recording of the input mixer: a tone in an audio track */
+
+#pragma pack(push,1)
+static struct { u8 len,unit,command; u16 status; u8 reserved[8]; u8 mode; u32 start,count; } cd_request;
+#pragma pack(pop)
+
+static int cd_command(u8 command,u32 start) {
+	union REGS r;
+	struct SREGS s;
+
+	memset(&cd_request,0,sizeof(cd_request));
+	cd_request.len = sizeof(cd_request); cd_request.command = command;
+	cd_request.start = start; cd_request.count = 75UL * 60;
+	segread(&s);
+	r.x.ax = 0x1510; r.x.cx = 3;
+	s.es = FP_SEG((void far*)&cd_request); r.x.bx = FP_OFF((void far*)&cd_request);
+	int86x(0x2F,&r,&r,&s);
+	return !(cd_request.status & 0x8000);
+}
+
+static void record(unsigned bits,unsigned channels,const char *name) {
 	u8 far *mem = (u8 far*)_fmalloc(REC_SIZE * 2 + 16);
 	const u8 vec = (u8)(irq < 8 ? 8 + irq : 0x68 + irq);
 	const u16 mask_port = irq < 8 ? 0x21 : 0xA1;
@@ -736,7 +756,7 @@ static void record(unsigned bits,unsigned channels) {
 	const u16 count = dma < 4 ? REC_SIZE : REC_SIZE / 2,count_port = dma < 4 ? dma * 2 + 1 : 0xC2 + (dma & 3) * 4;
 	const u16 ms = (u16)(REC_SIZE / 2 * 1000UL / (22096UL * channels * (bits / 8)));
 	const u16 rate = 1193180UL / 22050;
-	char name[16];
+	char name2[16];
 	u32 lin;
 	u8 old_mask;
 	unsigned i,left;
@@ -796,8 +816,52 @@ static void record(unsigned bits,unsigned channels) {
 	out("info %u bit, %u channels: %u of %u transfers left after half of the time, %u interrupts",bits,channels,left,count,irqs);
 	check(left > count / 20 * 8 && left < count / 20 * 12,"speed of the recording");
 	check(irqs == 4 || irqs == 5,"interrupts of the recording");
-	sprintf(name,"REC%u_%u.RAW",bits,channels);
+	if (name == NULL) { sprintf(name2,"REC%u_%u.RAW",bits,channels); name = name2; }
 	if (_dos_creat(name,0,&file) == 0) { _dos_write(file,mem,REC_SIZE,&i); _dos_close(file); }
+}
+
+/* FM music, the CD, the PC speaker and the recording source with different settings of the mixer. The runner knows the steps too. */
+static void record_mixer(u32 cd_start) {
+	static const struct { u8 fm,ext,cd,mic,spk,out; } step[] = {
+		{ 100,100,100,0,0,0 },		/* as after the start of the driver */
+		{ 100,0,0,0,0,0 },
+		{ 0,100,0,0,0,0 },
+		{ 0,0,100,0,0,0 },
+		{ 0,0,0,100,0,0 },
+		{ 50,0,50,0,0,0 },
+		{ 100,0,100,0,0,1 },		/* FM and CD on the output mixer */
+		{ 100,0,0,0,0,2 },		/* the volume at 0 */
+		{ 0,0,0,0,100,0 },
+	};
+	char name[16];
+	unsigned i,s;
+
+	check(cd_command(0x84,cd_start),"the CD plays");
+	func(F_SETVOLUME,100,0x44,0); func(F_SETVOLUME,100,0x45,0);
+	opl(1,0x20);
+	opl(0x20,0x21); opl(0x40,0x3F); opl(0x60,0xF0); opl(0x80,0x00);	/* only the second operator is heard */
+	opl(0x23,0x21); opl(0x43,0x00); opl(0x63,0xF0); opl(0x83,0x00);
+	opl(0xC0,0x30);
+	opl(0xA0,0xC5); opl(0xB0,0x20 | (3 << 2) | 1);
+	outp(0x43,0xB6); outp(0x42,(u8)1988); outp(0x42,1988 >> 8);	/* 600 Hz */
+	outp(0x61,inp(0x61) | 3);
+	for (i=0;i < sizeof(step) / sizeof(step[0]);i++) {
+		for (s=0;s <= 7;s += 7) {
+			const u16 mixer = step[i].out == 1 ? OUTPUT_MIXER : INPUT_MIXER;
+			func(F_SETMIXER,step[i].fm,mixer,1 + s);
+			func(F_SETMIXER,step[i].ext,INPUT_MIXER,3 + s);
+			func(F_SETMIXER,step[i].cd,mixer,4 + s);
+			func(F_SETMIXER,step[i].mic,INPUT_MIXER,5 + s);
+			func(F_SETMIXER,step[i].spk,INPUT_MIXER,7 + s);
+		}
+		func(F_SETVOLUME,step[i].out == 2 ? 0 : 100,0x44,0); func(F_SETVOLUME,step[i].out == 2 ? 0 : 100,0x45,0);
+		delay(50);
+		sprintf(name,"MIX%u.RAW",i);
+		record(type == 3 ? 16 : 8,2,name);
+	}
+	outp(0x61,inp(0x61) & ~3);
+	opl(0xB0,0);
+	cd_command(0x85,0);
 }
 
 static void play(int state_test) {
@@ -870,7 +934,8 @@ static void play(int state_test) {
 	check(i >= 9 && i <= 12,"sound with the IRQ and DMA channel of the driver");
 }
 
-/* no argument: all, D: the device, F: functions and sound, B: binary commands, K: keys, L: levels, R: recording. S: save state, W: wait for a state to be loaded, both for the
+/* no argument: all, D: the device, F: functions and sound, B: binary commands, K: keys, L: levels, R: recording,
+ * M <sector>: recording what is on the input mixer, with the audio track of the CD from there. S: save state, W: wait for a state to be loaded, both for the
  * runner. */
 int main(int argc,char **argv) {
 	const char part = argc > 1 ? argv[1][0] & 0xDF : 0;
@@ -892,7 +957,8 @@ int main(int argc,char **argv) {
 	if (int2f()) {
 		initial("info at the start");
 		if (part == 'L') { fm_levels(); both(6,0); play(2); }
-		if (part == 'R') { record(8,1); record(8,2); if (type == 3) { record(16,1); record(16,2); } }
+		if (part == 'R') { record(8,1,NULL); record(8,2,NULL); if (type == 3) { record(16,1,NULL); record(16,2,NULL); } }
+		if (part == 'M') record_mixer(strtoul(argv[2],NULL,10));
 		if (part == 'B' || part == 0) blocks();
 		if (part == 'K' || part == 0) keys();
 		if (part == 'D' || part == 0) device();

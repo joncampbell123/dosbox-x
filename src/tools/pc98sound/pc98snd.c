@@ -1,6 +1,7 @@
 /* pc98snd.c: sound recording on the PC-98, for pc98sound.py
  *
  *   pc98snd 86 <A46Ah format in hex> <rate code>    the PCM part of the PC-9801-86, interrupts of the FIFO
+ *   pc98snd mix <sector>                            the same with FM music and the audio track of the CD from there
  *   pc98snd over                                    the same without reading: FIFO full, overflow, reset
  *   pc98snd wss <irq> <dma> <format in hex>         the CS4231 of the later PC-9821 models: capture and playback by DMA
  *   pc98snd sb <irq> <dma> <bits> <channels> [old]  the PC-98 Sound Blaster 16 at D2h: recording and playback by DMA,
@@ -134,6 +135,61 @@ static void board_86(u8 format,u8 rate) {
 	check(irqs == SIZE / block && lost == 0,"interrupts");
 	check(t > expected / 20 * 19 && t < expected / 20 * 21,"speed");
 	save();
+}
+
+/* ---- the CD, for the recording of the input mixer: a tone in an audio track */
+
+#pragma pack(push,1)
+static struct { u8 len,unit,command; u16 status; u8 reserved[8]; u8 mode; u32 start,count; } cd_request;
+#pragma pack(pop)
+
+static int cd_command(u8 command,u32 start) {
+	union REGS r;
+	struct SREGS s;
+
+	memset(&cd_request,0,sizeof(cd_request));
+	cd_request.len = sizeof(cd_request); cd_request.command = command;
+	cd_request.start = start; cd_request.count = 75UL * 60;
+	segread(&s);
+	r.x.ax = 0x1510; r.x.cx = 3;
+	s.es = FP_SEG((void far*)&cd_request); r.x.bx = FP_OFF((void far*)&cd_request);
+	int86x(0x2F,&r,&r,&s);
+	return !(cd_request.status & 0x8000);
+}
+
+static void opn(u8 reg,u8 v) {
+	while (inp(0x188) & 0x80) ;
+	outp(0x188,reg);
+	while (inp(0x188) & 0x80) ;
+	outp(0x18A,v);
+}
+
+/* FM music, the CD and the recording source with different volumes. The runner knows the steps too. */
+static void mixer_86(u32 cd_start) {
+	static const u8 step[][2] = { { 0,0 },{ 0,15 },{ 15,0 },{ 5,10 },{ 15,15 } };	/* A466h, 0 is the loudest */
+	unsigned i,n;
+	char name[16];
+	int file;
+
+	check(cd_command(0x84,cd_start),"the CD plays");
+	outp(0xA460,inp(0xA460) | 1);
+	opn(0x29,0x80); opn(0xB0,0x07); opn(0xB4,0xC0);
+	for (i=0x30;i < 0x3E;i += 4) {
+		opn(i,1); opn(i + 0x10,i == 0x30 ? 0 : 0x7F); opn(i + 0x20,0x1F); opn(i + 0x30,0); opn(i + 0x40,0); opn(i + 0x50,0x0F);
+		opn(i + 0x60,0);
+	}
+	opn(0xA4,(4 << 3) | 2); opn(0xA0,0xC5);
+	opn(0x28,0x10);
+	for (i=0;i < sizeof(step) / sizeof(step[0]);i++) {
+		outp(0xA466,0x20 | step[i][0]); outp(0xA466,0x60 | step[i][1]);
+		wait_ms(50);
+		pos = 0; irqs = 0;
+		board_86(0x32,1);
+		sprintf(name,"MIX%u.RAW",i);
+		if (_dos_creat(name,0,&file) == 0) { _dos_write(file,mem,SIZE,&n); _dos_close(file); }
+	}
+	opn(0x28,0);
+	cd_command(0x85,0);
 }
 
 static void overflow_86(void) {
@@ -404,6 +460,7 @@ int main(int argc,char **argv) {
 	if ((lin & 0xFFFF) > 0x10000UL - SIZE) mem = (u8 far*)MK_FP(FP_SEG(mem) + (u16)((0x10000UL - (lin & 0xFFFF) + 15) >> 4),FP_OFF(mem));
 	_fmemset(mem,0x55,SIZE);
 	if (!strcmp(what,"over")) overflow_86();
+	else if (!strcmp(what,"mix")) mixer_86(strtoul(argv[2],NULL,10));
 	else if (!strcmp(what,"state")) test_state();
 	else if (!strcmp(what,"wss")) test_wss(atoi(argv[2]),atoi(argv[3]),(u8)strtoul(argv[4],NULL,16));
 	else if (!strcmp(what,"sb")) test_sb(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]),argc > 6);

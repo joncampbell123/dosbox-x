@@ -1,4 +1,11 @@
 Next version:
+  - [AI] Pro AudioSpectrum: recording takes the sources that the guest
+    has put on the input mixer, with their levels: FM music, the CD, the
+    PC speaker and, as the line input or microphone, "recording source".
+    Before, only "recording source" was recorded, always at full level.
+  - [AI] PC-98: the PCM part of the PC-9801-86 can record FM music and
+    the CD too, with the volumes that the guest sets for them and for
+    the line input.
   - [AI] AudioPCI: the guest can record what the card plays, from "Wave"
     and "Synthesizer" with the ES1370, and from the stereo or mono mix
     ("Sum" on Windows 2000) with the ES1371 and ES1373. Ensoniq's

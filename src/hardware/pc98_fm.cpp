@@ -202,6 +202,7 @@ extern "C" void pc98_fm_dosbox_fmtimer_clearevent(unsigned int n) {
 // recording with the PCM part of the PC-9801-86: "recording source" of [pc98]
 
 static RecordingInput pc98_rec_in;
+static MixerTap pc98_tap_fm("PC-98"), pc98_tap_cd("CDAUDIO");
 
 static void PC98_FM_OnPropChange(Section *sec) {
     pc98_rec_in.source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
@@ -217,6 +218,16 @@ static void pc98_record(unsigned int s) {
     while (due >= 1.0) {
         const unsigned int n = due < 512.0 ? (unsigned int)due : 512u;
         REC_GenerateInput(pc98_rec_in, in, n, rate);
+        /* A466h: the volume of the FM sound, and of the line input and the CD together. Linear, like that of the PCM */
+        float fm[512][2], cdda[512][2];
+        const float vfm = pcm86.recvol[0] / 15.0f, vline = pcm86.recvol[1] / 15.0f;
+        const MixerChannel *cd = MIXER_FindChannel("CDAUDIO"); // its scale is the volume of the drive
+        pc98_tap_fm.Read(fm, n, rate);
+        pc98_tap_cd.Read(cdda, n, rate);
+        for (unsigned int i=0;i < n;i++) for (unsigned int c=0;c < 2;c++) {
+            const float v = floorf(((float)in[i*2+c] + (cd ? cdda[i][c] * cd->scale[c] : 0.0f)) * vline + fm[i][c] * vfm + 0.5f);
+            in[i*2+c] = v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : (int16_t)v;
+        }
         pcm86rec_put(in, n);
         due -= n;
     }
@@ -254,8 +265,11 @@ static void pc98_mix_CallBack(Bitu len) {
 #if !defined(OSFREE)
     SINT32 start = pcm86.realbuf;
 #endif
+    const bool rec = PCM86_RECORDING && (pcm86.fifo & 0x80);
+    pc98_tap_fm.Enable(rec);
+    pc98_tap_cd.Enable(rec);
     if (!PCM86_RECORDING) pcm86gen_getpcm(NULL, (SINT32*)MixTemp, s);
-    else if (pcm86.fifo & 0x80) pc98_record(s);
+    else if (rec) pc98_record(s);
 #if !defined(OSFREE)
 	avsdrv_check_size(start - pcm86.realbuf);
 #endif

@@ -87,6 +87,35 @@ def check_mixer(left, right, rate):
             'silent' if g < 0.0002 else '%.1f dB' % (20 * math.log10(g)) for g in got[k:k + 2]) for k in (0, 2))))
     return ok
 
+def audio_cd(work):
+    """cd.cue in work: an audio track of 40 s, 2000 Hz with an amplitude of 8000 on the left and 4000 on the right. Returns
+    a sector in it. Needs genisoimage for the data track."""
+    import array
+    src, data = os.path.join(work, 'cdfiles'), os.path.join(work, 'data.bin')
+    os.mkdir(src)
+    with open(os.path.join(src, 'A.TXT'), 'w') as f: f.write('A')
+    subprocess.run(['genisoimage', '-quiet', '-V', 'TONE', '-o', data, src], check=True)
+    a = array.array('h')
+    for i in range(441):        # 20 periods
+        v = math.sin(2 * math.pi * 2000 * i / 44100)
+        a.extend((round(8000 * v), round(4000 * v)))
+    if sys.byteorder != 'little': a.byteswap()
+    with open(os.path.join(work, 'audio.bin'), 'wb') as f: f.write(a.tobytes() * 4000)
+    with open(os.path.join(work, 'cd.cue'), 'w') as f:
+        f.write('FILE "data.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n'
+                'FILE "audio.bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n')
+    return os.path.getsize(data) // 2048 + 10
+
+def amplitude(samples, freq, rate):
+    """of the sine wave of about this frequency (0.5 %), other sounds do not matter"""
+    n, best = len(samples), 0.0
+    w = [s * (0.5 - 0.5 * math.cos(2 * math.pi * i / n)) for i, s in enumerate(samples)]
+    for k in range(-2, 3):
+        step = 2 * math.pi * freq * (1 + k * 0.0025) / rate
+        best = max(best, math.hypot(sum(x * math.cos(step * i) for i, x in enumerate(w)),
+                                    sum(x * math.sin(step * i) for i, x in enumerate(w))) * 4 / n)
+    return best
+
 def limit_memory():
     try:
         import resource

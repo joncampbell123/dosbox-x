@@ -40,6 +40,8 @@ void pcm86gen_setvol(UINT vol) {
 void pcm86_reset(void) {
 
 	ZeroMemory(&pcm86, sizeof(pcm86));
+	/* The state after a reset is not known, a program that does not set them can record everything */
+	pcm86.recvol[0] = pcm86.recvol[1] = 15;
 	pcm86.fifosize = 0x80;
 	pcm86.dactrl = 0x32;
 	pcm86.stepmask = (1 << 2) - 1;
