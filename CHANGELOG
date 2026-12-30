@@ -1,4 +1,9 @@
 Next version:
+  - [AI] AudioPCI: the volumes, mutes and switches of the ES1370's mixer
+    chip (AK4531) work now, for playback and for recording from the
+    microphone and line inputs. Before, the volume control of the guest
+    did nothing. Like on the card, a program that does not set up the
+    mixer is silent.
   - [AI] Sound Blaster 16: full duplex. A guest can play and record at
     the same time, one with the 8-bit and the other with the 16-bit DMA
     channel, as Creative's drivers for Windows 98 do. Before, the second

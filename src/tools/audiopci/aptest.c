@@ -17,11 +17,14 @@
  *     as the record gain of the codec is muted
  *   - with the DOSBox-X integration device (port 28h) the playback is captured to a WAV file, which
  *     apcitest.py checks
+ *   - "aptest mixer", ES1370 with recording source=1khz tone: the AK4531 mixer. DAC1 and DAC2 play all the time while
+ *     the volumes, switches and the reset of the mixer change in steps of STEP_TICKS; apcitest.py checks the levels in the
+ *     WAV file. The recording is checked here.
  *
  * Writes APTEST.LOG (PASSED or FAILED on the last line).
  *
  * Build (Open Watcom): wcl -bt=dos -ml -3 aptest.c (386 instructions for the 32 bit I/O)
- * Run: aptest [tone | tone16] */
+ * Run: aptest [tone | tone16 | mixer] */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,6 +142,113 @@ static void src_adc_rate(unsigned long rate) {
 	src_write(0x6D,n << 8);
 }
 
+/* AK4531 codec of the ES1370 through 10h */
+static void ak(unsigned reg,unsigned val) {
+	outpw(base + 0x10,(reg << 8) | val);
+}
+
+/* out of the reset, both DACs at 0 dB on their own sides, recording from the microphone at 0 dB */
+static void ak_setup(void) {
+	ak(0x16,0x00); ak(0x16,0x03); ak(0x17,0x00);
+	ak(0x00,0x00); ak(0x01,0x00);			/* master 0 dB */
+	ak(0x02,0x06); ak(0x03,0x06);			/* voice (DAC2) 0 dB */
+	ak(0x04,0x06); ak(0x05,0x06);			/* FM (DAC1) 0 dB */
+	ak(0x10,0x60); ak(0x11,0x0C);
+	ak(0x19,0x01);					/* with the 30 dB amplifier */
+	ak(0x0E,0x06); ak(0x12,0x01); ak(0x13,0x01);
+}
+
+static void ticks(unsigned n) {
+	volatile unsigned long far *bios = (volatile unsigned long far *)MK_FP(0x40,0x6C);
+	const unsigned long start = *bios;
+	while (*bios - start < n);
+}
+
+/* The steps of the playback part, a list of register and value; 0FFh ends a step. Every step takes STEP_TICKS timer
+ * ticks. MIXER_STEPS in apcitest.py has the levels to expect. */
+#define STEP_TICKS	4
+#define END		0xFF
+static const unsigned char steps[] = {
+	END,						/* as ak_setup() leaves it */
+	0x10,0x00, END,					/* FM switches off */
+	0x10,0x40, 0x11,0x04, END,			/* FM left, voice right */
+	0x10,0x60, 0x11,0x0C, 0x00,0x03, 0x01,0x0A, END,	/* master -6 and -20 dB */
+	0x00,0x00, 0x01,0x1F, END,			/* 0 and -62 dB */
+	0x01,0x00, 0x02,0x03, 0x03,0x00, END,		/* voice +6 and +12 dB */
+	0x02,0x0B, 0x03,0x1F, 0x04,0x10, 0x05,0x06, END,	/* voice -10 and -50 dB, FM -20 and 0 dB */
+	0x02,0x06, 0x03,0x06, 0x04,0x06, 0x00,0x80, END,	/* master left muted */
+	0x00,0x00, 0x03,0x86, 0x04,0x86, END,		/* voice right and FM left muted */
+	0x03,0x06, 0x04,0x06, 0x16,0x01, END,		/* powered down */
+	0x16,0x03, END,					/* and up: as before */
+	0x16,0x02, 0x00,0x00, 0x01,0x00, END,		/* reset: silent, writes ignored */
+	0x16,0x03, 0x02,0x06, 0x03,0x06, 0x11,0x0C, END,	/* still silent, the master is muted */
+	0x00,0x00, 0x01,0x00, END			/* DAC2 only */
+};
+
+/* level of the 1 kHz tone on both sides of the newest 441 frames of a 16 bit stereo recording at 22050 Hz */
+static void rec_level(const short far *adc,double amp[2]) {
+	const unsigned frames = ADC_BYTES / 4u, n = 441u;
+	unsigned pos, i, s;
+	outpd(base + 0x0C,0x0D);
+	pos = (unsigned)(inpd(base + 0x34) >> 16);
+	for (s = 0; s < 2; s++) {
+		double re = 0, im = 0;
+		for (i = 0; i < n; i++) {
+			const double w = 2.0 * 3.14159265358979 * 1000.0 * i / 22050.0;
+			const double x = adc[((pos + frames - n - 8u + i) % frames) * 2u + s] / 32768.0;
+			re += x * cos(w); im += x * sin(w);
+		}
+		amp[s] = sqrt(re * re + im * im) * 2.0 / n;
+	}
+}
+
+/* the settings of the input mixer, the levels they give, for a source with 0.5 on both sides */
+struct rec_step { const char *what; unsigned char w[16]; double l,r; };
+static const struct rec_step rec_steps[] = {
+	{ "microphone 0 dB",		{ END }, 0.5, 0.5 },
+	{ "microphone -10 dB",		{ 0x0E,0x0B, END }, 0.15811, 0.15811 },
+	{ "microphone muted",		{ 0x0E,0x86, END }, 0, 0 },
+	{ "past its volume",		{ 0x14,0x80, END }, 0.5, 0 },
+	{ "microphone left only",	{ 0x14,0x00, 0x0E,0x06, 0x13,0x00, END }, 0.5, 0 },
+	{ "without the amplifier",	{ 0x19,0x00, 0x13,0x01, END }, 0.015811, 0.015811 },
+	{ "line muted",			{ 0x12,0x10, 0x13,0x08, END }, 0, 0 },
+	{ "line 0 and -20 dB",		{ 0x08,0x06, 0x09,0x10, END }, 0.5, 0.05 },
+	{ "line, sides exchanged",	{ 0x12,0x08, 0x13,0x10, END }, 0.05, 0.5 },
+	{ "AINL/AINR pins",		{ 0x18,0x01, END }, 0, 0 },
+	{ "input mixer again",		{ 0x18,0x00, END }, 0.05, 0.5 },
+	{ "powered down",		{ 0x16,0x01, END }, 0, 0 },
+	{ "reset",			{ 0x16,0x03, 0x16,0x02, 0x16,0x03, END }, 0, 0 }
+};
+
+static int near_level(double v,double want) {
+	return want == 0 ? v < 0.0001 : fabs(v - want) < want * 0.02;
+}
+
+static int mixer_test(const short far *adc) {
+	unsigned i, k;
+	int ok = 1;
+
+	ak_setup();
+	ticks(1); capture_wave_toggle();
+	for (i = 0; i < sizeof(steps); i++) {
+		if (steps[i] != END) { ak(steps[i],steps[i + 1]); i++; }
+		else ticks(STEP_TICKS);
+	}
+	capture_wave_toggle();
+	ak_setup();
+	for (i = 0; i < sizeof(rec_steps) / sizeof(rec_steps[0]); i++) {
+		double amp[2];
+		for (k = 0; rec_steps[i].w[k] != END; k += 2) ak(rec_steps[i].w[k],rec_steps[i].w[k + 1]);
+		ticks(3);
+		rec_level(adc,amp);
+		k = near_level(amp[0],rec_steps[i].l) && near_level(amp[1],rec_steps[i].r);
+		if (!k) ok = 0;
+		fprintf(lg,"%s recording, %s: %.5f %.5f, expected %.5f %.5f\n",k ? "ok  " : "FAIL",
+			rec_steps[i].what,amp[0],amp[1],rec_steps[i].l,rec_steps[i].r);
+	}
+	return ok;
+}
+
 static void __interrupt __far apci_irq(void) {
 	unsigned long st = inpd(base + 0x04);
 	unsigned long sc = inpd(base + 0x20);
@@ -172,7 +282,8 @@ static int check_tone(const unsigned char far *adc,unsigned pos,int wide) {
 }
 
 int main(int argc,char **argv) {
-	const int tone = argc > 1 && !strncmp(argv[1],"tone",4), wide = tone && !strcmp(argv[1],"tone16");
+	const int mixer = argc > 1 && !strcmp(argv[1],"mixer");
+	const int tone = argc > 1 && !strncmp(argv[1],"tone",4), wide = mixer || (tone && !strcmp(argv[1],"tone16"));
 	unsigned silent = 0;
 	union REGS r;
 	unsigned bus, devfn, i;
@@ -236,6 +347,8 @@ int main(int argc,char **argv) {
 		if (codec_read(0x7C) != 0x414Bu || codec_read(0x18) != 0x0808u) ok = 0;
 	}
 
+	else ak_setup();
+
 	/* buffers: DAC2 8 KB, ADC 4 KB, not crossing anything that matters (bus master, any address) */
 	dac = (short far *)_fmalloc(FRAMES * 4u);
 	adc = (unsigned char far *)_fmalloc(ADC_BYTES);
@@ -245,6 +358,16 @@ int main(int argc,char **argv) {
 		dac[i * 2u + 1u] = (short)(12000.0 * sin(2.0 * 3.14159265358979 * 46.0 * i / FRAMES));
 	}
 	_fmemset(adc,0x55,ADC_BYTES);
+	if (mixer) {
+		/* DAC1, 16 bit mono at 22050 Hz: 201 cycles in 2048 frames, about 2164 Hz. All tones are quieter, for the +12 dB. */
+		short far *dac1 = (short far *)_fmalloc(FRAMES * 2u);
+		if (ac97 || dac1 == NULL) { fprintf(lg,"needs an ES1370\nFAILED\n"); fclose(lg); return 1; }
+		for (i = 0; i < FRAMES; i++) dac1[i] = (short)(6000.0 * sin(2.0 * 3.14159265358979 * 201.0 * i / FRAMES));
+		for (i = 0; i < FRAMES * 2u; i++) dac[i] /= 2;
+		outpd(base + 0x0C,0x0C);
+		outpd(base + 0x30,phys(dac1));
+		outpd(base + 0x34,(FRAMES * 2UL / 4UL) - 1UL);
+	}
 
 	/* interrupt */
 	vec = irq_line < 8 ? 0x08 + irq_line : 0x70 + irq_line - 8;
@@ -269,14 +392,16 @@ int main(int argc,char **argv) {
 	outpd(base + 0x28,FRAMES / 2u - 1u);	/* DAC2: interrupt every 1024 frames */
 	outpd(base + 0x2C,ADC_BYTES - 1u);	/* ADC: every 4096 frames, the whole buffer in 8 bit mono */
 	/* serial control: DAC2 16 bit stereo (bits 3-2 = 11), ADC 8 bit mono (bits 5-4 = 00) or
-	 * 16 bit stereo (11), interrupt enables */
-	outpd(base + 0x20,wide ? 0x0000063CUL : 0x0000060CUL);
+	 * 16 bit stereo (11), DAC1 16 bit mono (bits 1-0 = 10) for the mixer test, interrupt enables */
+	outpd(base + 0x20,mixer ? 0x0000063EUL : wide ? 0x0000063CUL : 0x0000060CUL);
 
-	capture_wave_toggle();
+	if (!mixer) capture_wave_toggle();
 	/* control: PCLKDIV 62 (1411200 / 64 = 22050 Hz), DAC2_EN, ADC_EN, CDC_EN, SERR_DISABLE; ES1371/ES1373
 	 * (rates from the SRC): DAC2_EN, ADC_EN */
 	if (ac97) outpd(base + 0x00,0x00000030UL);
-	else outpd(base + 0x00,(62UL << 16) | 0x20UL | 0x10UL | 0x02UL | 0x01UL);
+	else outpd(base + 0x00,(62UL << 16) | 0x20UL | 0x10UL | 0x02UL | 0x01UL |
+		(mixer ? 0x40UL | 0x2000UL : 0UL));		/* DAC1_EN, WTSRSEL 22050 Hz */
+	if (mixer && !mixer_test((const short far *)adc)) ok = 0;
 	t = now();
 	if (tone && ac97) {
 		while (since(t) < 100);
@@ -288,7 +413,7 @@ int main(int argc,char **argv) {
 	outpd(base + 0x0C,0x0C); fr2 = inpd(base + 0x3C);
 	outpd(base + 0x0C,0x0D); fra = inpd(base + 0x34);
 	outpd(base + 0x00,ac97 ? 0x00000000UL : 0x00000001UL);	/* stop */
-	capture_wave_toggle();
+	if (!mixer) capture_wave_toggle();
 
 	_disable();
 	outp(0x21,m1); outp(0xA1,m2);
@@ -298,6 +423,11 @@ int main(int argc,char **argv) {
 	fprintf(lg,"3 s: DAC2 interrupts %u, ADC interrupts %u, other %u, last status %08lxh\n",dac2_irqs,adc_irqs,other_irqs,last_status);
 	fprintf(lg,"DAC2 sample count %08lxh frame %08lxh, ADC sample count %08lxh frame %08lxh\n",cnt2,fr2,cnta,fra);
 	/* 22050 Hz: 64.6 DAC2 interrupts and 16.2 ADC interrupts in 3 s (DOS time has 55 ms steps) */
+	if (mixer) {
+		fprintf(lg,"%s\n",ok ? "PASSED" : "FAILED");
+		fclose(lg);
+		return ok ? 0 : 1;
+	}
 	if (dac2_irqs < 55 || dac2_irqs > 75) ok = 0;
 	if (adc_irqs < 13 || adc_irqs > 19) ok = 0;
 	if (tone) {

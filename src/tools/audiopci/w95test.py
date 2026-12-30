@@ -71,7 +71,7 @@ def limit_memory():
 
 def tone(samples, rate, seconds):
     """frequency from the zero crossings of the given number of seconds from the start of the loud part"""
-    loud = [i for i, s in enumerate(samples) if abs(s) > 4000]
+    loud = [i for i, s in enumerate(samples) if abs(s) > 2500]
     if len(loud) < rate // 2: return 0.0
     seg = samples[loud[0]:loud[0] + int(seconds * rate)]
     zc = sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0))
@@ -200,7 +200,7 @@ def main():
                 left, right = a[0::2], a[1::2]
                 if i == 0:
                     fl, fr = tone(left, rate, 1.5), tone(right, rate, 1.5)
-                    loud = sum(1 for s in left if abs(s) > 4000) / float(rate)
+                    loud = sum(1 for s in left if abs(s) > 2500) / float(rate)
                     print('wave capture: %d frames at %d Hz, left %.1f Hz, right %.1f Hz, tone for about %.2f s'
                           % (n, rate, fl, fr, loud))
                     if abs(fl - 440.0) > 8 or abs(fr - 880.0) > 12 or loud < 1.5: ok = False
