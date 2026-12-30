@@ -4966,6 +4966,19 @@ recording part of `GenerateDMASound()` in `src/hardware/sblaster.cpp`).
   and sb-10-0. PC mode with `hdma` set to an 8-bit channel was not tested.
 - Compared with master at `2b09a4d99` on 2026-12-30, not tried there.
 
+**Sound Blaster: an interrupt without a reason after a DSP reset** (20ad241c1, the last part of
+`DSP_Reset()` in `src/hardware/sblaster.cpp`).
+- Why: the reset lowers the IRQ first and then calls `DSP_ChangeMode(MODE_NONE)`, which brings the
+  playback up to date. If a block ends in that moment, the IRQ is raised again. The pending flags
+  are cleared after that, but the IRQ stays: the guest gets an interrupt for which mixer register
+  82h shows nothing.
+- How: lower the IRQ once more after the two pending flags have been cleared. Keep the first one.
+- Test: play with auto-init DMA and short blocks (256 bytes, 44100 Hz, 16-bit stereo), reset the DSP
+  after 3 to 7 ms, 200 times, and count the interrupts with bits 0 and 1 of 82h clear. On `main-ai`
+  it was 78 before the change and 0 after it. `src/tools/sbduplex/sbduplex.py` there has this test.
+  Its full duplex checks fail on master, which does not have that feature.
+- Compared with master at `468fb44ad` on 2026-12-30, not tried there.
+
 **CS4231 (Gravis Ultrasound MAX, Windows Sound System)** (c3f1c4460, 7a81f2467, 80cb242ac,
 `src/hardware/cs4231.cpp`).
 - `AuxVol()`: bits 4-0 of the AUX registers are a gain: 00h is +12 dB, 08h is 0 dB, 1Fh is -34.5
