@@ -3149,8 +3149,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   the wave file) and recording are without breaks.
 - Documentation: Intel High Definition Audio Specification 1.0a, and the ICH6
   manual at https://people.freebsd.org/~chuckr/audiotech/hdarefman-ich6.pdf.
-- Not tested: Windows Vista, Linux (snd-hda-intel), and Windows XP, which needs an
-  update (the UAA bus driver, KB888111).
+- [x] Linux 6.18 (i386, snd-hda-intel, 2026-12-29) on the cores kvm, normal, dynamic_x86 and dynamic_rec: playback and
+  recording at all rates from 8 to 96 kHz, both at once, pausing, and save states during a playback. With periods of
+  64 frames the driver says "IRQ timing workaround is activated": the mixer works in steps of 1 ms. Harmless.
+- [x] Windows 10 22H2 (32-bit, kvm, 2026-12-29): both inputs at six rates with WASAPI in exclusive mode. Recordings at
+  other rates than 48000 Hz had noise, fixed in 6f33a8eba. A gap in a recording is the guest being busy when its program
+  did not read for longer than its buffer.
+- Not tested: Windows Vista, Windows 7 with that fix, a real microphone (Windows builds only), and Windows XP, which
+  needs an update (the UAA bus driver, KB888111).
 - Not emulated: MSI, PCI power management, wake events, more than two channels,
   S/PDIF and HDMI, a beep generator, unsolicited responses (the jacks never
   change), mixing the inputs into the output.
