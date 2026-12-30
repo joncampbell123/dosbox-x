@@ -1642,10 +1642,10 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   the Voodoo heavily runs on the emulated core (KVM-TODO.md step 34). TRIP about 5 -> 120 fps.
 - [x] Glide in Windows 9x and the OpenGL Voodoo output on the KVM core: NATURE95 (Vertigo,
   1997) in Windows 98 works with the software and the OpenGL Voodoo (2026-12-19).
-- [ ] Short slices at `cycles=max` with exit-bound guests still re-arm the slice timer
-  often; and `KVM_Overhead()` errs towards charging the guest, so exit-heavy guests
-  at low fixed cycles can run slower than on an emulated core. Check both with the
-  benchmark set.
+- [x] Exit-heavy guests at low fixed cycles on the KVM core (2026-12-30, cbac2edd5): `KVM_Overhead()` charged slow exits and
+  gave nothing back for quick ones. They are 2 to 6 times faster now at 3000 and 20000 cycles, see KVM-TODO.md. Guests
+  that do nothing but port I/O or DOS calls are still slower than on an emulated core: the exits take the host's time.
+  The slice timer at `cycles=max` stays as it is: armed about once in three exits, 0.45 of the 8.8 us of a port read.
 - [x] Start-up: the first slot build took about 160-190 ms; done in step 22 (a few ms). A
   whole start and exit takes 0.28 s on KVM, 0.20 s on the other cores (2026-12-19).
 

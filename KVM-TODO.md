@@ -854,9 +854,22 @@ throttles the guest by duty cycle.
   In Windows 98, 22Eh and 331h look like counted loops of 65536 and 3 x 16384 reads (sound card
   detection), under a second together. The ports other than 40h and 3DAh come to
   about 490000 exits, 3-4 s at 6-9 us each, spread over many devices.
-- **Exit-heavy guests at low fixed cycle counts** can still run slower than on an emulated
-  core: exit costs vary, and the estimate (`KVM_Overhead()`) errs towards charging the guest,
-  so that it never gets free time. (Mode 13h no longer exits, step 21.)
+- **Exit-heavy guests at low fixed cycle counts (2026-12-30, cbac2edd5).** Exits that took longer than the estimate were
+  charged to the guest, quicker ones took nothing off: 0.1-0.2 us per exit, of the 3 or 20 us that an emulated
+  millisecond has at 3000 or 20000 cycles. With fixed cycles quicker exits now pay for slower ones (`kvm.exit_credit`),
+  and a KVM_RUN with queued writes that the slice timer ended is not charged half an exit. Emulated ms, one run each:
+
+  | | normal | KVM before | KVM since |
+  |---|---|---|---|
+  | OUTBENCH, 20000 cycles | 924 | 13534 | 2120 |
+  | IOBENCH, 20000 cycles | 1150 | 23363 | 10261 |
+  | CBBENCH, 3000 cycles | 251 | 13640 | 5278 |
+  | 200000 loops of 100 turns and one port read, 3000 cycles | 27401 | 28340 | 9424 |
+
+  At 100000 cycles no difference. Not at `cycles=max`: OUTBENCH was 28% slower with it. Windows 98 at 30000 cycles is at
+  the desktop after 19 instead of 23 s. 2 of about 140 starts stopped before the desktop, 0 of 137 with the build before;
+  0 of 80 each in the last series, so probably the known Windows 9x TLB fault (the image is not patched), but the
+  screens of the two were not seen.
 - **Planar and unchained VGA modes** (16 colours, mode X/Y) exit for every video memory
   access under KVM; the guest runs on an emulated core while that dominates (step 26). It goes
   back after four periods of 50 ms in a row with little access (2026-12-28; one period before, four
@@ -873,8 +886,11 @@ throttles the guest by duty cycle.
   that ended more than 20 us late (the host ran something else) is charged a quarter of its
   budget. Test and numbers: `src/tools/pictest/ticktest.asm`. Taking the thread's CPU time for the
   time the guest ran did not help. CBBENCH takes about 5% longer.
-- **Short slices** (exit-bound guests at `cycles=max`) still spend part of their time
-  re-arming the slice timer.
+- [ ] **Cosmo still hangs at its start at times** (2026-12-30), the item above did not end it: 10 of 138 starts before the
+  change for exit-heavy guests, 3 of 138 with it, at 8000 and 20000 fixed cycles. The log at the exit then has only
+  `out 020h` (about 7900 in 8 s): the timer interrupt goes on, the program waits.
+- **Short slices** (exit-bound guests at `cycles=max`): re-arming the slice timer takes about 5% of the time of a port
+  read (measured 2026-12-30). Not worth a change.
 - [x] **Paging changes inside the guest were not noticed** until the state was fetched (fixed 2026-12-28): the EMS page
   frame (`firstmb`) followed the paging state that DOSBox-X saw last. A program that turned paging on, called the
   BIOS and went back to real mode read the RAM below the EMS pages, and its writes went there. Now CR0 in
