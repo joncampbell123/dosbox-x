@@ -56,6 +56,11 @@ Next version:
   - [AI] core=kvm: VMCALL no longer resets the guest on an AMD host. It
     raises the invalid opcode exception, and so do MONITOR and MWAIT, as
     on the other cores.
+  - [AI] KVM core (core=kvm): the guest's time stamp counter follows the
+    emulated time. On a busy host it ran ahead: Linux sometimes measured
+    a CPU speed of 9 to 11 GHz instead of 4, and its clock and waits
+    were then up to three times too slow, so that it seemed to hang
+    while starting. Needs Linux 5.16 or later on the host.
   - [AI] core=kvm: a program could get two timer interrupts without any
     time to run between them, on a busy host or with low cycles. Cosmo's
     Cosmic Adventure sometimes hung at its start because of that. Games

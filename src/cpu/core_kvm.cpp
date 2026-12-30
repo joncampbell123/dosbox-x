@@ -106,6 +106,11 @@ static struct {
 	bool		tsc_held = false;
 	int64_t		tsc_value = 0,tsc_last = 0; /* what it had last: it never goes back */
 	pic_tickindex_t	tsc_time = 0;
+	/* for KVM_FollowTSC(), in counts of the host's TSC */
+	bool		tsc_follow = false;	/* tsc_base is valid */
+	double		tsc_base = 0;		/* the TSC less the emulated time when it was */
+	int64_t		tsc_back = 0;		/* how far the guest's TSC has been held back since the start */
+	uint64_t	tsc_left = 0;		/* the host's TSC when the guest was last left */
 
 	/* Coalesced MMIO: writes to the video memory window are queued in this ring instead of
 	 * each exiting, and applied when KVM_RUN returns (see KVM_FlushWrites()) */
@@ -1529,6 +1534,21 @@ static void KVM_KeepUp(uint64_t mark,uint64_t ran,cpu_cycles_count_t charged) {
 	}
 }
 
+/* Does the guest poll a port, by the KVM_RUN that ended with 'r': the fifth read of the same port in a row or later? */
+static bool KVM_Polls(int r) {
+	static unsigned int port = 0,times = 0;
+	if (r < 0) return false; /* the slice timer, says nothing */
+	if (kvm.run->exit_reason != KVM_EXIT_IO || kvm.run->io.direction != KVM_EXIT_IO_IN) {
+		times = 0;
+		return false;
+	}
+	if (kvm.run->io.port != port) {
+		port = kvm.run->io.port;
+		times = 0;
+	}
+	return ++times >= 5u;
+}
+
 /* KVM exits for each element of a REP OUTS (it batches REP INS) and enters the guest again for the next one: about 10 us
  * for each word, 0.2 MB/s to a network card. After a few of them the rest is done here, up to the end of the page that the
  * instruction reads from, while there is emulated time left, which the I/O delay takes. The guest has just used that page
@@ -1765,6 +1785,48 @@ static void KVM_StartTSC(void) {
 	kvm.tsc_offset = KVM_HeldTSC() - (int64_t)__rdtsc();
 	kvm.tsc_held = false;
 	kvm.set_tsc = true;
+}
+
+/* The guest's TSC is the host's and goes on while the emulated time falls behind the host's, because the host is busy or
+ * the guest needs longer than an emulated millisecond has. Linux measured up to 11 GHz against the PIT and the ACPI timer on
+ * a CPU with 4 GHz, and its clock and waits were three times too slow. So before each KVM_RUN the guest's TSC is put where
+ * the emulated time is, if it is more than 0.2 ms off: forward as far as it takes, back only to what it was when the guest
+ * was last left, since the guest may have read it until then. Less than 20 us back is not worth the two ioctls (with
+ * each microsecond of it Windows 95 and 98 took 2 to 3% longer to start). */
+static void KVM_FollowTSC(void) {
+#ifdef KVM_VCPU_TSC_CTRL
+	static const int khz = ioctl(kvm.vcpu,KVM_GET_TSC_KHZ,0);
+	static bool usable = khz > 0;
+	if (!usable) return;
+
+	const uint64_t host = __rdtsc();
+	if (host < kvm.tsc_left) kvm.tsc_follow = false; /* the host slept and its TSC began again */
+	const double ahead = (double)((int64_t)host - kvm.tsc_back) - (double)PIC_FullIndex() * khz;
+	if (!kvm.tsc_follow) {
+		kvm.tsc_base = ahead;
+		kvm.tsc_follow = true;
+		return;
+	}
+	const double off = ahead - kvm.tsc_base;
+	if (fabs(off) <= khz * 0.2 || kvm.tsc_left == 0 || host <= kvm.tsc_left) return;
+	const int64_t back = (int64_t)std::min(off,(double)(host - kvm.tsc_left));
+	if (back >= 0 && back < khz / 50) return;
+
+	uint64_t offset = 0;
+	struct kvm_device_attr attr;
+	memset(&attr,0,sizeof(attr));
+	attr.group = KVM_VCPU_TSC_CTRL;
+	attr.attr = KVM_VCPU_TSC_OFFSET;
+	attr.addr = (uint64_t)(uintptr_t)&offset;
+	if (ioctl(kvm.vcpu,KVM_GET_DEVICE_ATTR,&attr) == 0) {
+		offset -= (uint64_t)back;
+		if (ioctl(kvm.vcpu,KVM_SET_DEVICE_ATTR,&attr) == 0) {
+			kvm.tsc_back += back;
+			return;
+		}
+	}
+	usable = false; /* a kernel before 5.16 */
+#endif
 }
 
 bool KVM_GetTSC(int64_t &tsc) {
@@ -2661,6 +2723,7 @@ static Bits KVM_Run(void) {
 		if (kvm.set_tsc) {
 			kvm.set_tsc = false;
 			if (!KVM_WriteTSC()) LOG_MSG("KVM: cannot set the guest's time stamp counter: %s",strerror(errno));
+			kvm.tsc_follow = false; /* from here */
 		}
 		if (!KVM_ApplyMapChanges())
 			return KVM_Fail("cannot set up the guest memory");
@@ -2687,10 +2750,12 @@ static Bits KVM_Run(void) {
 			kvm_timer.deadline = 0;
 			run->immediate_exit = 0;
 		}
+		KVM_FollowTSC();
 		KVM_TimerArm(budget);
 		const uint64_t mark = PIC_HostTimeMark(); /* KVM host time: nanoseconds */
 		const int r = ioctl(kvm.vcpu,KVM_RUN,0);
 		const int err = errno;
+		kvm.tsc_left = __rdtsc();
 		const bool new_cr8 = run->cr8 != cpu_long.cr8;
 		cpu_long.cr8 = run->cr8;
 		kvm.runs++;
@@ -2730,7 +2795,10 @@ static Bits KVM_Run(void) {
 		max_ran = std::min(max_ran,budget);
 		const uint64_t overhead = KVM_Overhead(r,elapsed,max_ran); /* KVM host time: nanoseconds */
 		const cpu_cycles_count_t charged = PIC_HostTimeAccount(overhead);
-		KVM_KeepUp(mark,std::min(elapsed,budget + kvm_preempt_margin),charged);
+		/* A guest that keeps reading one port waits for time to pass, so the time that the host ran something else counts
+		 * then (up to 20 ms, what DOSBox-X catches up with): the guest's TSC went on, and it cannot be put back to before
+		 * the guest was left. KVM host time: nanoseconds. */
+		KVM_KeepUp(mark,std::min(elapsed,KVM_Polls(r) ? (uint64_t)20000000u : (budget + kvm_preempt_margin)),charged);
 		/* for KVM_CyclesFloor(), without the time the host ran something else. KVM host time: nanoseconds */
 		kvm.ran_ns += elapsed - std::min(elapsed,overhead);
 		kvm.overhead_ns += std::min(overhead,budget + kvm_preempt_margin);
