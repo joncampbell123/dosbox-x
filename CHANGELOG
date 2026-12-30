@@ -1,4 +1,11 @@
 Next version:
+  - [AI] fpu=false with core=full: a 386 or later still had an FPU.
+    (Issue #6988)
+  - [AI] fpu=false with cputype=8086 or 8086_prefetch: the WAIT
+    instruction (FWAIT) now waits for ever, as on a real PC without an
+    8087. A program that needs the 8087 stops there instead of going on
+    with wrong numbers. Programs with a built-in FPU emulation work as
+    before. (Issue #6988)
   - [AI] HX-DOS version: the last bit of sound no longer repeats for up
     to a second when DOSBox-X exits.
   - [AI] Drive Z: is no longer limited to 500 files. With more than

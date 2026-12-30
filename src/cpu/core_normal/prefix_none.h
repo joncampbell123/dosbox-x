@@ -822,6 +822,18 @@
 			continue;
 		}
 	CASE_B(0x9b)												/* WAIT */
+#if CPU_CORE == CPU_ARCHTYPE_8086
+		if (!enable_fpu) {
+			/* WAIT waits for the BUSY line of the 8087, and without an 8087 nobody pulls it down: the CPU stays here.
+			 * Interrupts are taken and return to the WAIT. A 286 or later sees a line that is not busy. */
+			static bool told = false;
+			if (!told) {
+				told = true;
+				LOG_MSG("CPU: WAIT instruction without an FPU (fpu=false): the 8086 waits for ever, as a real one does");
+			}
+			continue;
+		}
+#endif
 		if (FPU_WaitException()) RUNEXCEPTION();
 	#if C_FPU
 		if (FPU_NumericException()) RUNEXCEPTION();

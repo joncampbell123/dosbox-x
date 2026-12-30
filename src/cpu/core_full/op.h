@@ -680,6 +680,7 @@ switch (inst.code.op) {
 #undef FULL_CMPXCHG
 	case O_FPU:
 #if C_FPU
+		if (!enable_fpu) goto nextopcode;	/* no coprocessor: nothing answers */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(inst.code.save,inst.rm)) goto illegalopcode;
 		if (FPU_Waits(inst.code.save,inst.rm) && FPU_NumericException()) RunException();
 		if (inst.rm<0xc0) Core_FPUSegLimitCheck(inst.rm_seg,inst.code.save,(uint8_t)inst.rm,inst.rm_eaa,inst.code.extra!=0);
