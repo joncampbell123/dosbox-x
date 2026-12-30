@@ -2453,8 +2453,17 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - [ ] Not tested with real software: recording programs for the PAS and the 86 board, and the PC-98 WSS with the drivers of
   Windows 3.1, 95 and 2000 for the PC-9821. 0F48h and 0F49h ("details unknown") and 0F4Ah/0F4Bh are not emulated: look
   at what the drivers do with them.
-- [ ] The PAS and the 86 board record only the chosen source, not FM music or a CD (input mixer, A66Eh). The sample ports of
-  the PAS (F88h, F89h) are not emulated.
+- [x] The PAS and the 86 board recorded only the chosen source, not FM music or a CD. Since b9485f3c4 the PAS records what is on its
+  input mixer (FM, CD, line, microphone, PC speaker, on the PAS 16 the Sound Blaster part, which is not tested), each with
+  its level there. "recording source" is the line input or the microphone, whichever is louder. The 86 board has two
+  volumes for the A/D converter at A466h, 001b for FM and 011b for line and CD. The cards get the sound of the other mixer
+  channels from `MixerTap` (mixer.h). Tests: `pastest.py --mixer`, `pc98sound.py --only mix`.
+- [ ] Left there: the sample ports of the PAS (F88h, F89h); on the 86 board the volumes of FM and line for the output (A466h
+  000b and 010b) and the mute at A66Eh; the state of its volumes after a reset is not known, 15 (all is recorded) is a
+  guess.
+- [ ] PC speaker: its sound is squeezed for a moment when something renders the mixer within a millisecond, for example
+  a program that reads the DMA counter of the PAS. Half a period of 600 Hz was missing in the recording at that moment,
+  the output was not checked. See the comment at `PCSPEAKER_CallBack`.
 - [x] Sound Blaster 16 in PC-98 mode: recording and playback are right with all IRQs and DMA channels (`src/tools/pc98sound`,
   sb-*). 16-bit recordings were partly heard from the speakers, fixed in 25964edaf. PC mode with 16-bit sound on an 8-bit DMA
   channel had the same fault, not tested there.
