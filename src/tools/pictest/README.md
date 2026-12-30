@@ -25,15 +25,16 @@ are for comparing two builds or cores:
 
 IRQ 0 comes at 1000 Hz for 10 seconds, and a loop looks at the counter of its handler all the time. It
 prints how many ticks the loop saw late (another one had come already) and how many came at once at
-the most. Expected: 0 and 1 on the emulated cores. On the KVM core a few are possible, more on a busy
-host and with low fixed cycles, where a millisecond has little time for the guest. In 10000 ticks:
+the most. Expected: 0 and 1 on every core. On the KVM core with 200000 cycles or more a late one is
+possible, but rare. In 10000 ticks:
 
-| core=kvm, idle / busy host | before 2026-12-28 | since |
-|---|---|---|
-| cycles=20000 | 260-395 / 730-878 | 27-29 / 12-15 |
-| cycles=50000 | 63-77 / 60-79 | 6-8 / 1-2 |
-| cycles=200000 | 12-15 / 11-19 | 0 / 0 |
-| cycles=max | 0-1 / 5-7 | 0 / 0-1 |
+| core=kvm, idle / busy host | before 2026-12-28 | before 2026-12-30 | since (idle) |
+|---|---|---|---|
+| cycles=3000 | | 66-105 | 0 |
+| cycles=20000 | 260-395 / 730-878 | 24-36 / 12-15 | 0 |
+| cycles=50000 | 63-77 / 60-79 | 2-17 / 1-2 | 0 |
+| cycles=200000 | 12-15 / 11-19 | 0 / 0 | 0 |
+| cycles=max | 0-1 / 5-7 | 0-1 / 0-1 | 0 |
 
 # polltest: the emulated PC keeps up with the host while a program polls
 

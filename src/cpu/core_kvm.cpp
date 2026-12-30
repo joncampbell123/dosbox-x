@@ -162,6 +162,8 @@ static struct {
 	double		masked_since = 0;
 
 	uint64_t	exit_guest = 0;	/* running average of the guest time of a short KVM_RUN, as capped (see KVM_Overhead()) */
+	bool		run_first = false; /* an IRQ waits until the guest got something done, see KVM_RunFirst() */
+	bool		ran_first = false; /* it did, the IRQ comes at the next chance */
 	int64_t		exit_credit = 0; /* KVM host time: nanoseconds (0 or less) that quicker exits left for slower ones, with fixed cycles (see KVM_Overhead()) */
 
 	/* statistics, logged when DOSBox-X exits */
@@ -210,6 +212,9 @@ static const pic_tickindex_t kvm_vga_period_ms = 50;
 /* KVM host time, nanoseconds: how far a KVM_RUN may run past the slice timer before the
  * rest is taken for time the host ran something else (KVM_KeepUp(), KVM_CyclesFloor()) */
 static const uint64_t kvm_preempt_margin = 20000u;
+/* see KVM_RunFirst(): below how many cycles per emulated millisecond, and how many instructions */
+static const cpu_cycles_count_t kvm_few_cycles = 200000;
+static const cpu_cycles_count_t kvm_first_cycles = 64;
 /* KVM host time, nanoseconds: see KVM_CyclesFloor() */
 static const uint64_t kvm_min_guest_ns = 200000u;
 /* how many such periods in a row without much use of video memory or the Voodoo it takes to go back.
@@ -1175,6 +1180,14 @@ static bool KVM_IFHook(void) {
 		kvm.check_shadow = false;
 		if (ioctl(kvm.vcpu,KVM_GET_VCPU_EVENTS,&ev) >= 0 && ev.interrupt.shadow) kvm.guest_if = false;
 	}
+	if (kvm.guest_if && PIC_IRQCheck) {
+		/* not yet, a few instructions first, but only once: see KVM_RunFirst() */
+		if (!kvm.ran_first && CPU_CycleMax < kvm_few_cycles) {
+			kvm.run_first = true;
+			return false;
+		}
+		kvm.ran_first = false;
+	}
 	return kvm.guest_if;
 }
 
@@ -2105,9 +2118,50 @@ bool KVM_CoreInUse(void) {
 	return cpudecoder == &CPU_Core_KVM_Run && !kvm.failed;
 }
 
+/* With few cycles an emulated millisecond is only a few microseconds of the guest's time (KVM host
+ * time: 20000 nanoseconds at 20000 cycles), and going into the guest or a short delay on the host can
+ * take all of it. Then the next timer interrupt waits already when the guest leaves the handler of the
+ * last one, and the program gets nothing done in between. Cosmo's Cosmic Adventure waits for one value
+ * of its tick counter, missed it and hung. So before an IRQ is delivered the guest runs a few
+ * instructions on the normal core, whatever the host does.
+ * Only once for each IRQ: Windows 98 waits for the timer in a loop that enables interrupts for an
+ * instant (STI, NOP, CLI), and those instructions always ended with interrupts disabled. */
+static Bits KVM_RunFirst(void) {
+	kvm.run_first = false;
+	CPU_SyncState();
+	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+	if (!(reg_flags & FLAG_IF) || (reg_flags & FLAG_TF) || cpu_long.active) return CBRET_NONE;
+
+	/* the normal core may change cpudecoder, see KVM_EmulateOne() */
+	CPU_Decoder * const old_decoder = cpudecoder;
+	/* The rest of the time slice (negative if it is shorter) goes to CPU_CycleLeft meanwhile, so that
+	 * the emulated time stays right (PIC_TickIndexND()): the guest may read a timer */
+	const cpu_cycles_count_t rest = CPU_Cycles - kvm_first_cycles;
+	const auto done = [&](void) {
+		CPU_CycleLeft -= rest;
+		CPU_Cycles += rest;
+		if (cpudecoder == &CPU_Core_Normal_Run || cpudecoder == &CPU_Core_Normal_Trap_Run) cpudecoder = old_decoder;
+	};
+	Bits ret;
+	CPU_CycleLeft += rest;
+	CPU_Cycles = kvm_first_cycles;
+	try {
+		ret = CPU_Core_Normal_Run();
+	}
+	catch (...) {
+		/* a guest page fault, handled by the main loop */
+		done();
+		throw;
+	}
+	done();
+	kvm.ran_first = !(reg_flags & FLAG_IF); /* otherwise the IRQ is delivered now */
+	return ret;
+}
+
 Bits CPU_Core_KVM_Run(void) {
 	if (kvm_vga.active) return KVM_VGARun();
 	if (kvm.x87) return KVM_X87Run();
+	if (kvm.run_first) return KVM_RunFirst();
 	Bits r = KVM_Run();
 	KVM_ShadowStore(); /* what the guest wrote to mode 13h memory, for DOSBox-X */
 	if (kvm.emulate_one || kvm.emulate_dr) {
