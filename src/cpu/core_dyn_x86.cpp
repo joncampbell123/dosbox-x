@@ -742,13 +742,15 @@ run_block_at:
 }
 
 Bits CPU_Core_Dyn_X86_Trap_Run(void) {
-	int32_t oldCycles = (int32_t)CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
 	Bits ret=Safe_CPU_Core_Normal_Run();
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	cpudecoder = &CPU_Core_Dyn_X86_Run;
 
 	return ret;

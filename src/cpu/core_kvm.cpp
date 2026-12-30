@@ -1688,21 +1688,25 @@ static Bits KVM_EmulateOne(void) {
 	/* one instruction, and the single step trap after it if TF is set. The normal core may
 	 * change cpudecoder (the trap decoder after a POPF that sets TF), which KVM does itself. */
 	CPU_Decoder * const old_decoder = cpudecoder;
-	const Bits old_cycles = CPU_Cycles;
 	Bits ret;
 	try {
 		if (reg_flags & FLAG_TF) {
 			ret = CPU_Core_Normal_Trap_Run();
 		}
 		else {
+			/* The rest of the time slice goes to CPU_CycleLeft meanwhile, so that the emulated time
+			 * stays right (PIC_TickIndexND()): the instruction may read a timer (HPET) */
+			const cpu_cycles_count_t rest = CPU_Cycles - 1;
+			CPU_CycleLeft += rest;
 			CPU_Cycles = 1;
 			ret = CPU_Core_Normal_Run();
-			CPU_Cycles = old_cycles - 1;
+			CPU_CycleLeft -= rest;
+			CPU_Cycles = rest;
 		}
 	}
 	catch (...) {
-		/* a guest page fault, handled by the main loop */
-		CPU_Cycles = old_cycles - 1;
+		/* a guest page fault, handled by the main loop, which also takes the rest of the time slice
+		 * from CPU_CycleLeft */
 		if (cpudecoder == &CPU_Core_Normal_Run || cpudecoder == &CPU_Core_Normal_Trap_Run)
 			cpudecoder = old_decoder;
 		throw;

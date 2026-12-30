@@ -522,7 +522,8 @@ run_block_at:
 }
 
 Bits CPU_Core_Dynrec_Trap_Run(void) {
-	Bits oldCycles = CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
@@ -534,7 +535,8 @@ Bits CPU_Core_Dynrec_Trap_Run(void) {
 	// (allows hardware interrupts to be served without interaction)
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
 
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	// continue (either the trapflag was clear anyways, or the int1 cleared it)
 	cpudecoder = &CPU_Core_Dynrec_Run;
 

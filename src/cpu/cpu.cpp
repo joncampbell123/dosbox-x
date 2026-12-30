@@ -1707,9 +1707,10 @@ Bits CPU_Debug_Run(void) {
 
 		/* one instruction. A trap flag decoder runs exactly one instruction too */
 		const bool trap = CPU_IsTrapDecoder();
-		const Bits old_cycles = CPU_Cycles;
+		const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
 		Bits ret;
 
+		CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 		CPU_Cycles = 1;
 		cpu.trap_skip = true;
 		cpu_dbg_pending = 0;
@@ -1722,7 +1723,8 @@ Bits CPU_Debug_Run(void) {
 			throw;
 		}
 		cpu_dbg_in_step = false;
-		CPU_Cycles = old_cycles - 1;
+		CPU_CycleLeft -= rest;
+		CPU_Cycles = rest;
 
 		if (rf) reg_flags &= ~FLAG_RF;
 

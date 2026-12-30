@@ -1,4 +1,7 @@
 Next version:
+  - [AI] CPU: programs that are single stepped or use the debug
+    registers read the right time from timers, it was up to 1 ms late.
+    The same for an x87 instruction that reads the HPET on the KVM core.
   - [AI] KVM core: with fewer than 200000 cycles a program always gets
     something done between two timer interrupts. Cosmo's Cosmic
     Adventure sometimes hung at its start.

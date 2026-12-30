@@ -1160,13 +1160,15 @@ Bits CPU_CoreV20_Run(void) {
 }
 
 Bits CPU_CoreV20_Trap_Run(void) {
-	const cpu_cycles_count_t oldCycles = CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
 	const Bits ret = CPU_CoreV20_Run();
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	cpudecoder = &CPU_CoreV20_Run;
 
 	return ret;

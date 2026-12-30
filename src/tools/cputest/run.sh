@@ -24,7 +24,9 @@ run() {
 	case $1 in APIC.COM) apic=true;; esac
 	fpu=true
 	case $1 in NOFPU.COM) fpu=false;; esac
-	printf '[dosbox]\nmemsize=16\nweitek=%s\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\nenable nx=%s\nenable apic=%s\nfpu=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
+	hpet=
+	case $1 in HPETTIME.COM) hpet='acpi=2.0\nhpet=true\n';; esac
+	printf '[dosbox]\nmemsize=16\n'"$hpet"'weitek=%s\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\nenable nx=%s\nenable apic=%s\nfpu=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
 		"$weitek" "$paging" "$nx" "$apic" "$fpu" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
 	rm -f "$w/OUT.TXT"
 	timeout 600 "$dbx" -conf "$w/run.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 300 >/dev/null 2>&1
@@ -107,6 +109,20 @@ for cpu in 8086 8086_prefetch 80186 v20 286 386 486 pentium; do
 	done
 	echo "$line"
 done
+for cpu in 8086 8086_prefetch 80186 v20 286 286_prefetch 386 386_prefetch 486 486_prefetch pentium; do
+	line="STEPTIME $cpu:"
+	cores="normal dynamic_x86 dynamic_rec full simple"
+	case $cpu in *_prefetch) cores=normal;; esac
+	for core in $cores; do
+		line="$line $core=$(run STEPTIME.COM $core $cpu 'fixed 5000')"
+	done
+	echo "$line"
+done
+line="HPETTIME pentium_iii:"
+for core in normal dynamic_x86 dynamic_rec full simple; do
+	line="$line $core=$(run HPETTIME.COM $core pentium_iii 'fixed 50000')"
+done
+echo "$line"
 for cpu in 386 486; do
 	line="WEITEK $cpu:"
 	for core in normal dynamic_x86 dynamic_rec full; do
