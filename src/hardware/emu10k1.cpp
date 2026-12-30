@@ -62,9 +62,7 @@
 #include <algorithm>
 
 #include "dosbox.h"
-#if defined(_MSC_VER) || defined(__MINGW64__)
 #include "mic_input_win32.h"
-#endif
 #include "inout.h"
 #include "pic.h"
 #include "setup.h"
@@ -257,6 +255,7 @@ public:
 	/* what the AC'97 codec's input records ([sblive] recording source) */
 	enum { REC_SILENCE = 0, REC_HISS, REC_1KHZ_TONE, REC_MICROPHONE };
 	unsigned int	rec_source = REC_SILENCE;
+	MicClient	mic_client;
 	unsigned int	rec_tone = 0;		/* 1 kHz tone phase, in 48 kHz frames */
 	uint32_t	rec_hiss = 1;
 	uint32_t	glob[0x40] = {};	/* global registers 40h-7Fh */
@@ -1208,11 +1207,11 @@ void EMU10K1::render(Bitu len) {
 	const uint16_t rg = ac97[0x1C / 2];
 	const double rgl = (rg & 0x8000u) ? 0.0 : pow(10.0,(double)((rg >> 8u) & 0xFu) * 1.5 / 20.0);
 	const double rgr = (rg & 0x8000u) ? 0.0 : pow(10.0,(double)(rg & 0xFu) * 1.5 / 20.0);
-#if defined(_MSC_VER) || defined(__MINGW64__)
+	/* the microphone is open only while the guest records, not whenever its driver has started the card */
 	static int16_t micbuf[MIXER_BUFSIZE / 2];
-	const bool mic = (rec_source == REC_MICROPHONE) && MIC_IsAvailable();
-	if (mic) MIC_GenerateInput((uint8_t*)micbuf,len * 4u,48000,true,true);
-#endif
+	const bool mic = (rec_source == REC_MICROPHONE) &&
+		((glob[REG_ADCBS - 0x40] | glob[REG_MICBS - 0x40] | glob[REG_FXBS - 0x40]) & 0x1Fu);
+	if (mic) MIC_GenerateInput(mic_client,(uint8_t*)micbuf,len * 4u,48000,true,true);
 	for (Bitu i=0;i < len;i++) {
 		double inl = 0.0, inr = 0.0;
 		switch (rec_source) {
@@ -1224,11 +1223,9 @@ void EMU10K1::render(Bitu len) {
 				inl = inr = 0.5 * sin(2.0 * M_PI * (double)rec_tone / 48.0);
 				if (++rec_tone >= 48u) rec_tone = 0;
 				break;
-#if defined(_MSC_VER) || defined(__MINGW64__)
 			case REC_MICROPHONE:
 				if (mic) { inl = (double)micbuf[i*2u] / 32768.0; inr = (double)micbuf[i*2u+1u] / 32768.0; }
 				break;
-#endif
 			default:
 				break;
 		}
@@ -1821,12 +1818,7 @@ static void EMU10K1_OnPowerOn(Section *sec) {
 	}
 	emu10k1 = new EMU10K1(iobase,irq);
 	emu10k1_pci = pci;
-	{
-		const std::string s = section->Get_string("recording source");
-		if (s == "hiss") emu10k1->rec_source = EMU10K1::REC_HISS;
-		else if (s == "1khz tone") emu10k1->rec_source = EMU10K1::REC_1KHZ_TONE;
-		else if (s == "microphone") emu10k1->rec_source = EMU10K1::REC_MICROPHONE;
-	}
+	emu10k1->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
 	LOG_MSG("SB Live!: EMU10K1 at I/O %04Xh IRQ %u",iobase,irq);
 }
 
@@ -1841,7 +1833,13 @@ static void EMU10K1_ShutDown(Section *sec) {
 	EMU10K1_Destroy();
 }
 
+/* the recording source can change at any time, the rest of the settings at power on */
+static void EMU10K1_OnPropChange(Section *sec) {
+	if (emu10k1 != NULL) emu10k1->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 void EMU10K1_Init() {
+	control->GetSection("sblive")->onpropchange.push_back(&EMU10K1_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(EMU10K1_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(EMU10K1_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(EMU10K1_OnReset));

@@ -721,8 +721,21 @@ static const char *def_menu_sound[] =
     "sb_info",
     "midi_info",
     "--",
+    "rec_microphone",
+    "RecordingSourceMenu",
+    "--",
     "mixer_mute",
     "mixer_swapstereo",
+    NULL
+};
+
+/* recording source menu ("RecordingSourceMenu") */
+static const char *def_menu_recording_source[] =
+{
+    "rec_source_silence",
+    "rec_source_hiss",
+    "rec_source_1khz",
+    "rec_source_microphone",
     NULL
 };
 
@@ -1899,6 +1912,9 @@ void ConstructMenu(void) {
 
     /* sound menu */
     ConstructSubMenu(mainMenu.get_item("SoundMenu").get_master_id(), def_menu_sound);
+
+    /* recording source menu */
+    ConstructSubMenu(mainMenu.get_item("RecordingSourceMenu").get_master_id(), def_menu_recording_source);
 
     /* DOS menu */
     ConstructSubMenu(mainMenu.get_item("DOSMenu").get_master_id(), def_menu_dos);

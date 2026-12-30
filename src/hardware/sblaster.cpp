@@ -93,9 +93,7 @@
 #include "sb16_csp.h"
 using namespace std;
 
-#ifdef WIN32
 #include "mic_input_win32.h"
-#endif
 
 #define MAX_CARDS 2
 
@@ -707,10 +705,14 @@ void SB_INFO::gen_input_reset(void) {
 	gen_input_ofs = 0;
 }
 
+/* not in SB_INFO: a save state has that as a whole */
+static MicClient mic_client[MAX_CARDS];
+static pic_tickindex_t mic_direct_last[MAX_CARDS];
+
 double SB_INFO::gen_1khz_tone(const bool advance) {
 	/* sin() is pretty fast on today's hardware, no lookup table necessary */
 	if (advance) gen_tone_angle++;
-	return sin((gen_tone_angle * M_PI * 1000.0) / dma_dac_srcrate);
+	return sin((gen_tone_angle * 2.0 * M_PI * 1000.0) / dma_dac_srcrate);
 }
 
 int SB_INFO::gen_hiss(unsigned int mask) {
@@ -810,24 +812,19 @@ void SB_INFO::gen_input(Bitu dmabytes,unsigned char *buf) {
 			gen_input_1khz_tone(dmabytes,buf);
 			break;
 		case REC_MICROPHONE:
-#if defined(_MSC_VER) || defined(__MINGW64__)
-			LOG(LOG_SB,LOG_DEBUG)("MIC: IsAvailable=%d", MIC_IsAvailable() ? 1 : 0);
-			if (MIC_IsAvailable()) {
-				// Determine format from current DMA settings
-				bool stereo = mixer.stereo;
-				bool signed16bit = (dma.mode >= DSP_DMA_16);
-				uint32_t sampleRate = dma.rate;
-				LOG(LOG_SB,LOG_DEBUG)("MIC: Generating %u bytes, rate=%u, stereo=%d, 16bit=%d",
-					(unsigned)dmabytes, sampleRate, stereo?1:0, signed16bit?1:0);
-				MIC_GenerateInput(buf, dmabytes, sampleRate, stereo, signed16bit);
-			} else {
-				LOG(LOG_SB,LOG_WARN)("MIC: Not available, using silence");
-				gen_input_silence(dmabytes, buf);
+		{
+			/* dmabytes counts 16-bit samples with 16-bit DMA. The microphone gives signed 16-bit or unsigned 8-bit. */
+			const bool bits16 = (dma.mode == DSP_DMA_16 || dma.mode == DSP_DMA_16_ALIASED);
+			const Bitu bytes = (dma.mode == DSP_DMA_16) ? (dmabytes * 2u) : dmabytes;
+			MIC_GenerateInput(mic_client[card_index],buf,bytes,dma_dac_srcrate,dma.stereo,bits16);
+			if (bits16) {
+				if (!dma.sign) for (Bitu i=1;i < bytes;i += 2) buf[i] ^= 0x80;
 			}
-#else
-			gen_input_silence(dmabytes, buf);
-#endif
+			else if (dma.sign) {
+				for (Bitu i=0;i < bytes;i++) buf[i] ^= 0x80;
+			}
 			break;
+		}
 		default:
 			abort();
 	}
@@ -2880,15 +2877,17 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 			dsp.midi_read_with_timestamps = true;
 			break;
 		case 0x20:	/* Direct ADC - 8-bit single sample */
-#if defined(_MSC_VER) || defined(__MINGW64__)
-			if (recording_source == REC_MICROPHONE && MIC_IsAvailable()) {
-				DSP_AddData(MIC_GetDirectADCSample());
+			if (recording_source == REC_MICROPHONE) {
+				/* one sample, for the time since the last one: the program sets the rate by its timing */
+				const pic_tickindex_t now = PIC_FullIndex();
+				const double ms = (double)(now - mic_direct_last[card_index]);
+				uint8_t v = 0x80;
+				mic_direct_last[card_index] = now;
+				MIC_GenerateInput(mic_client[card_index],&v,1,(ms > 0.0 && ms < 50.0) ? 1000.0 / ms : 8000.0,false,false);
+				DSP_AddData(v);
 			} else {
-				DSP_AddData(0x7f);   // fake silent input
+				DSP_AddData(0x7f);   // fake silent input for Creative parrot
 			}
-#else
-			DSP_AddData(0x7f);   // fake silent input for Creative parrot
-#endif
 			break;
 		case 0x88: /* Reveal SC400 ??? (used by TESTSC.EXE) */
 			if (reveal_sc_type != RSC_SC400) break;
@@ -5236,9 +5235,7 @@ void SBLASTER_ShutDown(Section* /*sec*/) {
 #if HAS_HARDOPL
 	HARDOPL_Cleanup();
 #endif
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	MIC_Shutdown();
-#endif
 }
 
 void SBLASTER_OnReset(Section *sec) {
@@ -5278,13 +5275,6 @@ void SBLASTER_DOS_Boot(Section *sec) {
 
 void SBLASTER_Init() {
 	LOG(LOG_MISC,LOG_DEBUG)("Initializing Sound Blaster emulation");
-
-#if defined(_MSC_VER) || defined(__MINGW64__)
-	// Initialize microphone input for recording support
-	if (MIC_Initialize()) {
-		LOG(LOG_MISC,LOG_DEBUG)("Microphone input initialized successfully");
-	}
-#endif
 
 	AddExitFunction(AddExitFunctionFuncPair(SBLASTER_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(SBLASTER_OnReset));

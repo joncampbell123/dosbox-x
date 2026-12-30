@@ -17,6 +17,7 @@
 #include "mixer.h"
 #include "setup.h"
 #include "control.h"
+#include "mic_input_win32.h"
 #include "cs4231.h"
 
 static const int wss_dma[4] = { 0, 0, 1, 3 };
@@ -89,6 +90,11 @@ static void WSS_CallBack(Bitu len) {
 	wss_inst->chan->AddSamples_s16(len, buf);
 }
 
+/* the recording source can change at any time */
+static void WSS_OnPropChange(Section *sec) {
+	if (wss_inst) wss_inst->codec.SetRecordingSource((CS4231RecSource)MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source")));
+}
+
 WSS::WSS(Section *configuration):Module_base(configuration) {
 	chan = NULL;
 	base = 0;
@@ -107,13 +113,7 @@ WSS::WSS(Section *configuration):Module_base(configuration) {
 	codec.SetIRQ(irq);
 	codec.SetPlaybackDMA(dma);
 	codec.SetCaptureDMA(dma);
-	{
-		const char *s = section->Get_string("recording source");
-		if (!strcmp(s,"hiss")) codec.SetRecordingSource(CS4231_REC_HISS);
-		else if (!strcmp(s,"1khz tone")) codec.SetRecordingSource(CS4231_REC_1KHZ_TONE);
-		else if (!strcmp(s,"microphone")) codec.SetRecordingSource(CS4231_REC_MICROPHONE);
-		else codec.SetRecordingSource(CS4231_REC_SILENCE);
-	}
+	codec.SetRecordingSource((CS4231RecSource)MIC_SourceFromString(section->Get_string("recording source")));
 	codec.SetMixerShim(section->Get_bool("wssmixer"));
 	codec.SetAux(0, CS4231_AUX_CD);
 	config = 0;
@@ -170,6 +170,7 @@ void WSS_OnReset(Section *sec) {
 }
 
 void WSS_Init() {
+	control->GetSection("wss")->onpropchange.push_back(&WSS_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(WSS_ShutDown), true);
 	AddVMEventFunction(VM_EVENT_RESET, AddVMEventFunctionFuncPair(WSS_OnReset));
 }

@@ -34,9 +34,7 @@
 #include "pic.h"
 #include "logging.h"
 #include "mixer.h"
-#if defined(_MSC_VER) || defined(__MINGW64__)
 #include "mic_input_win32.h"
-#endif
 
 static int cs4231_vols_7bits[128];
 static bool cs4231_vols_ready = false;
@@ -813,13 +811,12 @@ void CS4231::CaptureInput(int &l, int &r) {
 			v[c] = (int)((cap_hiss_rand >> 16) & 0x3ff) - 0x200;
 		}
 	}
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	else if (rec_source == CS4231_REC_MICROPHONE) {
 		int16_t m[2] = { 0, 0 };
-		MIC_GenerateInput((uint8_t*)m, sizeof(m), (uint32_t)freq, true, true);
+		static MicClient clients[4];
+		MIC_GenerateInput(clients[pic_slot & 3], (uint8_t*)m, sizeof(m), freq, true, true);
 		v[0] = m[0]; v[1] = m[1];
 	}
-#endif
 	int dac[2], aux1[2], aux2[2];
 	LoopRead(CS4231_LOOP_DAC, dac[0], dac[1]);
 	LoopRead(CS4231_LOOP_AUX1, aux1[0], aux1[1]);

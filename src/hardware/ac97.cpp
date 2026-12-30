@@ -139,6 +139,7 @@ public:
 	/* what the codec's microphone and line inputs record ([ac97] recording source) */
 	enum { REC_SILENCE = 0, REC_HISS, REC_1KHZ_TONE, REC_MICROPHONE };
 	unsigned int	rec_source = REC_SILENCE;
+	MicClient	mic_client;
 	double		rec_tone = 0;		/* 1 kHz tone phase, 0 to 1 */
 	uint32_t	rec_hiss = 1;
 	double		rec_last[2][2] = {};	/* the last frame of the inputs and of the mix */
@@ -507,11 +508,9 @@ void AC97::render(Bitu len) {
 	const double mst[2] = { gain(0x02,0,0.0), gain(0x02,1,0.0) };
 	const bool rec = recording();
 	const uint32_t dac = dac_rate();
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	static int16_t micbuf[MIXER_BUFSIZE / 2];
-	const bool mic = rec && rec_source == REC_MICROPHONE && MIC_IsAvailable();
-	if (mic) MIC_GenerateInput((uint8_t*)micbuf,len * 4u,rate,true,true);
-#endif
+	const bool mic = rec && rec_source == REC_MICROPHONE;
+	if (mic) MIC_GenerateInput(mic_client,(uint8_t*)micbuf,len * 4u,rate,true,true);
 
 	for (Bitu i=0;i < len;i++) {
 		play_acc += dac;
@@ -539,9 +538,7 @@ void AC97::render(Bitu len) {
 		if (rec) {
 			double in[2];
 			record_input(in);
-#if defined(_MSC_VER) || defined(__MINGW64__)
 			if (mic) { in[0] = (double)micbuf[i*2u] / 32768.0; in[1] = (double)micbuf[i*2u+1u] / 32768.0; }
-#endif
 			record(in,mix);
 		}
 	}
@@ -754,12 +751,7 @@ static void AC97_OnPowerOn(Section *sec) {
 	}
 	ac97_pci = pci;
 	ac97 = new AC97(nam,nabm,irq);
-	{
-		const std::string s = section->Get_string("recording source");
-		if (s == "hiss") ac97->rec_source = AC97::REC_HISS;
-		else if (s == "1khz tone") ac97->rec_source = AC97::REC_1KHZ_TONE;
-		else if (s == "microphone") ac97->rec_source = AC97::REC_MICROPHONE;
-	}
+	ac97->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
 	LOG_MSG("AC'97: Intel 82801AA audio at I/O %04Xh (mixer) and %04Xh (bus master) IRQ %u",nam,nabm,irq);
 }
 
@@ -773,7 +765,13 @@ static void AC97_ShutDown(Section *sec) {
 	AC97_Destroy();
 }
 
+/* the recording source can change at any time, the rest of the settings at power on */
+static void AC97_OnPropChange(Section *sec) {
+	if (ac97 != NULL) ac97->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 void AC97_Init() {
+	control->GetSection("ac97")->onpropchange.push_back(&AC97_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(AC97_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(AC97_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(AC97_OnReset));

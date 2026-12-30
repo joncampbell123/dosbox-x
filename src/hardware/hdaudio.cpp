@@ -205,6 +205,7 @@ public:
 	/* what the line input and the microphone record ([hdaudio] recording source) */
 	enum { REC_SILENCE = 0, REC_HISS, REC_1KHZ_TONE, REC_MICROPHONE };
 	unsigned int	rec_source = REC_SILENCE;
+	MicClient	mic_client;
 	double		rec_tone = 0;		/* 1 kHz tone phase, 0 to 1 */
 	uint32_t	rec_hiss = 1;
 	double		rec_last[2] = { 0.0, 0.0 };	/* the last frame of the inputs */
@@ -835,20 +836,16 @@ void HDAudio::render(Bitu len) {
 		vol[0] = gain(NODE_DAC,0) / 65536.0;
 		vol[1] = gain(NODE_DAC,1) / 65536.0;
 	}
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	static int16_t micbuf[MIXER_BUFSIZE / 2];
-	const bool mic = rec && rec_source == REC_MICROPHONE && MIC_IsAvailable();
-	if (mic) MIC_GenerateInput((uint8_t*)micbuf,len * 4u,rate,true,true);
-#endif
+	const bool mic = rec && rec_source == REC_MICROPHONE;
+	if (mic) MIC_GenerateInput(mic_client,(uint8_t*)micbuf,len * 4u,rate,true,true);
 
 	for (Bitu i=0;i < len;i++) {
 		double in[2] = { 0.0, 0.0 };
 		const double before[2] = { rec_last[0], rec_last[1] };
 		if (rec) {
 			record_input(in);
-#if defined(_MSC_VER) || defined(__MINGW64__)
 			if (mic) { in[0] = (double)micbuf[i*2u] / 32768.0; in[1] = (double)micbuf[i*2u+1u] / 32768.0; }
-#endif
 			rec_last[0] = in[0];
 			rec_last[1] = in[1];
 		}
@@ -1049,12 +1046,7 @@ static void HDA_OnPowerOn(Section *sec) {
 	}
 	hda_pci = pci;
 	hda = new HDAudio(membase,irq);
-	{
-		const std::string s = section->Get_string("recording source");
-		if (s == "hiss") hda->rec_source = HDAudio::REC_HISS;
-		else if (s == "1khz tone") hda->rec_source = HDAudio::REC_1KHZ_TONE;
-		else if (s == "microphone") hda->rec_source = HDAudio::REC_MICROPHONE;
-	}
+	hda->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
 	LOG_MSG("HD Audio: Intel ICH6 controller at memory %08lXh IRQ %u",(unsigned long)membase,irq);
 }
 
@@ -1071,7 +1063,13 @@ static void HDA_ShutDown(Section *sec) {
 	HDA_Destroy();
 }
 
+/* the recording source can change at any time, the rest of the settings at power on */
+static void HDAudio_OnPropChange(Section *sec) {
+	if (hda != NULL) hda->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 void HDAudio_Init() {
+	control->GetSection("hdaudio")->onpropchange.push_back(&HDAudio_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(HDA_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(HDA_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(HDA_OnReset));

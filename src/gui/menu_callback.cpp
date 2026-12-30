@@ -37,6 +37,7 @@
 #include "usb.h"
 #include "../dos/drives.h"
 #include "../ints/int10.h"
+#include "../hardware/mic_input_win32.h"
 #include "paging.h"
 #include "voodoo.h"
 #include "../libs/tinyfiledialogs/tinyfiledialogs.h"
@@ -970,6 +971,29 @@ bool mixer_mute_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
     (void)menu;//UNUSED
     (void)menuitem;//UNUSED
     MENU_mute(!MENU_get_mute());
+    return true;
+}
+
+/* the source all sound cards record from: "recording source" of their sections */
+void update_recording_source_menu(void) {
+    const int source = MIC_GetSourceOfAllCards(); /* -1: they differ */
+    mainMenu.get_item("rec_source_silence").check(source == MIC_SOURCE_SILENCE).refresh_item(mainMenu);
+    mainMenu.get_item("rec_source_hiss").check(source == MIC_SOURCE_HISS).refresh_item(mainMenu);
+    mainMenu.get_item("rec_source_1khz").check(source == MIC_SOURCE_1KHZ_TONE).refresh_item(mainMenu);
+    mainMenu.get_item("rec_source_microphone").check(source == MIC_SOURCE_MICROPHONE).refresh_item(mainMenu);
+    mainMenu.get_item("rec_microphone").check(source == MIC_SOURCE_MICROPHONE).refresh_item(mainMenu);
+}
+
+bool recording_source_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
+    (void)menu;//UNUSED
+    const std::string &name = menuitem->get_name();
+    unsigned int source = MIC_SOURCE_SILENCE;
+    if (name == "rec_source_hiss") source = MIC_SOURCE_HISS;
+    else if (name == "rec_source_1khz") source = MIC_SOURCE_1KHZ_TONE;
+    else if (name == "rec_source_microphone") source = MIC_SOURCE_MICROPHONE;
+    else if (name == "rec_microphone" && MIC_GetSourceOfAllCards() != MIC_SOURCE_MICROPHONE) source = MIC_SOURCE_MICROPHONE;
+    MIC_SetSourceOfAllCards(source);
+    update_recording_source_menu();
     return true;
 }
 
@@ -3636,6 +3660,22 @@ void AllocCallback1() {
                     set_callback_function(mixer_swapstereo_menu_callback);
                 mainMenu.alloc_item(DOSBoxMenu::item_type_id,"mixer_mute").set_text("Mute").
                     set_callback_function(mixer_mute_menu_callback);
+#if defined(C_HOST_MICROPHONE)
+                const bool have_microphone = true;
+#else
+                const bool have_microphone = false;
+#endif
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_microphone").set_text("Record from the microphone").
+                    set_callback_function(recording_source_menu_callback).enable(have_microphone);
+                mainMenu.alloc_item(DOSBoxMenu::submenu_type_id,"RecordingSourceMenu").set_text("Recording source");
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_silence").set_text("Silence").
+                    set_callback_function(recording_source_menu_callback);
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_hiss").set_text("Hiss").
+                    set_callback_function(recording_source_menu_callback);
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_1khz").set_text("1 kHz tone").
+                    set_callback_function(recording_source_menu_callback);
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_microphone").set_text("Microphone").
+                    set_callback_function(recording_source_menu_callback).enable(have_microphone);
                 mainMenu.alloc_item(DOSBoxMenu::item_type_id,"mixer_info").set_text("Show sound mixer volumes").
                     set_callback_function(mixer_info_menu_callback);
                 mainMenu.alloc_item(DOSBoxMenu::item_type_id,"sb_info").set_text("Show Sound Blaster configuration").

@@ -1,4 +1,17 @@
 Next version:
+  - [AI] Sound menu: "Record from the microphone" (checkbox) and
+    "Recording source" (silence, hiss, 1 kHz tone, microphone). They set
+    "recording source" of all cards that have it and work while the
+    guest records. The microphone is there in 64-bit MinGW and in Visual
+    C++ Windows builds only.
+  - [AI] Recording from the host's microphone: right pitch, no gaps and
+    no old sound at the start, with all cards that have a "recording
+    source" setting. 16-bit and stereo recordings of the Sound Blaster
+    and its direct mode (DSP command 20h) work. The microphone is open
+    only while the guest records from it; it was opened when DOSBox-X
+    started, whatever the settings.
+  - [AI] Sound Blaster: the recording source "1khz tone" is 1 kHz, it
+    was 500 Hz.
   - [AI] fpu=false with core=full: a 386 or later still had an FPU.
     (Issue #6988)
   - [AI] fpu=false with cputype=8086 or 8086_prefetch: the WAIT
