@@ -19,7 +19,7 @@ line per case, so two runs are compared by the md5 of the output.
 | IDN8/16/32 | gen_flagedge.py | INC/DEC/NEG with CF 0/1 | 386 |
 | RMW | gen_rmw.py | ADC/SBB/RCL/RCR to memory: plain data, across a 4 KB boundary, on the code page | 386 |
 | PFW | gen_rmwpage.py | the same on a read-only page (paging, CR0.WP), #PF counted; the last 48 lines are BTS/BTR/BTC | 486, real mode |
-| STR | gen_strings.py | REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page | 386 |
+| STR | gen_strings.py | REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page, small counts | 386 |
 | SLM | gen_strlimit.py | REP MOVS/STOS near the limit of expand-up/down segments, #GP and partial progress | 386, real mode |
 | SLO | gen_seglimop.py | ModR/M memory operands (1 to 8 bytes, reads, writes, ADD, BT/BTS/BTR) and PUSH/POP around the limits of expand-up/down segments in protected mode; prints the number of cases, of #GP, and of wrong results (must be 0000) | 486, real mode |
 | ROTNOP | gen_rotnop.py | rotates and shifts to a read-only page whose count changes nothing (CL=0, 32, RCL/RCR byte by 9/18/27, ...) | 486, real mode |
@@ -137,7 +137,7 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | IDN8 / IDN16 / IDN32 | 4049717c / fec632e4 / db14d426 | same |
 | RMW | 420 9306f643 | same |
 | PFW | 192 59536716 | same |
-| STR | 588 9745c84a | same |
+| STR | 852 3cc0c5e2 | same |
 | SLM | 2160 f8e31065 | same |
 | SLO | 1 24d47796 ("0586 0332 0000") | same |
 | ROTNOP | 158 20bcdc4f | same |

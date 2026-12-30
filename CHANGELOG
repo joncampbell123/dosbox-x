@@ -1500,6 +1500,14 @@ Next version:
     instructions and moffs MOVs are now CPU log messages (LOG_CPU) instead of
     always printed. Programs that use these faults on purpose (fake linear
     framebuffers) or loop on one no longer flood the log.
+  - [AI] dynamic_x86 core: REP MOVS and REP STOS with 8 or more (MOVS)
+    or 16 or more (STOS) elements copy or fill runs of elements that
+    stay in one page through host pointers, or through the direct write
+    function of the video memory, in one call instead of one memory
+    access per element, in the same element order. Smaller counts stay
+    in the loop, which is faster for them. bench/rpb.asm takes 1.12 s ->
+    0.35 s host CPU time, full screen copies in mode 13h 0.68 s -> 0.25
+    s; Doom, Quake and Windows 98 gain 0 to 3%.
   - [AI] normal, prefetch and simple cores: REP MOVS and REP STOS copy or fill runs of
     elements that stay in one page with direct host pointers and pass the segment limit
     checks on the host, as the dynamic_rec core now does. With "interruptible rep string
