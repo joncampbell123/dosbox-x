@@ -6,6 +6,7 @@ those of ../audiopci/apcitest.py.
 
   86-*     the PCM part of the PC-9801-86 in different formats: pitch, level, noise, interrupts, speed
   mix      the same with FM music and a CD, and different volumes for the recording (A466h). Needs genisoimage.
+  vol      the volumes of FM, CD and PCM in the output (A466h) and the mute (A66Eh). Needs genisoimage.
   over     the FIFO of the PC-9801-86 is not read: full, overflow, reset
   wss-*    the Windows Sound System of the later PC-9821 models, [wss] wss=true: capture and playback by DMA, with the
            IRQs and DMA channels it can have. The playback has to be in the output of DOSBox-X.
@@ -20,7 +21,7 @@ those of ../audiopci/apcitest.py.
 --keep    keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if all tests pass."""
-import argparse, array, os, shutil, subprocess, sys, tempfile, threading, time
+import argparse, array, os, shutil, subprocess, sys, tempfile, threading, time, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
@@ -36,6 +37,7 @@ TESTS = {
     '86-8m': ('86 52 4', 8, True, 1, RATES[4], None, 'auto'),
     '86-8k': ('86 32 5', 16, True, 2, RATES[5], None, 'board86'),
     'mix': ('mix', 16, True, 2, RATES[1], None, 'board86'),
+    'vol': ('vol', 0, True, 2, 0, None, 'board86'),
     'over': ('over', 0, True, 0, 0, None, 'board86'),
     'wss-12-1': ('wss 12 1 50', 16, False, 2, 22050, 'irq=12\ndma=1\n', 'auto'),
     'wss-3-0': ('wss 3 0 40', 16, False, 1, 22050, 'irq=3\ndma=0\n', 'auto'),
@@ -90,7 +92,7 @@ def state(ctl, d, log):
 
 # mixer_86() in pc98snd.c: how loud FM, the recording source and the CD are
 MIXES = (('all', 1, 1, 1), ('FM only', 1, 0, 0), ('line input and CD', 0, 1, 1), ('FM 10/15, line and CD 5/15', 2 / 3, 1 / 3, 1 / 3),
-         ('nothing', 0, 0, 0))
+         ('nothing', 0, 0, 0), ('the same as the 4th, no output', 2 / 3, 1 / 3, 1 / 3))
 
 def mixes(d, log):
     good = True
@@ -108,6 +110,27 @@ def mixes(d, log):
         good = good and ok
     return good
 
+# volume_86() in pc98snd.c: FM, the CD and the PCM in the output
+VOLUMES = (('all', 1, 1, 1), ('FM only', 1, 0, 0), ('CD only', 0, 1, 0), ('PCM only', 0, 0, 1), ('FM 10/15, CD and PCM 5/15', 2 / 3, 1 / 3, 1 / 3),
+           ('mute', 0, 0, 0), ('all again', 1, 1, 1), ('nothing', 0, 0, 0))
+
+def volumes(d, log):
+    wavs = [f for f in os.listdir(d) if f.endswith('.wav')]
+    if len(wavs) != 1: log.append('FAIL %d WAV files' % len(wavs)); return False
+    with wave.open(os.path.join(d, wavs[0])) as w: s = samples(w.readframes(w.getnframes()), 16, False, True)
+    start = next((i for i in range(0, len(s), 2) if abs(s[i]) > 1000), 0) // 2
+    good, full = True, None
+    for i, (what, *want) in enumerate(VOLUMES):
+        at = start + int(44100 * (0.3 * i + 0.13))
+        got = [[ap.amplitude(s[at * 2 + c:at * 2 + 8192 + c:2], f, 44100) for f in (300.04, 2000, 1002.3)] for c in (0, 1)]
+        if full is None: full = got
+        ok = min(map(min, full)) > 2000 and all(abs(g - f * w) < (f * 0.04 if w else 80)
+                                                for x, y in zip(got, full) for g, f, w in zip(x, y, want))
+        log.append('%s output, %s: %s' % ('ok  ' if ok else 'FAIL', what, '; '.join(
+            '%s: FM %.0f, CD %.0f, PCM %.0f' % (side, *x) for side, x in zip(('left', 'right'), got))))
+        good = good and ok
+    return good
+
 def run(a, work, name, result):
     args, bits, big, channels, rate, wss, board = TESTS[name]
     d = os.path.join(work, name)
@@ -115,18 +138,18 @@ def run(a, work, name, result):
     shutil.copy(os.path.join(work, 'pc98snd.exe'), d)
     log, good, conf, raw = [], True, os.path.join(d, 'test.conf'), os.path.join(d, 'sound.raw')
     sb, cd = 'sbtype=none', ''
-    if name == 'mix':
+    if name in ('mix', 'vol'):
         args += ' %d' % ap.audio_cd(d)
         cd = 'imgmount d "%s" -t cdrom\n' % os.path.join(d, 'cd.cue')
     if name.startswith('sb'):
         sb = 'sbtype=sb16\nsbbase=220\nirq=%s\ndma=%s\nhdma=%s\nrecording source=1khz tone' % ((args.split()[1],) + (args.split()[2],) * 2)
     ctl = ap.Control() if name == 'state' else None
     with open(conf, 'w') as f:
-        f.write('[dosbox]\nmachine=pc98\nmemsize=8\n%s[cpu]\ncore=%s\ncycles=fixed 40000\n[mixer]\nrate=44100\n'
+        f.write('[dosbox]\nmachine=pc98\nmemsize=8\ncaptures=%s\n%s[cpu]\ncore=%s\ncycles=fixed 40000\n[mixer]\nrate=44100\n'
                 '[midi]\nmpu401=none\nmididevice=none\n[sblaster]\n%s\n'
-                '[pc98]\npc-98 fm board=%s\nrecording source=1khz tone\n%s[autoexec]\n%smount c "%s"\nc:\npc98snd %s\nexit\n' %
-                ('mcp_server=%d\ndebugger headless=true\n' % ctl.port if ctl else '', a.core, sb, board,
-                 '' if wss is None else '[wss]\nwss=true\nrecording source=1khz tone\n' + wss, cd, d, args))
+                '[pc98]\npc-98 fm board=%s\nrecording source=1khz tone\n%s[autoexec]\n%smount c "%s"\nc:\n%spc98snd %s\nexit\n' %
+                (d, 'mcp_server=%d\ndebugger headless=true\n' % ctl.port if ctl else '', a.core, sb, board,
+                 '' if wss is None else '[wss]\nwss=true\nrecording source=1khz tone\n' + wss, cd, d, 'dx-capture /A ' if name == 'vol' else '', args))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE=raw, SDL_DISKAUDIODELAY='22')
     with open(os.path.join(d, 'dosbox.txt'), 'wb') as o:
         proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60'],
@@ -144,6 +167,7 @@ def run(a, work, name, result):
     if not text.endswith('PASSED') or log: good = False
     log.insert(0, text)
     if name == 'mix': good = mixes(d, log) and good
+    elif name == 'vol': good = volumes(d, log) and good
     elif bits:
         rec = find(d, 'rec.raw')
         if rec:

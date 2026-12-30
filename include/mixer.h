@@ -143,6 +143,7 @@ public:
 	void Read(float (*out)[2],Bitu frames,double rate);	/* the next frames, at the rate of the one who records */
 	void Put(const int32_t *samples,Bitu count,Bitu silence);
 	const char *name;
+	double freq = 0;					/* sampling rate if the owner calls Put() with own samples, 0: that of the mixer */
 	MixerTap *next = NULL;
 private:
 	static const unsigned int SIZE = 16384;

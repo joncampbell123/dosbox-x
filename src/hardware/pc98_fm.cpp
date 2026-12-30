@@ -202,7 +202,7 @@ extern "C" void pc98_fm_dosbox_fmtimer_clearevent(unsigned int n) {
 // recording with the PCM part of the PC-9801-86: "recording source" of [pc98]
 
 static RecordingInput pc98_rec_in;
-static MixerTap pc98_tap_fm("PC-98"), pc98_tap_cd("CDAUDIO");
+static MixerTap pc98_tap_fm(""), pc98_tap_cd("CDAUDIO"); // FM: the callback puts it there, before the volume of the output
 
 static void PC98_FM_OnPropChange(Section *sec) {
     pc98_rec_in.source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
@@ -231,6 +231,25 @@ static void pc98_record(unsigned int s) {
         pcm86rec_put(in, n);
         due -= n;
     }
+}
+
+/* The volume that the guest has set for the CD at A466h, and the mute, times the one that the channel has from elsewhere (the
+ * user, or a Sound Blaster). The channel comes and goes with the CD. */
+static void pc98_cd_volume(void) {
+    static float base[2] = { 1.0f, 1.0f }, set[2] = { 1.0f, 1.0f }, now = 1.0f;
+    const float want = pcm86.mute ? 0.0f : pcm86.outvol[1] / 15.0f;
+
+    if (want == 1.0f && now == 1.0f) return;
+    MixerChannel *cd = MIXER_FindChannel("CDAUDIO");
+    if (cd == NULL) return;
+    const bool other = now == 1.0f || cd->volmain[0] != set[0] || cd->volmain[1] != set[1];
+    if (want == now && !other) return;
+    for (unsigned int c=0;c < 2;c++) {
+        if (other) base[c] = cd->volmain[c];
+        set[c] = base[c] * want;
+    }
+    cd->SetVolume(set[0], set[1]);
+    now = want;
 }
 
 // mixer callback
@@ -266,13 +285,21 @@ static void pc98_mix_CallBack(Bitu len) {
     SINT32 start = pcm86.realbuf;
 #endif
     const bool rec = PCM86_RECORDING && (pcm86.fifo & 0x80);
+    pc98_tap_fm.freq = 44100;
     pc98_tap_fm.Enable(rec);
     pc98_tap_cd.Enable(rec);
+    if (rec) pc98_tap_fm.Put((const int32_t*)MixTemp, s, 0);
+    if (pcm86.outvol[0] != 15) {
+        for (unsigned int i=0;i < s * 2;i++) ((int32_t*)MixTemp)[i] = ((int32_t*)MixTemp)[i] * pcm86.outvol[0] / 15;
+    }
     if (!PCM86_RECORDING) pcm86gen_getpcm(NULL, (SINT32*)MixTemp, s);
     else if (rec) pc98_record(s);
 #if !defined(OSFREE)
 	avsdrv_check_size(start - pcm86.realbuf);
 #endif
+
+    if (pcm86.mute) memset(MixTemp,0,s * sizeof(int32_t) * 2);
+    pc98_cd_volume();
 
     pc98_mixer->AddSamples_s32(s, (int32_t*)MixTemp);
 }

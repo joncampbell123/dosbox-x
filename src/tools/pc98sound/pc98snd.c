@@ -19,6 +19,7 @@
 
 typedef unsigned char u8;
 typedef unsigned short u16;
+typedef int i16;
 typedef unsigned long u32;
 
 #define SIZE	32768U
@@ -164,12 +165,8 @@ static void opn(u8 reg,u8 v) {
 	outp(0x18A,v);
 }
 
-/* FM music, the CD and the recording source with different volumes. The runner knows the steps too. */
-static void mixer_86(u32 cd_start) {
-	static const u8 step[][2] = { { 0,0 },{ 0,15 },{ 15,0 },{ 5,10 },{ 15,15 } };	/* A466h, 0 is the loudest */
-	unsigned i,n;
-	char name[16];
-	int file;
+static void fm_and_cd(u32 cd_start) {
+	unsigned i;
 
 	check(cd_command(0x84,cd_start),"the CD plays");
 	outp(0xA460,inp(0xA460) | 1);
@@ -180,8 +177,20 @@ static void mixer_86(u32 cd_start) {
 	}
 	opn(0xA4,(4 << 3) | 2); opn(0xA0,0xC5);
 	opn(0x28,0x10);
+}
+
+/* FM music, the CD and the recording source with different volumes. The runner knows the steps too. */
+static void mixer_86(u32 cd_start) {
+	/* A466h, 0 is the loudest. The last one has no sound in the output, which must not matter */
+	static const u8 step[][2] = { { 0,0 },{ 0,15 },{ 15,0 },{ 5,10 },{ 15,15 },{ 5,10 } };
+	unsigned i,n;
+	char name[16];
+	int file;
+
+	fm_and_cd(cd_start);
 	for (i=0;i < sizeof(step) / sizeof(step[0]);i++) {
 		outp(0xA466,0x20 | step[i][0]); outp(0xA466,0x60 | step[i][1]);
+		if (i == 5) { outp(0xA466,0x0F); outp(0xA466,0x4F); outp(0xA66E,1); }
 		wait_ms(50);
 		pos = 0; irqs = 0;
 		board_86(0x32,1);
@@ -189,6 +198,38 @@ static void mixer_86(u32 cd_start) {
 		if (_dos_creat(name,0,&file) == 0) { _dos_write(file,mem,SIZE,&n); _dos_close(file); }
 	}
 	opn(0x28,0);
+	cd_command(0x85,0);
+}
+
+/* The volumes of the output: FM music, the CD and the PCM, 300 ms each. The runner knows the steps too. */
+static void volume_86(u32 cd_start) {
+	static const u8 step[][4] = {	/* FM, CD, PCM, mute */
+		{ 0,0,0,0 },{ 0,15,15,0 },{ 15,0,15,0 },{ 15,15,0,0 },{ 5,10,10,0 },{ 0,0,0,1 },{ 0,0,0,0 },{ 15,15,15,0 } };
+	static const i16 sine[11] = { 0,3244,5458,5939,4535,1690,-1690,-4535,-5939,-5458,-3244 };	/* 1002 Hz */
+	unsigned i,n = 0,full = 0;
+	u32 t;
+	i16 v;
+
+	check((inp(0xA66E) & 1) == 0,"not muted at the start");
+	outp(0xA66E,1);
+	check((inp(0xA66E) & 1) == 1,"A66Eh can be read");
+	fm_and_cd(cd_start);
+	outp(0xA468,0x0C); outp(0xA468,0x04);		/* reset the FIFO, 11025 Hz */
+	outp(0xA46A,0xB2);				/* 16 bits, stereo */
+	for (i=0;i < sizeof(step) / sizeof(step[0]);i++) {
+		outp(0xA466,step[i][0]); outp(0xA466,0x40 | step[i][1]); outp(0xA466,0xA0 | step[i][2]);
+		outp(0xA66E,step[i][3]);
+		t = stamp();
+		while (since(t) < 307200UL / 1000 * 300) {
+			if (inp(0xA466) & 0x80) { full = 1; continue; }
+			v = sine[n]; n = (n + 1) % 11;
+			outp(0xA46C,v >> 8); outp(0xA46C,v & 255); outp(0xA46C,v >> 8); outp(0xA46C,v & 255);
+			outp(0xA468,0x84);
+		}
+	}
+	opn(0x28,0);
+	outp(0xA468,0x04);
+	check(full,"the FIFO becomes full");
 	cd_command(0x85,0);
 }
 
@@ -461,10 +502,14 @@ int main(int argc,char **argv) {
 	_fmemset(mem,0x55,SIZE);
 	if (!strcmp(what,"over")) overflow_86();
 	else if (!strcmp(what,"mix")) mixer_86(strtoul(argv[2],NULL,10));
+	else if (!strcmp(what,"vol")) volume_86(strtoul(argv[2],NULL,10));
 	else if (!strcmp(what,"state")) test_state();
 	else if (!strcmp(what,"wss")) test_wss(atoi(argv[2]),atoi(argv[3]),(u8)strtoul(argv[4],NULL,16));
 	else if (!strcmp(what,"sb")) test_sb(atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]),argc > 6);
-	else board_86(argc > 2 ? (u8)strtoul(argv[2],NULL,16) : 0x32,argc > 3 ? (u8)atoi(argv[3]) : 0);
+	else {
+		outp(0xA466,0x60);		/* the line input for the recording, silent after a reset */
+		board_86(argc > 2 ? (u8)strtoul(argv[2],NULL,16) : 0x32,argc > 3 ? (u8)atoi(argv[3]) : 0);
+	}
 	out(errors ? "%d errors\nFAILED" : "PASSED",errors);
 	fclose(lf);
 	return errors != 0;

@@ -1,4 +1,10 @@
 Next version:
+  - [AI] PC-9801-86: the volumes of FM music and of the CD that the
+    guest sets, and its mute, work. After a reset nothing can be
+    recorded before the guest sets the volumes for it, as on a real
+    PC-98.
+  - [AI] PC-9801-86: report that the FIFO is full during playback.
+    Programs that wait for it overwrote their own sound.
   - [AI] PC speaker: the sound is right while other sound cards play.
     AdLib music, for example, made tones too high and digitized sound
     noisy, also the beep of a PC-98 with an FM board, and "sample

@@ -53,7 +53,9 @@ typedef struct {
 	UINT8	reqirq;
 	UINT8	irqflag;
 	UINT8	overflow;			/* recording: the FIFO was full, sound was lost */
-	UINT8	recvol[2];			/* recording: volume (0 to 15) of the FM sound and of the line input and CD */
+	UINT8	outvol[2];			/* output: volume (0 to 15) of the FM sound and of the line input and CD */
+	UINT8	recvol[2];			/* the same for the recording */
+	UINT8	mute;				/* A66Eh, bit 0: no output */
 
 	UINT8	buffer[PCM86_BUFSIZE];
 } _PCM86, *PCM86;

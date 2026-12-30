@@ -260,9 +260,9 @@ void MixerTap::Put(const int32_t *samples,Bitu count,Bitu silence) {
 }
 
 void MixerTap::Read(float (*out)[2],Bitu frames,double rate) {
-    const double step = (double)mixer.freq / rate, need = (double)frames * step;
+    const double from = freq > 0 ? freq : (double)mixer.freq, step = from / rate, need = (double)frames * step;
     /* The channels are not rendered in step: the reader stays about 2 ms behind the newest sample. */
-    const double behind = (double)wr - rd, spare = (double)mixer.freq / 500.0 + 2.0;
+    const double behind = (double)wr - rd, spare = from / 500.0 + 2.0;
     if (behind < need + 1.0 || behind > need + 8.0 * spare + 256.0) rd = (double)wr - need - spare;
     if (rd < (double)wr - (double)SIZE + 2.0) rd = (double)wr - (double)SIZE + 2.0;
 

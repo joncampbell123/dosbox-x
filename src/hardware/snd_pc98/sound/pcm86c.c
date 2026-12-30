@@ -40,8 +40,10 @@ void pcm86gen_setvol(UINT vol) {
 void pcm86_reset(void) {
 
 	ZeroMemory(&pcm86, sizeof(pcm86));
-	/* The state after a reset is not known, a program that does not set them can record everything */
-	pcm86.recvol[0] = pcm86.recvol[1] = 15;
+	/* What the ITF (the firmware) of a PC-98 writes to A466h: 00h, 2Fh, 40h, 6Fh. Nothing is recorded before a program
+	 * sets the volumes for it. */
+	pcm86.outvol[0] = pcm86.outvol[1] = 15;
+	pcm86.recvol[0] = pcm86.recvol[1] = 0;
 	pcm86.fifosize = 0x80;
 	pcm86.dactrl = 0x32;
 	pcm86.stepmask = (1 << 2) - 1;
