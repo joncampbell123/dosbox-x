@@ -23,6 +23,10 @@ bit on the PAS 16. Pitch, level, noise, speed and the number of interrupts have 
 settings of the input mixer. Only what is on the input mixer may be in the recording, with its level there. The volume does not
 matter.
 
+`--direct` plays and records tones without DMA, through the ports F88h and F89h, on all three cards: clocked by the sample
+interrupt, by the timer of the PC, or by polling the status. Pitch, level, noise, the sides and the number of interrupts have
+to be right. Together with `--savestate` it tests save states while such a tone plays.
+
 `--savestate` tests save states instead. The program plays a tone and sets unusual registers, the runner saves a state, and
 the program changes everything. The state is loaded in the same DOSBox-X, and in a new one that was started with another IRQ
 and DMA channel. Registers, interrupts and the level of the sound have to be as before.

@@ -40,10 +40,14 @@
  * Recording (F8Ah bit 4 clear, not in 86Box) puts what is on the input mixer into the buffer, each source with
  * its level there: FM, the CD, the PC speaker, on the PAS 16 the Sound Blaster, and the "recording source" of
  * [sblaster] as the line input or the microphone, whichever is louder.
+ *
+ * Direct mode (not in 86Box): with DMA off a program can write and read the samples at F88h, and in 16 bits the high
+ * byte at F89h, clocked by its own timer or by the sample interrupt. No documentation of F89h was found.
  */
 
 #include <math.h>
 #include <string.h>
+#include <deque>
 #include "dosbox.h"
 #include "inout.h"
 #include "logging.h"
@@ -156,6 +160,17 @@ struct PAS_State {
     unsigned int ticks = 0;
     uint16_t pcm_l = 0, pcm_r = 0;
     RecordingInput rec_in;
+
+    /* direct mode: samples through F88h/F89h instead of DMA */
+    struct DirectSample { double time; uint16_t l, r; };
+    std::deque<DirectSample> direct;     /* written, not played yet */
+    double direct_time = 0;              /* what is played next (PIC_FullIndex) */
+    uint16_t direct_l = 0, direct_r = 0; /* the last ones written */
+    int16_t direct_in[256][2] = {};      /* recording: the last input, up to direct_time */
+    uint8_t direct_in_pos = 0;
+    uint8_t direct_low = 0, direct_high = 0; /* of a 16-bit sample: written first, read last */
+    double direct_tick = 0;              /* the timer 0 period of the last acknowledged sample interrupt */
+
     MixerTap tap_fm{"FM"}, tap_cd{"CDAUDIO"}, tap_spk{"SPKR"}, tap_sb{"SB"};
 
     PasCounter pit[3];
@@ -415,10 +430,133 @@ static bool PAS_Running(void) {
     return (pas->audiofilt & FILT_GATE0) && (pas->pcm_ctrl & PCM_ENA) && (pas->pit[1].mode & 2);
 }
 
+/* Direct mode: the program writes the samples itself. Without DMA nothing clocks counter 1, a program that has
+ * that one running is about to use DMA. */
+static bool PAS_Direct(void) {
+    return (pas->audiofilt & (FILT_GATE0 | FILT_GATE1)) == FILT_GATE0 && (pas->pcm_ctrl & (PCM_ENA | PCM_DMA_ENA)) == PCM_ENA;
+}
+
 static double PAS_ClockHz(void) {
     if (pas->type == PAS_16 && (pas->sys_conf[0] & 0x02) && pas->prescale_div)
         return ((pas->sys_conf[2] & 0x02) ? 1008000.0 : 441000.0) / pas->prescale_div;
     return (double)PIT_TICK_RATE_IBM;
+}
+
+/* ---- direct mode, F88h and F89h ---------------------------------------------- */
+
+static constexpr unsigned int DIRECT_RATE = 96000; /* the mixer channel, finer than the times of the writes need */
+
+/* the timer 0 period we are in */
+static double PAS_DirectPeriod(void) {
+    return floor((double)(PIC_FullIndex() - pas->c0_start) * PAS_ClockHz() / 1000.0 / pas->pit[0].reload);
+}
+
+/* The sample interrupt. Its status bit can be polled as well. */
+static void PAS_DirectStatus(void) {
+    if (PAS_Direct() && PAS_DirectPeriod() > pas->direct_tick) pas->irq_stat |= INT_SAMP;
+}
+
+static void PAS_DirectTimer(void);
+
+static void PAS_SampleEvent(Bitu /*val*/) {
+    if (!pas || !PAS_Direct() || !(pas->irq_ena & INT_SAMP)) return;
+    pas->irq_stat |= INT_SAMP;
+    PAS_RaiseIRQ();
+    PAS_DirectTimer();
+}
+
+/* the event for the end of this period, if the interrupt is on */
+static void PAS_DirectTimer(void) {
+    PIC_RemoveEvents(PAS_SampleEvent);
+    if (!PAS_Direct() || !(pas->irq_ena & INT_SAMP)) return;
+    const double period = 1000.0 * pas->pit[0].reload / PAS_ClockHz();
+    double wait = (PAS_DirectPeriod() + 1) * period - (double)(PIC_FullIndex() - pas->c0_start);
+    if (wait < period * 0.01) wait += period; /* rounding, the period that has just ended */
+    PIC_AddEvent(PAS_SampleEvent, (float)wait);
+}
+
+/* The next sample is of the other side */
+static void PAS_DirectSide(void) {
+    if (pas->pcm_ctrl & PCM_MONO) return;
+    pas->stereo_lr = !pas->stereo_lr;
+    pas->irq_stat = (uint8_t)((pas->irq_stat & 0xdf) | (pas->stereo_lr ? 0x20 : 0x00));
+}
+
+/* 8 bit: F88h is the sample. 16 bit: F88h is the low byte, the write of the high byte to F89h plays it. */
+static void PAS_DirectWrite(bool high, uint8_t val) {
+    if (!PAS_Direct() || !(pas->pcm_ctrl & PCM_OUTPUT)) return;
+    uint16_t v;
+    if (pas->sys_conf[1] & SC2_16BIT) {
+        if (!high) { pas->direct_low = val; return; }
+        v = (uint16_t)(pas->direct_low | (val << 8));
+        if (pas->sys_conf[1] & SC2_12BIT) v &= 0xfff0;
+    }
+    else {
+        if (high) return;
+        v = (uint16_t)((val ^ 0x80) << 8);
+    }
+    if (pas->sys_conf[1] & SC2_MSBINV) v ^= 0x8000;
+
+    if ((pas->pcm_ctrl & PCM_MONO) || !pas->stereo_lr) pas->direct_l = v;
+    if ((pas->pcm_ctrl & PCM_MONO) || pas->stereo_lr) pas->direct_r = v;
+    PAS_DirectSide();
+    if (pas->direct.size() < 65536) pas->direct.push_back({ (double)PIC_FullIndex(), pas->direct_l, pas->direct_r });
+}
+
+/* The input a tenth of a millisecond ago: what is newer may not be there yet, the mixer works in whole samples */
+static uint16_t PAS_DirectInput(unsigned int side) {
+    double back = (pas->direct_time - ((double)PIC_FullIndex() - 0.1)) * DIRECT_RATE / 1000.0;
+    if (back < 0) back = 0;
+    if (back > 254) back = 254;
+    const unsigned int i = (unsigned int)back;
+    const int newer = pas->direct_in[(uint8_t)(pas->direct_in_pos - i)][side], older = pas->direct_in[(uint8_t)(pas->direct_in_pos - i - 1)][side];
+    return (uint16_t)(int16_t)floor(newer + (older - newer) * (back - i) + 0.5);
+}
+
+static uint8_t PAS_DirectRead(bool high) {
+    if (!PAS_Direct() || (pas->pcm_ctrl & PCM_OUTPUT)) return 0xff;
+    const bool wide = (pas->sys_conf[1] & SC2_16BIT) != 0;
+    if (high) return wide ? pas->direct_high : 0xff;
+    PAS_Sync();
+    uint16_t v = (pas->pcm_ctrl & PCM_MONO) ? (uint16_t)(((int16_t)PAS_DirectInput(0) + (int16_t)PAS_DirectInput(1)) / 2) : PAS_DirectInput(pas->stereo_lr ? 1 : 0);
+    if (pas->sys_conf[1] & SC2_MSBINV) v ^= 0x8000;
+    PAS_DirectSide();
+    if (!wide) return (uint8_t)((v >> 8) ^ 0x80);
+    if (pas->sys_conf[1] & SC2_12BIT) v &= 0xfff0;
+    pas->direct_high = (uint8_t)(v >> 8);
+    return (uint8_t)v;
+}
+
+/* The time of the first of n frames. The mixer asks for up to a millisecond at a time. */
+static double PAS_DirectStart(Bitu n) {
+    const double len = n * 1000.0 / DIRECT_RATE, now = (double)PIC_FullIndex(), end = pas->direct_time + len;
+    return (end > now || end < now - 2.0) ? now - len - 0.05 : pas->direct_time;
+}
+
+/* n frames of what was written, every frame is the average over its time */
+static void PAS_DirectPlay(int16_t (*buf)[2], Bitu n) {
+    const double step = 1000.0 / DIRECT_RATE;
+    double t = PAS_DirectStart(n);
+
+    for (Bitu i = 0; i < n; i++) {
+        const double end = t + step;
+        double l = 0, r = 0;
+        while (!pas->direct.empty() && pas->direct.front().time < end) {
+            const PAS_State::DirectSample &d = pas->direct.front();
+            if (d.time > t) {
+                l += (int16_t)pas->pcm_l * (d.time - t);
+                r += (int16_t)pas->pcm_r * (d.time - t);
+                t = d.time;
+            }
+            pas->pcm_l = d.l;
+            pas->pcm_r = d.r;
+            pas->direct.pop_front();
+        }
+        buf[i][0] = (int16_t)((l + (int16_t)pas->pcm_l * (end - t)) / step);
+        buf[i][1] = (int16_t)((r + (int16_t)pas->pcm_r * (end - t)) / step);
+        t = end;
+    }
+    pas->direct_time = t;
 }
 
 /* what this card can record from the other channels of the mixer */
@@ -432,6 +570,16 @@ static void PAS_EnableTaps(bool on) {
 /* The PCM channel runs at the timer 0 rate and its callback clocks the card, so the
  * channel only exists while the card is actually fetching samples. */
 static void PAS_UpdateChannel(void) {
+    if (PAS_Direct()) {
+        PAS_EnableTaps(!(pas->pcm_ctrl & PCM_OUTPUT));
+        pas->chan->SetFreq(DIRECT_RATE);
+        pas->chan->Enable(true);
+        PAS_DirectTimer();
+        return;
+    }
+    pas->direct.clear();
+    pas->direct_l = pas->pcm_l;
+    pas->direct_r = pas->pcm_r;
     if (!PAS_Running()) {
         pas->chan->Enable(false);
         PAS_EnableTaps(false);
@@ -625,7 +773,33 @@ static void PAS_RecordInput(int16_t (*in)[2], Bitu n, double rate) {
     }
 }
 
+static void PAS_DirectCallBack(Bitu len) {
+    int16_t buf[512][2];
+
+    while (len > 0) {
+        const Bitu n = len < 512 ? len : 512;
+        if (pas->pcm_ctrl & PCM_OUTPUT) {
+            PAS_DirectPlay(buf, n);
+            if (!(pas->audiofilt & FILT_UNMUTE)) memset(buf, 0, n * sizeof(buf[0]));
+        }
+        else {
+            PAS_RecordInput(buf, n, DIRECT_RATE);
+            pas->direct_time = PAS_DirectStart(n) + n * 1000.0 / DIRECT_RATE;
+            for (Bitu i = 0; i < n; i++) {
+                pas->direct_in_pos++;
+                pas->direct_in[pas->direct_in_pos][0] = buf[i][0];
+                pas->direct_in[pas->direct_in_pos][1] = buf[i][1];
+            }
+            memset(buf, 0, n * sizeof(buf[0]));
+        }
+        pas->chan->AddSamples_s16(n, &buf[0][0]);
+        len -= n;
+    }
+}
+
 static void PAS_CallBack(Bitu len) {
+    if (PAS_Direct()) { PAS_DirectCallBack(len); return; }
+
     int16_t buf[512][2], in[512][2];
     const unsigned int ticks_per_frame = PAS_CompatStereo() ? 2 : 1;
 
@@ -682,6 +856,7 @@ static void PAS_CounterLoaded(unsigned int n) {
     if (n == 1) c.count = c.reload;
     if (n == 0) {
         pas->c0_start = PIC_FullIndex();
+        pas->direct_tick = 0;
         PAS_UpdateChannel();
     }
 }
@@ -870,9 +1045,10 @@ static Bitu PAS_Read(Bitu port, Bitu /*iolen*/) {
 
     switch (off) {
         case 0x0800: return (pas->type == PAS_16) ? pas->audio_mixer : 0xff;
-        case 0x0801: PAS_Sync(); return pas->irq_stat & 0xdf;
+        case 0x0801: PAS_Sync(); PAS_DirectStatus(); return PAS_Direct() ? pas->irq_stat : (pas->irq_stat & 0xdf);
         case 0x0802: return pas->audiofilt;
         case 0x0803: return orig ? pas->irq_ena : (pas->irq_ena | 0x20); /* board revision bits read-only */
+        case 0x0c00: case 0x0c01: return PAS_DirectRead(off & 1);
         case 0x0c02: return pas->pcm_ctrl;
 
         case 0x1000: case 0x1001: case 0x1002: return PAS_PITRead(off & 3);
@@ -942,12 +1118,16 @@ static void PAS_Write(Bitu port, Bitu val_, Bitu /*iolen*/) {
         case 0x0801:
             PAS_Sync();
             pas->irq_stat &= (uint8_t)~val;
+            if (val & INT_SAMP) pas->direct_tick = PAS_DirectPeriod();
             if (orig || !(pas->irq_stat & 0x1f)) PAS_LowerIRQ();
             return;
         case 0x0802:
             PAS_Sync();
             if (orig && (val & FILT_UNMUTE) && !(pas->audiofilt & FILT_UNMUTE)) pas->irq_ena = pas->irq_stat = 0;
-            if ((val & FILT_GATE0) && !(pas->audiofilt & FILT_GATE0)) pas->c0_start = PIC_FullIndex();
+            if ((val & FILT_GATE0) && !(pas->audiofilt & FILT_GATE0)) {
+                pas->c0_start = PIC_FullIndex();
+                pas->direct_tick = 0;
+            }
             if ((val & FILT_GATE1) && !(pas->audiofilt & FILT_GATE1)) pas->pit[1].count = pas->pit[1].reload;
             pas->stereo_lr = false;
             pas->dma8_ff = false;
@@ -960,9 +1140,10 @@ static void PAS_Write(Bitu port, Bitu val_, Bitu /*iolen*/) {
             pas->irq_ena = val & 0x1f;
             pas->irq_stat &= (uint8_t)((val & 0x1f) | 0xe0);
             if (!(pas->irq_stat & 0x1f)) PAS_LowerIRQ();
+            PAS_DirectTimer();
             return;
         case 0x0c00: case 0x0c01:
-            PAS_Sync(); /* PIO sample data: not emulated (86Box neither) */
+            PAS_DirectWrite(off & 1, val);
             return;
         case 0x0c02:
             PAS_Sync();
@@ -1186,6 +1367,7 @@ bool PAS_FMSplit(void) {
 void PAS_ShutDown(void) {
     if (!pas) return;
     PIC_RemoveEvents(PAS_YM3802TimerEvent);
+    PIC_RemoveEvents(PAS_SampleEvent);
     PAS_LowerIRQ();
     if (pas->dma_chan && pas->dma_chan->callback == PAS_DMA_CallBack) pas->dma_chan->Register_Callback(nullptr);
     if (MixerChannel *fm = MIXER_FindChannel("FM")) fm->SetScale(pas->fm_scale);
@@ -1196,6 +1378,7 @@ void PAS_ShutDown(void) {
 /* ---- save states ---- */
 
 void *PAS_YM3802TimerEvent_PIC_Event = (void*)((uintptr_t)PAS_YM3802TimerEvent); /* for the event table of pic.cpp */
+void *PAS_SampleEvent_PIC_Event = (void*)((uintptr_t)PAS_SampleEvent);
 
 namespace {
 
@@ -1307,6 +1490,11 @@ private:
         if (owner) PAS_SetDMA(pas->dma);
         else pas->dma_chan = (pas->dma == 4) ? nullptr : GetDMAChannel((uint8_t)pas->dma);
         if (pas->type != PAS_ORIGINAL) PAS_ApplySBCompat();
+
+        pas->direct.clear();
+        pas->direct_l = pas->pcm_l;
+        pas->direct_r = pas->pcm_r;
+        pas->direct_tick = PAS_DirectPeriod();
 
         const bool enabled = pas->chan->enabled;
         pas->chan->LoadState(stream);

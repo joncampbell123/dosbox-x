@@ -18,12 +18,14 @@ The helpers are those of ../audiopci/apcitest.py.
 --record     record the 1 kHz tone of "recording source" with the PCM of the card, in all formats it has
 --mixer      record FM music, a CD, the PC speaker and "recording source" with different settings of the input mixer. Needs
              genisoimage.
+--direct     play and record tones without DMA, through the ports F88h and F89h, on all three cards. With --savestate: test
+             save states while such a tone plays, on the card of --type.
 --parts      the parts to run (default: functions device blocks keys)
 --set        more lines for [sblaster], separated by ;
 --keep       keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if the test passes."""
-import argparse, array, glob, os, shutil, subprocess, sys, tempfile, time
+import argparse, array, cmath, glob, math, os, shutil, subprocess, sys, tempfile, time, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
@@ -116,6 +118,79 @@ def recordings(d, card_type):
             if abs(level - 16384) > 330 or rest > (160 if bits == 8 else 33): good = False
     return good
 
+def spectrum(s):
+    def fft(x):
+        n = len(x)
+        if n == 1: return x
+        a, b = fft(x[::2]), fft(x[1::2])
+        t = [cmath.exp(-2j * math.pi * k / n) * b[k] for k in range(n // 2)]
+        return [p + q for p, q in zip(a, t)] + [p - q for p, q in zip(a, t)]
+    n = len(s)
+    return [abs(v) * 4 / n for v in fft([x * (0.5 - 0.5 * math.cos(2 * math.pi * i / n)) for i, x in enumerate(s)])[:n // 2]]
+
+def tone(s, freq, rate):
+    """the amplitude of the tone, and of the rest up to 3.5 kHz: above are the steps between the samples"""
+    v, width = spectrum(s), rate / len(s)
+    at = round(freq / width)
+    total = lambda bins: (sum(v[i] ** 2 for i in bins) / 1.5) ** 0.5
+    return total(range(at - 3, at + 4)), total(i for i in range(round(60 / width), round(3500 / width)) if abs(i - at) > 3)
+
+def direct(a, work, load, card):
+    """direct() in pastest.c"""
+    good, runs = True, []
+    for card_type in ('pas', 'pasplus', 'pas16'):
+        for how in ('X', 'S', 'T', 'TS', 'P', 'I', 'IS') + (('W', 'WS', 'WI', 'WIS') if card_type == 'pas16' else ()):
+            d = os.path.join(work, card_type + how)
+            os.mkdir(d)
+            shutil.copy(os.path.join(work, 'pastest.exe'), d)
+            conf = os.path.join(d, 'test.conf')
+            a.type = card_type
+            with open(conf, 'w') as f:
+                f.write(config(a, d, card + 'recording source=1khz tone\n', load, 'dx-capture /A pastest p ' + how) + '[mixer]\nrate=44100\n')
+            runs.append((card_type, how, d, conf))
+    end = time.time() + a.timeout
+    for i in range(0, len(runs), 9):
+        procs = []
+        for card_type, how, d, conf in runs[i:i + 9]:
+            env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
+            o = open(os.path.join(d, 'dosbox.txt'), 'wb')
+            procs.append(subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=d, env=env, stdout=o, stderr=o))
+        for proc in procs:
+            try: proc.wait(max(1, end - time.time()))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                print('DOSBox-X did not finish')
+    for card_type, how, d, conf in runs:
+        log = find(d, 'pastest.log')
+        lines = open(log, errors='replace').read().split('\n') if log else []
+        ok, text = bool(lines) and any(l.startswith('PASSED') for l in lines), [l[5:] for l in lines if 'samples, expected' in l]
+        rate = 44100
+        if 'I' in how:
+            name = find(d, 'direct.raw')
+            b = open(name, 'rb').read() if name else b''
+            s = array.array('h', b) if 'W' in how else [(x - 128) * 256 for x in b]
+            rate = 1193182 / 148
+            sides = [(s[c::2][512:2560], 1000) for c in (0, 1)] if 'S' in how else [(s[2048:4096], 1000)]
+        elif 'P' in how: sides = []
+        else:
+            b = array.array('h')
+            for name in glob.glob(os.path.join(d, '*.wav')):
+                with wave.open(name) as w: b.frombytes(w.readframes(w.getnframes()))
+            loud = [i for i in range(0, len(b) - 1, 2) if abs(b[i]) + abs(b[i + 1]) > 1500]
+            at = (loud[0] // 2 + 11025) if loud else 0
+            f = 1193182 / 148 / 8
+            sides = [(b[c::2][at:at + 16384], f / 2 if c and 'S' in how else f) for c in (0, 1)] if loud else []
+        if 'P' not in how and not sides: ok = False; text.append('no sound')
+        for s, f in sides:
+            if len(s) not in (2048, 16384): ok = False; text.append('too short'); continue
+            v, rest = tone(s, f, rate)
+            text.append('%.0f Hz: %.0f, the rest %.0f' % (f, v, rest))
+            if rest > v * (0.02 if 'I' in how else 0.03) or v < 4000: ok = False
+        if not ok: good = False
+        print('%s %-8s %-4s %s' % ('ok  ' if ok else 'FAIL', card_type, how, '; '.join(text)))
+    return good
+
 # record_mixer() in pastest.c: what is recorded, 1 = as loud as it is
 MIXES = (('as the driver starts', 1, 1, 1, 0), ('FM only', 1, 0, 0, 0), ('line input only', 0, 1, 0, 0), ('CD only', 0, 0, 1, 0),
          ('microphone only', 0, 1, 0, 0), ('FM and CD at 50%', 0.5, 0, 0.5, 0), ('FM and CD on the output mixer', 0, 0, 0, 0),
@@ -150,7 +225,7 @@ def savestate(a, work, load, card):
         ctl = ap.Control()
         conf, raw = os.path.join(d, 'run%d.conf' % run), os.path.join(d, 'run%d.raw' % run)
         with open(conf, 'w') as f:
-            f.write(config(a, d, card if run == 1 else other, load if run == 1 else '', 'pastest ' + ('s' if run == 1 else 'w'),
+            f.write(config(a, d, card if run == 1 else other, load if run == 1 else '', 'pastest ' + ('w' if run == 2 else 'u' if a.direct else 's'),
                            'mcp_server=%d\ndebugger headless=true\n' % ctl.port))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE=raw, SDL_DISKAUDIODELAY='22')
         with open(os.path.join(d, 'run%d.txt' % run), 'wb') as o:
@@ -211,6 +286,7 @@ def main():
     p.add_argument('--levels', action='store_true')
     p.add_argument('--record', action='store_true')
     p.add_argument('--mixer', action='store_true')
+    p.add_argument('--direct', action='store_true')
     p.add_argument('--parts', nargs='*', default=['functions', 'device', 'blocks', 'keys'])
     p.add_argument('--timeout', type=int, default=60)
     p.add_argument('--keep', action='store_true')
@@ -226,8 +302,8 @@ def main():
         card = ''.join(l + '\n' for l in a.set.split(';') if l)
         if a.irq: card += 'pas irq=%s\n' % a.irq
         if a.dma: card += 'pas dma=%s\n' % a.dma
-        if a.savestate or a.levels:
-            good = (levels if a.levels else savestate)(a, work, load, card)
+        if a.savestate or a.levels or a.direct:
+            good = (savestate if a.savestate else direct if a.direct else levels)(a, work, load, card)
             print('PASSED' if good else 'FAILED')
             return 0 if good else 1
         if a.record:

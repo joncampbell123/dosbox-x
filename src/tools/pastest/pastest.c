@@ -864,6 +864,135 @@ static void record_mixer(u32 cd_start) {
 	cd_command(0x85,0);
 }
 
+/* ---- direct mode: samples through F88h and F89h, without DMA. 8000 samples a second for each channel: 1 kHz on the left side
+ * (and on both with one channel), 500 Hz on the right side. */
+static const int sine[16] = { 0,6270,11585,15137,16384,15137,11585,6270,0,-6270,-11585,-15137,-16384,-15137,-11585,-6270 };
+static volatile unsigned direct_n;
+static unsigned direct_max;
+static u8 direct_wide,direct_stereo,direct_input,direct_timer;
+static u8 far *direct_mem;
+
+static void direct_sample(void) {
+	const unsigned n = direct_n++;
+	int v;
+
+	if (direct_input) {
+		if (n >= direct_max) return;
+		if (direct_wide) ((u16 far*)direct_mem)[n] = inpw(card_base + 0xC00);
+		else direct_mem[n] = (u8)inp(card_base + 0xC00);
+		return;
+	}
+	if (!direct_stereo) v = sine[(n * 2) & 15];
+	else if (n & 1) v = sine[(n >> 1) & 15];
+	else v = sine[n & 15];
+	if (direct_wide) outpw(card_base + 0xC00,(u16)v);
+	else outp(card_base + 0xC00,(u8)((v >> 8) + 128));
+}
+
+static void __interrupt __far on_direct(void) {
+	if (direct_timer) direct_sample();
+	else {
+		const u8 st = (u8)inp(card_base + 0x801);
+
+		outp(card_base + 0x801,st);
+		if (st & 4) direct_sample();
+		if (irq >= 8) outp(0xA0,0x20);
+	}
+	outp(0x20,0x20);
+}
+
+/* how: letters, W 16 bit, S stereo, I input, T the timer of the PC instead of the sample interrupt, P only poll the status,
+ * V for save states, see save_state() */
+static void direct(const char *how) {
+	const u8 vec = (u8)(irq < 8 ? 8 + irq : 0x68 + irq);
+	const u16 mask_port = irq < 8 ? 0x21 : 0xA1;
+	const u8 mask_bit = (u8)(1 << (irq & 7));
+	volatile u16 far *bios_ticks = (volatile u16 far*)MK_FP(0x40,0x6C);
+	u8 old_mask,old_filter = state[ST_FILTER],old_cross = state[ST_CROSS];
+	u16 rate,tick;
+	u32 want;
+	unsigned i,n,from = 0;
+	int file;
+
+	direct_wide = strchr(how,'W') != NULL; direct_stereo = strchr(how,'S') != NULL; direct_input = strchr(how,'I') != NULL;
+	direct_timer = strchr(how,'T') != NULL;
+	direct_max = 8192;
+	direct_mem = (u8 far*)_fmalloc(direct_max * 2);
+	if (direct_mem == NULL) { check(0,"memory"); return; }
+	rate = direct_stereo ? 74 : 148;
+	func(F_SETMIXER,100,OUTPUT_MIXER,6); func(F_SETMIXER,100,OUTPUT_MIXER,13);
+
+	outp(card_base + 0x802,0x20);					/* no filter */
+	outp(card_base + 0xC02,old_cross & 0x0F);
+	if (type == 3) outp(card_base + 0x8001,direct_wide ? inp(card_base + 0x8001) | 4 : inp(card_base + 0x8001) & ~4);
+	outp(card_base + 0x1003,0x36);
+	outp(card_base + 0x1000,(u8)rate); outp(card_base + 0x1000,0);
+	outp(card_base + 0x801,0x0F);
+	direct_n = 0;
+	outp(card_base + 0xC02,(old_cross & 0x0F) | 0x40 | (direct_stereo ? 0 : 0x20) | (direct_input ? 0 : 0x10));
+
+	if (strchr(how,'P')) {
+		u16 last,now;
+		u32 t = 0;
+
+		outp(card_base + 0x802,0x60);
+		outp(0x43,0x34); outp(0x40,0); outp(0x40,0);
+		outp(0x43,0); last = inp(0x40); last |= inp(0x40) << 8;
+		while (t < 119318UL) {					/* 100 ms */
+			if (inp(card_base + 0x801) & 4) { outp(card_base + 0x801,4); direct_sample(); }
+			outp(0x43,0); now = inp(0x40); now |= inp(0x40) << 8;
+			t += (u16)(last - now); last = now;
+		}
+		outp(0x43,0x36); outp(0x40,0); outp(0x40,0);
+		want = 119318UL / rate;
+		n = direct_n;
+	}
+	else if (direct_timer) {
+		old_irq = _dos_getvect(8);
+		_disable();
+		_dos_setvect(8,on_direct);
+		outp(0x43,0x36); outp(0x40,(u8)rate); outp(0x40,0);
+		outp(card_base + 0x802,0x60);
+		_enable();
+		/* DOS time stands still: count */
+		want = 1193182UL / rate * 3 / 2;
+		while (direct_n < (unsigned)want) ;
+		n = direct_n;
+		_disable();
+		_dos_setvect(8,old_irq);
+		outp(0x43,0x36); outp(0x40,0); outp(0x40,0);
+		_enable();
+	}
+	else {
+		old_irq = _dos_getvect(vec);
+		_dos_setvect(vec,on_direct);
+		old_mask = (u8)inp(mask_port);
+		outp(mask_port,old_mask & ~mask_bit);
+		outp(card_base + 0x803,4);
+		outp(card_base + 0x802,0x60);
+		if (strchr(how,'V')) { mark("SAVE.NOW"); delay(1000); }
+		for (i=0,tick=*bios_ticks;i <= 27;) if (*bios_ticks != tick) {	/* 27 whole ones */
+			tick = *bios_ticks;
+			if (i++ == 0) from = direct_n;
+		}
+		n = direct_n - from;
+		outp(card_base + 0x803,0);
+		outp(mask_port,old_mask);
+		_dos_setvect(vec,old_irq);
+		want = 27UL * 65536UL / rate;
+	}
+	outp(card_base + 0x802,old_filter);
+	outp(card_base + 0xC02,old_cross);
+	if (type == 3) outp(card_base + 0x8001,inp(card_base + 0x8001) & ~4);
+	out("info %u samples, expected %lu",n,want);
+	check(n >= want - want / 50 && n <= want + want / 50,"number of samples");
+	if (strchr(how,'V')) { change_all(); mark("LOAD.NOW"); delay(1500); }
+	if (direct_input && _dos_creat("DIRECT.RAW",0,&file) == 0) {
+		_dos_write(file,direct_mem,direct_max * (direct_wide ? 2 : 1),&i);
+		_dos_close(file);
+	}
+}
+
 static void play(int state_test) {
 	u8 far *mem = (u8 far*)_fmalloc(16384);
 	const u8 vec = (u8)(irq < 8 ? 8 + irq : 0x68 + irq);
@@ -941,12 +1070,12 @@ int main(int argc,char **argv) {
 	const char part = argc > 1 ? argv[1][0] & 0xDF : 0;
 
 	if (part == 'W') { mark("WAIT.NOW"); delay(15000); return 1; }
-	if (part == 'S') {	/* no open files, and the output in memory until the end */
+	if (part == 'S' || part == 'U') {	/* no open files, and the output in memory until the end */
 		lf = NULL;
 		if (!int2f()) return 1;
 		text_used = 0; errors = 0;
 		func(F_SETMIXER,25,OUTPUT_MIXER,6); func(F_SETMIXER,25,OUTPUT_MIXER,13);
-		play(1);
+		if (part == 'U') direct("SV"); else play(1);
 		lf = fopen("PASTEST.LOG","w");
 		fputs(text,lf);
 		fprintf(lf,errors ? "FAILED\n" : "PASSED\n");
@@ -958,6 +1087,7 @@ int main(int argc,char **argv) {
 		initial("info at the start");
 		if (part == 'L') { fm_levels(); both(6,0); play(2); }
 		if (part == 'R') { record(8,1,NULL); record(8,2,NULL); if (type == 3) { record(16,1,NULL); record(16,2,NULL); } }
+		if (part == 'P') direct(argc > 2 ? argv[2] : "");
 		if (part == 'M') record_mixer(strtoul(argv[2],NULL,10));
 		if (part == 'B' || part == 0) blocks();
 		if (part == 'K' || part == 0) keys();

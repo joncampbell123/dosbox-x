@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Pro AudioSpectrum: digital sound without DMA, through the ports
+    F88h and F89h, with the sample interrupt. Leather Goddesses of
+    Phobos 2 and the demo of Star Control II play their digital sound
+    that way, they were silent.
   - [AI] PC-9801-86: the volumes of FM music and of the CD that the
     guest sets, and its mute, work. After a reset nothing can be
     recorded before the guest sets the volumes for it, as on a real
