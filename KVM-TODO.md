@@ -1027,6 +1027,13 @@ throttles the guest by duty cycle.
   - Charging the time at once brings back timer interrupts back to back. Charging it bit by bit makes the guest slower after
     each interruption, and Linux can still measure in that time.
   - Way around it: the kernel option `snd_intel8x0.ac97_clock=48000`, then Linux does not measure.
+- Windows 2000: playback had silences of up to 12 ms while Windows wrote files, with AC'97 and ES1371 (2026-12-29).
+  - Cause: PIO disk writes. The hard disk offered 128 sectors per interrupt, and Windows moves a block within its interrupt
+    handler (20 to 35 ms). Fixed in 9af4710bf: 16 sectors, about 3 ms.
+  - Playbacks of 2.5 s with a gap, KVM: 16 of 60 before, 2 of 30 with 16 sectors, 0 of 20 with DMA. Normal core: 0 of 70.
+  - DMA also avoids it: `pci bus master=piix4` in [ide, primary] and `pci isa bridge=piix4` in [dosbox].
+  - PIO writes on KVM are 4 to 8% slower than with 128 sectors, reads are not. States with 128 sectors load and go on.
+  - [ ] The cause of the 2 gaps left is not known; the host was busy with other work.
 - [x] Windows 98 (the test image, not patched with patcher9x) stopped at an empty desktop in 1 of 62 starts, both with and
   without `KVM_FollowTSC()` (2026-12-29). Most likely the known crash of Explorer from the Windows 9x TLB bug, about 1% of the
   starts, see TODO.md: in a saved state Explorer had ended (its task was freed, no icons), while the other tasks of Windows
