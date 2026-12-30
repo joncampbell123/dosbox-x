@@ -2461,9 +2461,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - [ ] Left there: the sample ports of the PAS (F88h, F89h); on the 86 board the volumes of FM and line for the output (A466h
   000b and 010b) and the mute at A66Eh; the state of its volumes after a reset is not known, 15 (all is recorded) is a
   guess.
-- [ ] PC speaker: its sound is squeezed for a moment when something renders the mixer within a millisecond, for example
-  a program that reads the DMA counter of the PAS. Half a period of 600 Hz was missing in the recording at that moment,
-  the output was not checked. See the comment at `PCSPEAKER_CallBack`.
+- [x] PC speaker: its sound was squeezed whenever something rendered the mixer within a millisecond: AdLib register writes, a
+  program that reads the DMA counter of the PAS, "sample accurate=true". Each change of the output now has an absolute
+  time, and the callback renders only the time it is asked for. `CheckPITSynchronization` also lost or added an edge if
+  the timer and the speaker were on different sides of it. Fixed in bffdb3b6d. Test: `src/tools/spktest`.
 - [x] Sound Blaster 16 in PC-98 mode: recording and playback are right with all IRQs and DMA channels (`src/tools/pc98sound`,
   sb-*). 16-bit recordings were partly heard from the speakers, fixed in 25964edaf. PC mode with 16-bit sound on an 8-bit DMA
   channel had the same fault, not tested there.
