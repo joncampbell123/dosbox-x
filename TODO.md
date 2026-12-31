@@ -2517,8 +2517,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
     for a DOS box, does not change the PCI register.
   - Found on the way (673bfdf71): no linear framebuffer on machine=svga_dosbox with -fastlaunch, nor after loading a save
     state that has it at another address than the session.
-- [ ] HD Audio and AHCI take over each byte of a memory base address on its own. No harm is known, the memory handlers do not
-  take each other's place. `config_written()` would fit.
+- [x] HD Audio and AHCI took over each byte of a memory base address on its own. No guest could notice it, the new test passed
+  before too. They use `config_written()` now (748e938f9). Test: src/tools/pcimove, `pcimmove.c` moves the memory ranges of
+  HD Audio, AHCI, OHCI, EHCI, BT-948 and RTL8139. Linux 6.18 with `reserve=0xF0000000,0x200000` moves HD Audio and AHCI, sound
+  and disk work there. Not tested with Windows 7.
 - [x] Two devices at the same I/O ports: when one moved away, the other had lost the ports too. Fixed 2026-12-30 (418a21304):
   `IO_Owners` in iohandler.cpp knows all of them in the order they came, the last one answers. Test: src/tools/pcimove.
   A write still goes to the last one only, on a real PC two ISA cards both take it.
