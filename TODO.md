@@ -3692,8 +3692,13 @@ controllers without registers.
   - Windows 3.1, standard and enhanced mode: aspiwin.c with WINASPI.DLL 1.0 and VASPID.386 1.0, and aspitest in a DOS
     window. What these need is not in Adaptec's specification, see the comments in aspi.cpp: the fifth byte of the IOCTL,
     SRB command 7Fh, routines for protected mode, INT 2Fh AX=1605h, 1683h and 1685h.
-- [ ] ASPI, left: scatter/gather and the residual length (neither driver above has them, later ones do), CDBs longer than
-  12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups 3.11 (not tested).
+  - Residual length (SRB flag 04h) and the extended inquiry that announces it (55h AAh at offset 4), 2026-12-31, bd2af1ee4. The
+    same answers as ASPI4DOS.SYS 3.36; ASPI2DOS.SYS has it since 3.22 at least, ASPI4DOS.SYS 3.22 and BTDOSM.SYS do not.
+    Not tested: WINASPI.DLL since then, and a real program that uses it.
+  - No scatter/gather, on purpose: ASPI2DOS.SYS 3.68, ASPI4DOS.SYS 3.36, ASPI8DOS.SYS 1.32 and ASPI8U2.SYS 1.00 all announce
+    that they do not have it. The format of the list is only documented for OS/2, with physical addresses.
+- [ ] ASPI, left: CDBs longer than 12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups
+  3.11 (not tested).
 - [x] type=bt948: BusLogic BT-948, PCI 104B:1040 (slot 11, I/O D900h, memory F0300000h), 2026-12-29. A narrow card with
   firmware 5.07B: it has the 8 SCSI IDs of our bus, and all BusLogic drivers below know it. `iobase` gives it an ISA
   address too (off by default, as on the real card). A subclass of the AHA-1542 in scsi.cpp.
