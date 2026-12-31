@@ -6205,6 +6205,7 @@ void DOSBOX_SetupConfigSections(void) {
                     "Operating systems with a driver for these load it and may use DMA (Windows 98 and later,\n"
                     "Windows NT, Linux). The \"pnp\" setting does not apply to these channels (the PCI function\n"
                     "reports them, not ISA PnP). Not available in PC-98 mode.\n"
+                    "32-bit accesses to the data ports always work there, as with \"enable pio32=true\".\n"
                     "Windows 98 finds the controller as new hardware and may ask for its CD. DMA has to be turned on\n"
                     "for the disk in the Device Manager. The disk is fastest together with \"hard disk instant mode\".");
         }

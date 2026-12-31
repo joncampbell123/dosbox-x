@@ -797,6 +797,8 @@ public:
     bool int13fakeio;       /* on certain INT 13h calls, force IDE state as if BIOS had carried them out */
     bool int13fakev86io;        /* on certain INT 13h calls in virtual 8086 mode, trigger fake CPU I/O traps */
     bool enable_pio32;      /* enable 32-bit PIO (if disabled, attempts at 32-bit PIO are handled as if two 16-bit I/O) */
+    /* a PIIX makes two 16-bit accesses to the data port of a 32-bit one. Its Linux driver relies on that. */
+    bool pio32() const { return enable_pio32 || bm != NULL; }
     bool ignore_pio32;      /* if 32-bit PIO enabled, but ignored, writes do nothing, reads return 0xFFFFFFFF */
     bool register_pnp;
     unsigned short alt_io;
@@ -9859,7 +9861,7 @@ static Bitu ide_baseio_r(Bitu port,Bitu iolen) {
         return ~(0UL);
     }
 
-    if (!ide->enable_pio32 && iolen == 4)
+    if (!ide->pio32() && iolen == 4)
         return ide_baseio_r(port,2) + (ide_baseio_r(port+2,2) << 16);
     else if (ide->ignore_pio32 && iolen == 4)
         return ~0ul;
@@ -9930,7 +9932,7 @@ static void ide_baseio_w(Bitu port,Bitu val,Bitu iolen) {
         return;
     }
 
-    if (!ide->enable_pio32 && iolen == 4) {
+    if (!ide->pio32() && iolen == 4) {
         ide_baseio_w(port,val&0xFFFF,2);
         ide_baseio_w(port+2,val>>16,2);
         return;

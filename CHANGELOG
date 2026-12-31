@@ -1,4 +1,7 @@
 Next version:
+  - [AI] IDE: with "pci bus master" set to piix3 or piix4, 32-bit
+    accesses to the data port work without "enable pio32=true", as on
+    the real chips. Linux did not recognize the disks.
   - [AI] PCI: a device that the guest moves to other I/O ports no longer
     takes the ports of another device away, if that is at the address
     made of the new low byte and the old high byte (AC'97, AudioPCI,
