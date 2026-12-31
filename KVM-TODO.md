@@ -866,6 +866,13 @@ throttles the guest by duty cycle.
   | CBBENCH, 3000 cycles | 251 | 13640 | 5278 |
   | 200000 loops of 100 turns and one port read, 3000 cycles | 27401 | 28340 | 9424 |
 
+  Windows 95 did not like it: about half of its starts at `fixed 30000` stopped with "Windows protection error" (0 of 43
+  with the builds before). `max_ran` was applied before the cost of the exit was taken off, so a guest with little left of
+  its time slice was charged nothing for what it ran. Fixed the same day by the old order (18f790c19): 0 of 27 starts, 8 of 13
+  with the build before in the same run. The faster exits stay, only port reads lost a little (12.6 s instead of 10.2).
+  When comparing builds: it depends on the load of the host (none of 10 starts failed while a compiler ran), so run them
+  alternately, on an idle host.
+
   At 100000 cycles no difference. Not at `cycles=max`: OUTBENCH was 28% slower with it. Windows 98 at 30000 cycles is at
   the desktop after 19 instead of 23 s. 2 of about 140 starts stopped before the desktop, 0 of 137 with the build before;
   0 of 80 each in the last series. The screens of those two were not seen. Later stops at 30000 cycles showed the known

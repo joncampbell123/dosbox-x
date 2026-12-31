@@ -3697,10 +3697,18 @@ controllers without registers.
   configuration space). Revision 10h is reported: for older ones the driver of
   Windows works around chip errors that are not emulated. Not tested: a DOS driver.
 - [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542).
-- [ ] Windows 95, OS/2 and later Windows NT versions are not tested. Windows 98
-  works with both cards. Its hardware detection does not find the AHA-1520 (it
-  makes no access that looks for the chip), and it offers I/O 140h for it: set
-  iobase=140, or change it in the Device Manager.
+- [x] Windows 95 works with all five cards, 2026-12-30 (KVM with `cycles=fixed 30000`, and dynamic_x86): the 19 CAB
+  files of its CD and 20 MB to and from the SCSI disk compare equal. It finds the Am53C974 (whose driver it has installed
+  already), the BT-948 and the Plug & Play AHA-1520 by itself, the AHA-1542B with the search for new hardware.
+  - Seen once: a blue screen (0E in CONFIGMG(09)+6773) at the end of that search, with the AHA-1542B on dynamic_x86. Not
+    in four more searches (two of them with this card, two without a card). The cause is not known.
+  - The Windows copy with that blue screen mostly hangs on KVM at "Please wait while your computer shuts down" after a lot
+    of copying in a DOS box, without a SCSI card and with older builds (877df0a38: 6 of 6) too. Not on the other cores (4
+    of 4 fine). Not looked into, no SCSI problem.
+- [ ] OS/2 and later Windows NT versions are not tested. Windows 98 works with
+  both cards. Its hardware detection, and that of Windows 95, does not find the
+  AHA-1520 (it makes no access that looks for the chip), and it offers I/O 140h
+  for it: set iobase=140, or change it in the Device Manager.
 - The registers of the AHA-1520 follow Adaptec's AIC-6360 Data Book, as far as
   the AIC-6260 has them, and what ASPI2DOS.SYS and SPARROW.SYS expect.
 - WINNT.EXE from DOS copies all files to the hard disk, so Setup does not read
