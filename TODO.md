@@ -2509,8 +2509,11 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   take each other's place. `config_written()` would fit.
 - [ ] Two devices configured to the same I/O ports: when one moves away, the other has lost the ports too (iohandler.cpp has one
   handler for each port).
-- [ ] Linux 6.18 with ata_piix and `pci bus master=piix4`: "ata1.00: failed to IDENTIFY (I/O error, err_mask=0x2)" for a disk
-  that was mounted with `imgmount 2` without -ide (2026-12-30, old and new builds). Not looked into.
+- [x] Linux 6.18 with ata_piix and `pci bus master=piix3` or `piix4` did not recognize disks and CD-ROM drives: "failed to
+  IDENTIFY (I/O error, err_mask=0x2)". Fixed 2026-12-30 (0d7318762). Its driver reads the data port with 32-bit accesses, as a
+  PIIX allows. DOSBox-X made one access to the data port and one to port+2 of them without `enable pio32=true`, so half of
+  the data stayed in the drive. The channels of the PIIX function take them now without the setting.
+  - Disk (8 MB, read and written) and CD (6 MB) compare equal with DMA and PIO. Windows 98 on the PIIX4 works as before.
 
 # Sound Blaster 16 emulation
 
