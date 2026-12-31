@@ -3702,9 +3702,17 @@ controllers without registers.
   already), the BT-948 and the Plug & Play AHA-1520 by itself, the AHA-1542B with the search for new hardware.
   - Seen once: a blue screen (0E in CONFIGMG(09)+6773) at the end of that search, with the AHA-1542B on dynamic_x86. Not
     in four more searches (two of them with this card, two without a card). The cause is not known.
-  - The Windows copy with that blue screen mostly hangs on KVM at "Please wait while your computer shuts down" after a lot
-    of copying in a DOS box, without a SCSI card and with older builds (877df0a38: 6 of 6) too. Not on the other cores (4
-    of 4 fine). Not looked into, no SCSI problem.
+- [ ] Windows 95 often hangs on KVM at "Please wait while your computer shuts down" after 60 MB were copied in a DOS box
+  (2026-12-30). No SCSI problem, and not new (877df0a38: 6 of 6). Fresh copies of `~/emu/win95`, `cycles=fixed 30000`:
+  - Network card removed by the search for new hardware: 7 of 7 hang. 0 of 4 with a DOS box that copies nothing, 0 of 3
+    without a DOS box, 0 of 6 on dynamic_x86 with the copying. With the network card: 2 of 8.
+  - Windows idles. KERNEL32 waits without a time limit for the last process, MPREXE.EXE, whose thread is in ExitThread:
+    VWIN32's TERMINATE_THREAD handler, _PageFree, and there the VMM waits for the lock of a page (C00046B1). The page
+    table of MPREXE has the page (7FCF1000, once 00403000), but its frame is on the free list and has no owner any more,
+    so the lock that the VMM waits for is at address 0. Something released the frame before that.
+  - Probably the missing TLB flush of Windows 9x (see FlushMappedCacheBlock), not proven. A flush before every KVM_RUN
+    did not help (3 of 4 hang), as with Windows 98. DOSBox-X passes on the flushes that the guest does on the normal core.
+  - To do: the same test with an image that is patched with patcher9x.
 - [ ] OS/2 and later Windows NT versions are not tested. Windows 98 works with
   both cards. Its hardware detection, and that of Windows 95, does not find the
   AHA-1520 (it makes no access that looks for the chip), and it offers I/O 140h
