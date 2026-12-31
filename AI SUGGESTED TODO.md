@@ -5480,6 +5480,19 @@ READ(12) in `src/hardware/ide.cpp`).
 - How: for this target add `-fno-pie` for the compiler and `-no-pie` for the linker, if a test
   program links with them. Do not do it if the user's flags ask for PIE. Offer `--enable-pie`.
 
+**BOOT: the guest starts with IOPL 3 and NT set** (28a7c0906, `src/gui/sdlmain.cpp`).
+- Why: when a program ends, `DOS_Terminate()` returns with the flags 7202h, on purpose (Strike
+  Commander). BOOT sets the registers for the guest, but not the flags, so they stay if a program
+  has run before, such as the start banner. A real BIOS boots with IOPL 0 and NT clear; the list
+  of registers of a real PC-98 in `src/dos/dos_programs.cpp` has FL: 0246. Illusion City (PC-98)
+  crashes: its disk cache takes flags that an INT 21h has left in its memory for an entry of a
+  table, and overwrites its own code.
+- How: where the guest is started ("DOS kernel shutdown, booting a guest OS"), first evaluate the
+  lazy flags, then clear IOPL, NT, TF and DF and set IF.
+- Test: boot disk 1 of Illusion City with the start banner on. It has to reach the question about
+  the mouse. Without the fix it stops after "Mouse driver installed", and the log has "Illegal
+  Unhandled Interrupt Called 5". Until then, `startbanner=false` avoids the crash.
+
 ### 8. Fixes without an AI line in the commit
 
 These commits are not marked as AI-written, and `master` does not have them. They may not need a
