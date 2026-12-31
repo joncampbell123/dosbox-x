@@ -1993,7 +1993,7 @@ class VGA_PC98_256Planar_PageHandler : public PageHandler {
 			pegc_plane_write(pegc_plane_offset(addr),val,1);
 		}
 		uint16_t readw(PhysPt addr) override {
-			if (addr & 1u) return (uint16_t)(readb(addr) | (readb(addr+1u) << 8u));
+			if (addr & 1u) { const uint8_t lo = readb(addr); return (uint16_t)(lo | (readb(addr+1u) << 8u)); } /* in this order */
 			return (uint16_t)pegc_plane_read(pegc_plane_offset(addr),2);
 		}
 		void writew(PhysPt addr,uint16_t val) override {
@@ -2001,7 +2001,7 @@ class VGA_PC98_256Planar_PageHandler : public PageHandler {
 			pegc_plane_write(pegc_plane_offset(addr),val,2);
 		}
 		uint32_t readd(PhysPt addr) override {
-			if (addr & 3u) return (uint32_t)readw(addr) | ((uint32_t)readw(addr+2u) << 16u);
+			if (addr & 3u) { const uint16_t lo = readw(addr); return lo | ((uint32_t)readw(addr+2u) << 16u); }
 			return pegc_plane_read(pegc_plane_offset(addr),4);
 		}
 		void writed(PhysPt addr,uint32_t val) override {
