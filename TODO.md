@@ -2513,8 +2513,9 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   but the window stays at `S3_LFB_BASE`, which the VESA BIOS also reports. First check whether a guest does that at all.
 - [ ] HD Audio and AHCI take over each byte of a memory base address on its own. No harm is known, the memory handlers do not
   take each other's place. `config_written()` would fit.
-- [ ] Two devices configured to the same I/O ports: when one moves away, the other has lost the ports too (iohandler.cpp has one
-  handler for each port).
+- [x] Two devices at the same I/O ports: when one moved away, the other had lost the ports too. Fixed 2026-12-30 (418a21304):
+  `IO_Owners` in iohandler.cpp knows all of them in the order they came, the last one answers. Test: src/tools/pcimove.
+  A write still goes to the last one only, on a real PC two ISA cards both take it.
 - [x] Linux 6.18 with ata_piix and `pci bus master=piix3` or `piix4` did not recognize disks and CD-ROM drives: "failed to
   IDENTIFY (I/O error, err_mask=0x2)". Fixed 2026-12-30 (0d7318762). Its driver reads the data port with 32-bit accesses, as a
   PIIX allows. DOSBox-X made one access to the data port and one to port+2 of them without `enable pio32=true`, so half of
