@@ -537,7 +537,7 @@ CORE_NOINLINE void FetchMore() {
 	uint64_t la = m.fetch + have;
 	if (!m.l64) la = (uint32_t)la;
 	const TLBEntry e = Lookup(la,TLB_EXEC,m.user,cs);
-	const unsigned int offset = (unsigned int)la & 0xFFFu,more = std::min(15u - have,0x1000u - offset);
+	const unsigned int offset = (unsigned int)la & 0xFFFu,more = (std::min)(15u - have,0x1000u - offset);
 	for (unsigned int i=0;i < more;i++) m.buf[have + i] = e.host ? e.host[offset + i] : physdev_readb(e.phys + offset + i);
 	m.end = m.start + have + more;
 }
@@ -863,7 +863,7 @@ void LoadSegment(const uint8_t seg,const uint16_t sel) {
 		const uint64_t d = ReadDescriptor(sel,at);
 		SegmentFromDescriptor(s,sel,d);
 		if (!s.s || (s.type & 0xAu) == 8u) Fault(EXCEPTION_GP,sel & 0xFFFCu);
-		if ((s.type & 0xCu) != 0xCu && std::max(m.cpl,(unsigned int)sel & 3u) > s.dpl) Fault(EXCEPTION_GP,sel & 0xFFFCu);
+		if ((s.type & 0xCu) != 0xCu && (std::max)(m.cpl,(unsigned int)sel & 3u) > s.dpl) Fault(EXCEPTION_GP,sel & 0xFFFCu);
 		if (!s.present) Fault(EXCEPTION_NP,sel & 0xFFFCu);
 		MarkAccessed(at,d);
 		s.type |= 1;

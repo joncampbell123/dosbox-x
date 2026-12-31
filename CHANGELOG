@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Fixed compiling 64-bit builds with Visual Studio: std::min and
+    std::max in the 64-bit (long mode) core and the MMX/SSE code clashed
+    with macros of the Windows headers.
   - [AI] FPU: 32-bit Visual Studio builds no longer crash when a program
     uses FSINCOS or FPTAN, as Wolfenstein 3D does at startup. The
     assembly changed the EBX register, in which the compiler keeps the

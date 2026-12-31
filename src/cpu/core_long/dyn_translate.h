@@ -1964,7 +1964,7 @@ struct Translator : Emitter {
 		const DynInsn &last = insns[count - 1u];
 		b->rip = insns[0].ip; b->phys = phys; b->mode = mode;
 		b->start = (uint16_t)(phys & 0xFFFu);
-		b->end = (uint16_t)std::min((uint64_t)0x1000u,b->start + (last.ip - b->rip) + std::max((unsigned int)last.len,1u));
+		b->end = (uint16_t)(std::min)((uint64_t)0x1000u,b->start + (last.ip - b->rip) + (std::max)((unsigned int)last.len,1u));
 		b->valid = true; b->top = -1; b->code = pos; b->from = NULL; b->hash_next = b->page_next = NULL;
 
 		/* CPU_Cycles counts as in the interpreter, but the block goes on to its end if it has begun */

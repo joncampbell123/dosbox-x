@@ -257,7 +257,7 @@ bool LookAt(const uint16_t sel,CPU_LongSegment &s,uint32_t &high,const char what
 		if (what == 'v') return false;
 		if (s.type != 2 && s.type != 9 && s.type != 0xB && (s.type != 0xC || what == 'l')) return false;
 	}
-	return (s.s && (s.type & 0xCu) == 0xCu) || std::max(m.cpl,(unsigned int)sel & 3u) <= s.dpl;
+	return (s.s && (s.type & 0xCu) == 0xCu) || (std::max)(m.cpl,(unsigned int)sel & 3u) <= s.dpl;
 }
 
 /* LLDT and LTR: 16-byte descriptors */

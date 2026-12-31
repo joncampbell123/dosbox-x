@@ -19,14 +19,14 @@ template <typename T> uint64_t Bulk(const bool move,uint64_t count) {
 	const uint64_t di = Index(RDI),si = Index(RSI);
 	if (m.pre.as != 8 && ((di + count * sizeof(T)) > SizeMask(m.pre.as) || (move && (si + count * sizeof(T)) > SizeMask(m.pre.as)))) return 0;
 	const uint64_t to = Linear(es,di,sizeof(T),true);
-	count = std::min(count,ElementsInPage(to,sizeof(T)));
+	count = (std::min)(count,ElementsInPage(to,sizeof(T)));
 	if (!m.l64 && !m.flat[es][1]) return 0;
 	const uint8_t seg = SourceSegment();
 	uint8_t *from = NULL;
 	if (move) {
 		const uint64_t la = Linear(seg,si,sizeof(T),false);
 		if (!m.l64 && !m.flat[seg][0]) return 0;
-		count = std::min(count,ElementsInPage(la,sizeof(T)));
+		count = (std::min)(count,ElementsInPage(la,sizeof(T)));
 		if (count < 4) return 0;
 		const TLBEntry e = Lookup(la,TLB_READ,m.user,seg);
 		if (!e.host) return 0;

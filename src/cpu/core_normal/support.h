@@ -855,7 +855,7 @@ static INLINE void SSE_PMOVMSKB(uint32_t &d,const XMM_Reg &s) {
 ////
 
 static INLINE void MMX_PMINUB(MMX_reg &d,MMX_reg &s) {
-#define STEP(i) d.ub.b##i = std::min(d.ub.b##i,s.ub.b##i)
+#define STEP(i) d.ub.b##i = (std::min)(d.ub.b##i,s.ub.b##i)
 	STEP(0);
 	STEP(1);
 	STEP(2);
@@ -869,7 +869,7 @@ static INLINE void MMX_PMINUB(MMX_reg &d,MMX_reg &s) {
 }
 
 static INLINE void SSE_PMINUB(XMM_Reg &d,XMM_Reg &s) {
-#define STEP(i) d.u8[i] = std::min(d.u8[i],s.u8[i])
+#define STEP(i) d.u8[i] = (std::min)(d.u8[i],s.u8[i])
 	STEP(0);
 	STEP(1);
 	STEP(2);
@@ -892,7 +892,7 @@ static INLINE void SSE_PMINUB(XMM_Reg &d,XMM_Reg &s) {
 ////
 
 static INLINE void MMX_PMAXUB(MMX_reg &d,MMX_reg &s) {
-#define STEP(i) d.ub.b##i = std::max(d.ub.b##i,s.ub.b##i)
+#define STEP(i) d.ub.b##i = (std::max)(d.ub.b##i,s.ub.b##i)
 	STEP(0);
 	STEP(1);
 	STEP(2);
@@ -906,7 +906,7 @@ static INLINE void MMX_PMAXUB(MMX_reg &d,MMX_reg &s) {
 }
 
 static INLINE void SSE_PMAXUB(XMM_Reg &d,XMM_Reg &s) {
-#define STEP(i) d.u8[i] = std::max(d.u8[i],s.u8[i])
+#define STEP(i) d.u8[i] = (std::max)(d.u8[i],s.u8[i])
 	STEP(0);
 	STEP(1);
 	STEP(2);
@@ -1016,7 +1016,7 @@ static INLINE void SSE_PMULHUW(XMM_Reg &d,XMM_Reg &s) {
 ////
 
 static INLINE void MMX_PMINSW(MMX_reg &d,MMX_reg &s) {
-#define STEP(i) d.sw.w##i = std::min(d.sw.w##i,s.sw.w##i)
+#define STEP(i) d.sw.w##i = (std::min)(d.sw.w##i,s.sw.w##i)
 	STEP(0);
 	STEP(1);
 	STEP(2);
@@ -1026,7 +1026,7 @@ static INLINE void MMX_PMINSW(MMX_reg &d,MMX_reg &s) {
 }
 
 static INLINE void SSE_PMINSW(XMM_Reg &d,XMM_Reg &s) {
-#define STEP(i) d.i16[i] = std::min(d.i16[i],s.i16[i])
+#define STEP(i) d.i16[i] = (std::min)(d.i16[i],s.i16[i])
 	STEP(0);
 	STEP(1);
 	STEP(2);
@@ -1041,7 +1041,7 @@ static INLINE void SSE_PMINSW(XMM_Reg &d,XMM_Reg &s) {
 ////
 
 static INLINE void MMX_PMAXSW(MMX_reg &d,MMX_reg &s) {
-#define STEP(i) d.sw.w##i = std::max(d.sw.w##i,s.sw.w##i)
+#define STEP(i) d.sw.w##i = (std::max)(d.sw.w##i,s.sw.w##i)
 	STEP(0);
 	STEP(1);
 	STEP(2);
@@ -1051,7 +1051,7 @@ static INLINE void MMX_PMAXSW(MMX_reg &d,MMX_reg &s) {
 }
 
 static INLINE void SSE_PMAXSW(XMM_Reg &d,XMM_Reg &s) {
-#define STEP(i) d.i16[i] = std::max(d.i16[i],s.i16[i])
+#define STEP(i) d.i16[i] = (std::max)(d.i16[i],s.i16[i])
 	STEP(0);
 	STEP(1);
 	STEP(2);
