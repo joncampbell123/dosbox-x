@@ -1704,7 +1704,6 @@ Module::Module( Section* configuration ) : Module_base(configuration) {
 
 	usedoplemu = oplemu;
 	handler->Init( rate );
-	bool single = false;
 	switch ( oplmode ) {
 		case OPL_opl2:
 			single = true;
@@ -1761,21 +1760,33 @@ Module::Module( Section* configuration ) : Module_base(configuration) {
 		ReadHandler[1].Install(0x788,OPL_PAS_Read,IO_MB, 2 );
 	}
 	else {
-		//0x388 range
-		WriteHandler[0].Install(0x388,OPL_Write,IO_MB, 4 );
-		ReadHandler[0].Install(0x388,OPL_Read,IO_MB, 4 );
-		//0x220 range
-		if ( !single ) {
-			WriteHandler[1].Install(base,OPL_Write,IO_MB, 4 );
-			ReadHandler[1].Install(base,OPL_Read,IO_MB, 4 );
-		}
-		//0x228 range
-		WriteHandler[2].Install(base+8,OPL_Write,IO_MB, 2);
-		ReadHandler[2].Install(base+8,OPL_Read,IO_MB, 1);
+		InstallPorts(base,0x388);
 	}
 
 	//MAPPER_AddHandler(OPL_SaveRawEvent,MK_nothing,0,"caprawopl","Cap OPL",&item);
 	//item->set_text("Record FM (OPL) output");
+}
+
+void Module::InstallPorts( Bitu sbbase, Bitu fmbase ) {
+	for (unsigned int i=0;i < 3;i++) {
+		WriteHandler[i].Uninstall();
+		ReadHandler[i].Uninstall();
+	}
+	//0x388 range
+	if ( fmbase != 0 ) {
+		WriteHandler[0].Install(fmbase,OPL_Write,IO_MB, 4 );
+		ReadHandler[0].Install(fmbase,OPL_Read,IO_MB, 4 );
+	}
+	if ( sbbase != 0 ) {
+		//0x220 range
+		if ( !single ) {
+			WriteHandler[1].Install(sbbase,OPL_Write,IO_MB, 4 );
+			ReadHandler[1].Install(sbbase,OPL_Read,IO_MB, 4 );
+		}
+		//0x228 range
+		WriteHandler[2].Install(sbbase+8,OPL_Write,IO_MB, 2);
+		ReadHandler[2].Install(sbbase+8,OPL_Read,IO_MB, 1);
+	}
 }
 
 Module::~Module() {
@@ -1816,6 +1827,11 @@ std::string getoplemu() {
 void OPL_Init(Section* sec,OPL_Mode oplmode) {
 	Adlib::Module::oplmode = oplmode;
 	module = new Adlib::Module( sec );
+}
+
+//For ISA Plug & Play Sound Blasters: moves the ports, 0 = none
+void OPL_SetPorts(Bitu sbbase,Bitu fmbase) {
+	if (module != nullptr && !IS_PC98_ARCH) module->InstallPorts(sbbase,fmbase);
 }
 
 void OPL_ShutDown(Section* sec){

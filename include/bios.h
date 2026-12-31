@@ -477,4 +477,5 @@ bool ACPI_init();
         ISAPNP_SMALL_TAG(0xF,1), 0x00
 
 void ISA_PNP_devreg(ISAPnPDevice *x);
+void ISA_PNP_devunreg(ISAPnPDevice *x); /* takes it out and deletes it */
 #endif

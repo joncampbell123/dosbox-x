@@ -83,6 +83,7 @@
 #include "pas.h"
 #include "pic.h"
 #include "bios.h"
+#include "joystick.h"
 #include "hardware.h"
 #include "control.h"
 #include "setup.h"
@@ -100,6 +101,8 @@ using namespace std;
 #define CARD_INDEX_BIT 28u
 
 int MPU401_GetIRQ();
+Bitu MPU401_GetBase(void);
+void MPU401_SetBase(int base);
 void MIDI_RawOutByte(uint8_t data);
 bool MIDI_Available(void);
 void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixer);
@@ -657,7 +660,7 @@ static const char *sbMixerChanNames[MAX_CARDS] = {
 
 static EMU8K emu8k_chip;
 static MixerChannel *awe_chan = NULL;
-static const Bitu emu8k_base = 0x620;
+static const uint16_t emu8k_base = 0x620;
 
 static void AWE_CallBack(Bitu len)
 {
@@ -3980,8 +3983,21 @@ static const unsigned char ViBRA_sysdev[] = {
  * Gold PnP). Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the EMU8000 cards the EMU8000 ("WaveTable") if
  * it is active, then the game port (first card only). The ViBRA16S, SB16 PnP, AWE32, SB32 and AWE64 (Gold) IDs are from
  * driver ID lists (Linux sb16 and ns558, Windows 95), not from real cards. */
+class SB16_PnP;
+static SB16_PnP *sb_pnp[MAX_CARDS] = {NULL};
+static void SB_PnP_SetBase(const size_t ci,const Bitu base);
+static void SB_PnP_SetWaveTable(const uint16_t *io);
+
 class SB16_PnP : public ISAPnPDevice {
 	public:
+		/* what the guest has written to the activate and I/O registers, in save states */
+		enum { LD_AUDIO=0, LD_WAVETABLE, LD_GAME, LD_COUNT };
+		struct Regs {
+			uint8_t act[LD_COUNT];		/* 30h */
+			uint8_t unused;
+			uint16_t io[LD_COUNT][3];	/* 60h-65h */
+		} regs = {};
+		bool regs_valid = false; /* false: the card is still as it was configured at power-on */
 		enum Model { ViBRA16C, ViBRA16S, SB16PnP, AWE32, SB32, AWE64, AWE64Gold };
 		size_t ci = 0;
 		Model model = ViBRA16C;
@@ -3989,6 +4005,7 @@ class SB16_PnP : public ISAPnPDevice {
 		int ld_game = -1;       /* logical device number of the game port, -1 if none */
 		SB16_PnP(const size_t n_ci,const Model n_model,const bool wavetable) : ISAPnPDevice() {
 			ci = n_ci;
+			sb_pnp[ci] = this;
 			model = n_model;
 			const bool awe32 = model != ViBRA16C && model != ViBRA16S && model != SB16PnP; /* has an EMU8000 */
 			resource_ident = 0;
@@ -4198,76 +4215,132 @@ class SB16_PnP : public ISAPnPDevice {
 
 			end_write_res();        // END
 		}
+		~SB16_PnP() {
+			if (sb_pnp[ci] == this) sb_pnp[ci] = NULL;
+			if (ci == 0 && regs_valid) { /* a new card starts at the configured ports */
+				MPU401_SetBase(-1);
+				JOYSTICK_SetBase(0x200);
+			}
+		}
+		/* as a PnP BIOS leaves the card: active at the configured resources */
+		void SetDefaults(void) {
+			memset(&regs,0,sizeof(regs));
+			regs.act[LD_AUDIO] = 1;
+			regs.io[LD_AUDIO][0] = (uint16_t)sb[ci].hw.base;
+			if (ci == 0) {
+				const Bitu mpu = MPU401_GetBase();
+
+				regs.io[LD_AUDIO][1] = (uint16_t)(mpu != 0 ? mpu : 0x330);
+				regs.io[LD_AUDIO][2] = 0x388;
+				regs.act[LD_WAVETABLE] = regs.act[LD_GAME] = 1;
+				for (unsigned int i=0;i < 3;i++) regs.io[LD_WAVETABLE][i] = (uint16_t)(emu8k_base + 0x400u*i);
+				regs.io[LD_GAME][0] = 0x200;
+			}
+			regs_valid = true;
+		}
+		void Apply(const int d) {
+			const bool act = regs.act[d] != 0;
+			const uint16_t *io = regs.io[d];
+
+			if (d == LD_AUDIO) {
+				const Bitu base = act ? io[0] : 0;
+
+				SB_PnP_SetBase(ci,base);
+				if (ci == 0) {
+					OPL_SetPorts(base,act ? io[2] : 0);
+					/* The MPU-401 and the game port are devices of their own in DOSBox-X ([midi], [joystick]),
+					 * and Windows can have them as such, besides this card. They follow the card if the
+					 * guest gives them a port, and stay where they are configured otherwise. */
+					MPU401_SetBase((act && io[1] != 0) ? io[1] : -1);
+				}
+				LOG(LOG_SB,LOG_DEBUG)("PnP audio: %s, I/O %03Xh %03Xh %03Xh",act?"active":"inactive",io[0],io[1],io[2]);
+			}
+			else if (d == LD_WAVETABLE) {
+				static const uint16_t none[3] = {0,0,0};
+
+				SB_PnP_SetWaveTable(act ? io : none);
+				LOG(LOG_SB,LOG_DEBUG)("PnP wavetable: %s, I/O %03Xh %03Xh %03Xh",act?"active":"inactive",io[0],io[1],io[2]);
+			}
+			else {
+				JOYSTICK_SetBase((act && io[0] != 0) ? io[0] : 0x200);
+				LOG(LOG_SB,LOG_DEBUG)("PnP game port: %s, I/O %03Xh",act?"active":"inactive",io[0]);
+			}
+		}
+		void ApplyAll(void) {
+			Apply(LD_AUDIO);
+			if (ld_wavetable >= 0) Apply(LD_WAVETABLE);
+			if (ld_game >= 0) Apply(LD_GAME);
+		}
+		/* the registers of the selected logical device, -1 if there is no such device */
+		int CurrentRegs(void) {
+			if (!regs_valid) SetDefaults();
+			if (logical_device == 0) return LD_AUDIO;
+			if (ld_wavetable >= 0 && (int)logical_device == ld_wavetable) return LD_WAVETABLE;
+			if (ld_game >= 0 && (int)logical_device == ld_game) return LD_GAME;
+			return -1;
+		}
+		void config(Bitu val) override {
+			if (val & 1) { /* reset the logical devices: inactive, no resources */
+				memset(&regs,0,sizeof(regs));
+				regs_valid = true;
+				sb[ci].hw.irq = sb[ci].hw.dma8 = sb[ci].hw.dma16 = 0xFF;
+				ApplyAll();
+			}
+		}
 		void select_logical_device(Bitu val) override {
 			logical_device = val;
 		}
 		uint8_t read(Bitu addr) override {
 			uint8_t ret = 0xFF;
+			const int d = CurrentRegs();
+			if (d >= 0) {
+				if (addr == 0x30) return regs.act[d];
+				if (addr >= 0x60 && addr <= 0x65) return (uint8_t)(regs.io[d][(addr - 0x60) >> 1] >> ((addr & 1) ? 0 : 8));
+			}
 			if (logical_device == 0) {
 				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] sound blaster */
-						ret = sb[ci].hw.base >> ((addr & 1) ? 0 : 8);
-						break;
-					case 0x62: case 0x63:   /* I/O [1] MPU */
-						ret = 0x330 >> ((addr & 1) ? 0 : 8); /* FIXME: What I/O port really IS the MPU on? */
-						break;
-					case 0x64: case 0x65:   /* I/O [1] OPL-3 */
-						ret = 0x388 >> ((addr & 1) ? 0 : 8); /* FIXME */
-						break;
 					case 0x70: /* IRQ[0] */
-						ret = sb[ci].hw.irq;
+						ret = sb[ci].hw.irq == 0xFF ? 0 : sb[ci].hw.irq;
 						break;
 						/* TODO: 0x71 IRQ mode */
 					case 0x74: /* DMA[0] */
-						ret = sb[ci].hw.dma8;
+						ret = sb[ci].hw.dma8 == 0xFF ? 4 : sb[ci].hw.dma8;
 						break;
 					case 0x75: /* DMA[1] */
 						ret = sb[ci].hw.dma16 == 0xFF ? sb[ci].hw.dma8 : sb[ci].hw.dma16;
+						if (ret == 0xFF) ret = 4;
 						break;
 
-				}
-			}
-			else if ((int)logical_device == ld_wavetable) {
-				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] EMU8000 */
-						ret = (uint8_t)(emu8k_base >> ((addr & 1) ? 0 : 8));
-						break;
-					case 0x62: case 0x63:   /* I/O [1] EMU8000 + 400h */
-						ret = (uint8_t)((emu8k_base + 0x400) >> ((addr & 1) ? 0 : 8));
-						break;
-					case 0x64: case 0x65:   /* I/O [2] EMU8000 + 800h */
-						ret = (uint8_t)((emu8k_base + 0x800) >> ((addr & 1) ? 0 : 8));
-						break;
-				}
-			}
-			else if ((int)logical_device == ld_game) {
-				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] gameport */
-						ret = 0x200 >> ((addr & 1) ? 0 : 8);
-						break;
 				}
 			}
 
 			return ret;
 		}
 		void write(Bitu addr,Bitu val) override {
+			const int d = CurrentRegs();
+			if (d >= 0) {
+				if (addr == 0x30) { /* activate: an inactive device does not answer on its ports */
+					regs.act[d] = val & 1;
+					Apply(d);
+					return;
+				}
+				if (addr >= 0x60 && addr <= 0x65) {
+					static const uint8_t lowmask[LD_COUNT][3] = {{0xF0,0xFE,0xFC},{0xFC,0xFC,0xFC},{0xF8,0,0}};
+					const unsigned int n = (unsigned int)(addr - 0x60) >> 1u;
+					uint16_t &io = regs.io[d][n];
+
+					if (n > 0 && (ci != 0 || d == LD_GAME)) return; /* no such range */
+					if (!(addr & 1)) { /* takes effect with the low byte, which comes second */
+						io = (uint16_t)((io & 0xFF) | ((val & (d == LD_WAVETABLE ? 0xF : 0x3)) << 8));
+						return;
+					}
+					io = (uint16_t)((io & 0xFF00) | (val & lowmask[d][n]));
+					Apply(d);
+					return;
+				}
+			}
 			if (logical_device == 0) {
 				switch (addr) {
-					case 0x30:  /* activate range */
-						/* TODO: set flag to ignore writes/return 0xFF when "deactivated". setting bit 0 activates, clearing deactivates */
-						break;
-					case 0x60: case 0x61:   /* I/O [0] sound blaster */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: Sound Blaster I/O port changing not implemented yet\n");
-						break;
-					case 0x62: case 0x63:   /* I/O [1] MPU */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: MPU I/O port changing not implemented yet\n");
-						break;
-					case 0x64: case 0x65:   /* I/O [1] OPL-3 */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: OPL-3 I/O port changing not implemented yet\n");
-						break;
 					case 0x70: /* IRQ[0] */
 						if (val & 0xF)
 							sb[ci].hw.irq = val;
@@ -4287,17 +4360,6 @@ class SB16_PnP : public ISAPnPDevice {
 							sb[ci].hw.dma16 = val & 7;
 						break;
 
-				}
-			}
-			else if ((int)logical_device == ld_wavetable) {
-				/* TODO: moving the EMU8000 (I/O [0-2] at 60h-65h) */
-			}
-			else if ((int)logical_device == ld_game) {
-				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] gameport */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: Gameport I/O port changing not implemented yet\n");
-						break;
 				}
 			}
 		}
@@ -4823,17 +4885,38 @@ class SBLASTER: public Module_base {
 			if (sb[ci].tandy && sb[ci].type == SBT_16 && !IS_PC98_ARCH)
 				TandyConfigReadHandler.Install(sb[ci].hw.base+0x404u,read_sb_tandy_configs[ci],IO_MB);
 		}
+		void UninstallDSPPorts() {
+			for (Bitu i=4;i<=0xf;i++) {
+				ReadHandler[i].Uninstall();
+				WriteHandler[i].Uninstall();
+			}
+		}
 	public:
+		/* ISA Plug & Play: 0 = no ports */
+		void PnP_SetBase(const Bitu base) {
+			if (sb[ci].type == SBT_NONE) return;
+			UninstallDSPPorts();
+			if (base == 0) return;
+			sb[ci].hw.base = base;
+			InstallDSPPorts();
+		}
+		/* The EMU8000 decodes bits 8-11 of the port: it can only be moved within 6xxh, Axxh and Exxh */
+		void SetWaveTablePorts(const uint16_t *io) {
+			for (unsigned int i=0;i < 3;i++) {
+				EmuReadHandler[i].Uninstall();
+				EmuWriteHandler[i].Uninstall();
+				if ((io[i] & 0xF00u) != 0x600u + 0x400u*i) continue;
+				EmuReadHandler[i].Install(io[i], read_emu8k, IO_MB | IO_MW, 4);
+				EmuWriteHandler[i].Install(io[i], write_emu8k, IO_MB | IO_MW, 4);
+			}
+		}
 		/* The PAS Plus/16 driver turns the Sound Blaster emulation on and off and moves its
 		 * base/IRQ/DMA through the PAS registers (F788h, F789h, FB8Ah). */
 		void PAS_SetCompat(bool enable, Bitu base, Bitu irq, Bitu dma) {
 			if (sb[ci].type == SBT_NONE) return;
 			sb[ci].hw.irq = irq;
 			sb[ci].hw.dma8 = (uint8_t)dma;
-			for (Bitu i=4;i<=0xf;i++) {
-				ReadHandler[i].Uninstall();
-				WriteHandler[i].Uninstall();
-			}
+			UninstallDSPPorts();
 			sb[ci].hw.base = base;
 			if (enable) InstallDSPPorts();
 		}
@@ -5107,12 +5190,8 @@ class SBLASTER: public Module_base {
 					sb[ci].awe32 = false;
 				} else {
 					emu8k_chip.ChangeAddr(emu8k_base);
-					EmuReadHandler[0].Install(emu8k_base, read_emu8k, IO_MB | IO_MW, 4);
-					EmuWriteHandler[0].Install(emu8k_base, write_emu8k, IO_MB | IO_MW, 4);
-					EmuReadHandler[1].Install(emu8k_base + 0x400, read_emu8k, IO_MB | IO_MW, 4);
-					EmuWriteHandler[1].Install(emu8k_base + 0x400, write_emu8k, IO_MB | IO_MW, 4);
-					EmuReadHandler[2].Install(emu8k_base + 0x800, read_emu8k, IO_MB | IO_MW, 4);
-					EmuWriteHandler[2].Install(emu8k_base + 0x800, write_emu8k, IO_MB | IO_MW, 4);
+					const uint16_t io[3] = {emu8k_base, emu8k_base + 0x400, emu8k_base + 0x800};
+					SetWaveTablePorts(io);
 					awe_chan = MixerChanAwe.Install(AWE_CallBack, 44100, "AWE");
 					awe_chan->Enable(true);
 					LOG_MSG("AWE32: EMU8000 on port %03Xh RAM %d KB", (unsigned)emu8k_base, memsize);
@@ -5382,6 +5461,8 @@ ASP>
 		}
 
 		~SBLASTER() {
+			ISA_PNP_devunreg(sb_pnp[ci]); /* a reset makes a new one */
+
 			// DSP reset NOW: DSP_Reset will call Mixer FillUp() which will segfault if done any later in this destructor
 			if (!(sb[ci].type==SBT_NONE || sb[ci].type==SBT_GB)) sb[ci].DSP_Reset(); // Stop everything
 
@@ -5421,6 +5502,14 @@ ASP>
 }; //End of SBLASTER class
 
 static SBLASTER* test[MAX_CARDS] = {NULL};
+
+static void SB_PnP_SetBase(const size_t ci,const Bitu base) {
+	if (test[ci] != NULL) test[ci]->PnP_SetBase(base);
+}
+
+static void SB_PnP_SetWaveTable(const uint16_t *io) {
+	if (test[0] != NULL && sb[0].awe32) test[0]->SetWaveTablePorts(io);
+}
 
 /* Pro AudioSpectrum hooks (pas.cpp, adlib.cpp). The PAS is only ever card 0. */
 void SB_PAS_SetCompat(bool enable, Bitu base, Bitu irq, Bitu dma) {
@@ -5617,5 +5706,49 @@ void POD_Load_Sblaster( std::istream& stream )
 	if( stream.gcount() != (std::streamsize)sizeof(duplex) ) {
 		memset( &duplex, 0, sizeof(duplex) );
 		stream.clear();
+	}
+}
+
+/* the last part of the "Mixer" component: a state of an older version ends before it */
+void POD_Save_Sblaster_PnP( std::ostream& stream )
+{
+	if( stream.fail() ) return;
+
+	/* ISA Plug & Play: the ports that the guest has given to the cards */
+	for (size_t i=0;i < MAX_CARDS;i++) {
+		SB16_PnP::Regs regs = {};
+		const uint8_t valid = (sb_pnp[i] != NULL && sb_pnp[i]->regs_valid) ? 1 : 0;
+
+		if (valid) regs = sb_pnp[i]->regs;
+		WRITE_POD( &valid, valid );
+		WRITE_POD( &regs, regs );
+	}
+}
+
+void POD_Load_Sblaster_PnP( std::istream& stream )
+{
+	if( stream.fail() ) return;
+
+	for (size_t i=0;i < MAX_CARDS;i++) {
+		SB16_PnP::Regs regs = {};
+		uint8_t valid = 0;
+
+		READ_POD( &valid, valid );
+		READ_POD( &regs, regs );
+		if( stream.gcount() != (std::streamsize)sizeof(regs) ) {
+			valid = 0;
+			stream.clear();
+		}
+		if (sb_pnp[i] == NULL) continue;
+		if (valid) {
+			sb_pnp[i]->regs = regs;
+			sb_pnp[i]->regs_valid = true;
+			sb_pnp[i]->ApplyAll();
+		}
+		else if (sb_pnp[i]->regs_valid) { /* never moved, or an older state: back to the ports of the configuration */
+			if (i == 0) MPU401_SetBase(-1);
+			sb_pnp[i]->SetDefaults();
+			sb_pnp[i]->ApplyAll();
+		}
 	}
 }

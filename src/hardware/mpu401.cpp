@@ -656,12 +656,32 @@ static void IMF_Write(Bitu port,Bitu val,Bitu iolen) {
 	LOG(LOG_MISC,LOG_NORMAL)("IMF:Wr %4X,%X",(int)port,(int)val);
 }
 
+static int mpu_pnp_base = -1; /* where a Plug & Play sound card has put it, -1 = as configured */
+
 class MPU401:public Module_base{
 private:
 	IO_ReadHandleObject ReadHandler[2];
 	IO_WriteHandleObject WriteHandler[2];
 	bool installed; /*as it can fail to install by 2 ways (config and no midi)*/
+	Bitu config_base = 0; /* the base port of the configuration, 0 = none */
 public:
+	Bitu GetBase(void) const {
+		return (config_base != 0 && mpu_pnp_base >= 0) ? (Bitu)mpu_pnp_base : config_base;
+	}
+	void InstallPorts(void) {
+		const Bitu base = GetBase();
+		const Bitu cmd = base + (IS_PC98_ARCH ? 2u : 1u);
+
+		for (unsigned int i=0;i < 2;i++) {
+			ReadHandler[i].Uninstall();
+			WriteHandler[i].Uninstall();
+		}
+		if (base == 0) return;
+		WriteHandler[0].Install(base,&MPU401_WriteData,IO_MB);
+		WriteHandler[1].Install(cmd,&MPU401_WriteCommand,IO_MB);
+		ReadHandler[0].Install(base,&MPU401_ReadData,IO_MB);
+		ReadHandler[1].Install(cmd,&MPU401_ReadStatus,IO_MB);
+	}
 	MPU401(Section* configuration):Module_base(configuration){
 		installed = false;
 		Section_prop * section=static_cast<Section_prop *>(configuration);
@@ -715,10 +735,8 @@ public:
                 LOG_MSG("MPU-401 Registering I/O ports as if IBM PC MPU-401 at base %xh",(unsigned int)baseio);
             /* 330h, 331h (IBM PC)
              * E0D0h, E0D2h (PC-98) */
-            WriteHandler[0].Install(baseio                     ,&MPU401_WriteData,IO_MB);
-            WriteHandler[1].Install(baseio+(IS_PC98_ARCH?2u:1u),&MPU401_WriteCommand,IO_MB);
-            ReadHandler[0].Install(baseio                     ,&MPU401_ReadData,IO_MB);
-            ReadHandler[1].Install(baseio+(IS_PC98_ARCH?2u:1u),&MPU401_ReadStatus,IO_MB);
+            config_base = baseio;
+            InstallPorts();
         }
 
         if (IS_PC98_ARCH) {
@@ -817,6 +835,18 @@ public:
 };
 
 static MPU401* test = NULL;
+
+/* the base port, 0 if there is no MPU-401 */
+Bitu MPU401_GetBase(void) {
+	return test != NULL ? test->GetBase() : 0;
+}
+
+/* moves it (ISA Plug & Play sound cards), -1 = back to the port of the configuration */
+void MPU401_SetBase(int base) {
+	if (mpu_pnp_base == base) return;
+	mpu_pnp_base = base;
+	if (test != NULL) test->InstallPorts();
+}
 
 void MPU401_Destroy(Section* sec){
     (void)sec;//UNUSED

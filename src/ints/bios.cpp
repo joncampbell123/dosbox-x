@@ -2181,10 +2181,26 @@ void ISA_PNP_FreeAllDevs() {
 }
 
 void ISA_PNP_devreg(ISAPnPDevice *x) {
-    if (ISA_PNP_devnext < MAX_ISA_PNP_DEVICES) {
+    Bitu i = 0;
+
+    while (i < MAX_ISA_PNP_DEVICES && ISA_PNP_devs[i] != NULL) i++; /* the place of a card that was taken out, or the next */
+    if (i < MAX_ISA_PNP_DEVICES) {
         if (ISA_PNP_WPORT_BIOS == 0 && ISAPNPPORT) ISA_PNP_WPORT_BIOS = ISA_PNP_WPORT;
-        ISA_PNP_devs[ISA_PNP_devnext++] = x;
-        x->CSN = ISA_PNP_devnext;
+        ISA_PNP_devs[i] = x;
+        x->CSN = i + 1;
+        if (ISA_PNP_devnext <= i) ISA_PNP_devnext = i + 1;
+    }
+}
+
+void ISA_PNP_devunreg(ISAPnPDevice *x) {
+    if (x == NULL) return;
+    if (ISA_PNP_selected == x) ISA_PNP_selected = NULL;
+    for (Bitu i=0;i < MAX_ISA_PNP_DEVICES;i++) {
+        if (ISA_PNP_devs[i] == x) {
+            ISA_PNP_devs[i] = NULL;
+            delete x;
+            return;
+        }
     }
 }
 

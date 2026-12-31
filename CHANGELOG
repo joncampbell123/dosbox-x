@@ -1,4 +1,11 @@
 Next version:
+  - [AI] Sound Blaster 16 Plug & Play, ViBRA 16, AWE32, SB32 and AWE64:
+    the guest can change the I/O ports of the card, not only its IRQ and
+    DMA channels, and switch it off. Windows found no sound card if it
+    was given another range than sbbase. Moved with it: the FM ports,
+    the MPU-401, the game port and the wavetable.
+  - [AI] ISA Plug & Play: a Sound Blaster is no longer listed one more
+    time after each restart of the guest.
   - [AI] KVM core: Windows 95 starts reliably again with low fixed
     cycles (cycles=fixed 30000). Since the change for programs with many
     port accesses at low cycles about half of the starts ended with
