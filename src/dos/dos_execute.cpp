@@ -548,6 +548,13 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 		uint16_t relocofs = 0; // offset in relocated segment of packed relocation table
 		EXEPACKVARSv1 pkvars;
 		bool exepack = false;
+		unsigned char handling = exepack_handling;
+
+		/* An overlay has to stay as it is in the file. DOS only loads it, and the caller finds the entry point itself
+		 * in the EXE header. That is the EXEPACK code, which must not be gone (Test Drive, 1987). DOS also does not
+		 * know how much memory there is. But that code fails below 64KB if the A20 gate is on. */
+		if (flags == OVERLAY && handling == EXEPACK_UNPACK)
+			handling = (RunningProgramLoadAddress < 0x10000) ? EXEPACK_A20OFF : EXEPACK_NONE;
 
 		/* look for "RB" just before the entry point */
 		/* Usually, CS:IP is set so that CS=exepack decompression and IP=0x12 aka sizeof(EXEPACKv1).
@@ -559,10 +566,10 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 
 			if (head.initIP == sizeof(EXEPACKVARSv1) && memimagesize >= sizeof(EXEPACKv1) && memcmp(loadbuf,EXEPACKv1,sizeof(EXEPACKv1)) == 0) {
 				/* Very common variant */
-				if (exepack_handling == EXEPACK_NONE) {
+				if (handling == EXEPACK_NONE) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 1) detected, doing nothing");
 				}
-				else if (exepack_handling == EXEPACK_A20OFF) {
+				else if (handling == EXEPACK_A20OFF) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 1) detected, switching off A20 gate");
 					XMS_EnableA20(false);
 				}
@@ -581,10 +588,10 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 			}
 			else if (head.initIP == sizeof(EXEPACKVARSv2) && memimagesize >= sizeof(EXEPACKv2) && memcmp(loadbuf,EXEPACKv2,sizeof(EXEPACKv2)) == 0) {
 				/* Variant seen in Microsoft Flight Simulator 4 that removes the skip_len field */
-				if (exepack_handling == EXEPACK_NONE) {
+				if (handling == EXEPACK_NONE) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 2) detected, doing nothing");
 				}
-				else if (exepack_handling == EXEPACK_A20OFF) {
+				else if (handling == EXEPACK_A20OFF) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 2) detected, switching off A20 gate");
 					XMS_EnableA20(false);
 				}
@@ -607,10 +614,10 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 			}
 			else if (head.initIP == sizeof(EXEPACKVARSv3) && memimagesize >= sizeof(EXEPACKv3) && memcmp(loadbuf,EXEPACKv3,sizeof(EXEPACKv3)) == 0) {
 				/* Variant seen in "PGA Golf" that removes the skip_len field, and fixes the segment wraparound A20 gate issue */
-				if (exepack_handling == EXEPACK_NONE) {
+				if (handling == EXEPACK_NONE) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 3) detected, doing nothing");
 				}
-				else if (exepack_handling == EXEPACK_A20OFF) {
+				else if (handling == EXEPACK_A20OFF) {
 					/* this variant fixes the A20 gate wraparound issue, so, there's really no point to this unless of course
 					 * the code within has similar bugs. */
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 3) detected, switching off A20 gate");
@@ -635,10 +642,10 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 			}
 			else if (head.initIP == sizeof(EXEPACKVARSv4) && memimagesize >= sizeof(EXEPACKv4) && memcmp(loadbuf,EXEPACKv4,sizeof(EXEPACKv4)) == 0) {
 				/* Variant seen in "Popcorn" that removes the skip_len field, and fixes the segment wraparound A20 gate issue */
-				if (exepack_handling == EXEPACK_NONE) {
+				if (handling == EXEPACK_NONE) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 4) detected, doing nothing");
 				}
-				else if (exepack_handling == EXEPACK_A20OFF) {
+				else if (handling == EXEPACK_A20OFF) {
 					/* this variant fixes the A20 gate wraparound issue, so, there's really no point to this unless of course
 					 * the code within has similar bugs. */
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 4) detected, switching off A20 gate");
@@ -663,10 +670,10 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 			}
 			else if (head.initIP == sizeof(EXEPACKVARSv5) && memimagesize >= sizeof(EXEPACKv5) && memcmp(loadbuf,EXEPACKv5,sizeof(EXEPACKv5)) == 0) {
 				/* Variant seen in "Adlib test" */
-				if (exepack_handling == EXEPACK_NONE) {
+				if (handling == EXEPACK_NONE) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected, doing nothing");
 				}
-				else if (exepack_handling == EXEPACK_A20OFF) {
+				else if (handling == EXEPACK_A20OFF) {
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected, switching off A20 gate");
 					XMS_EnableA20(false);
 				}

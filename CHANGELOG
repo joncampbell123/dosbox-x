@@ -1,4 +1,8 @@
 Next version:
+  - [AI] EXEC: an EXE file compressed with EXEPACK is no longer unpacked
+    if a program loads it as an overlay (INT 21h AX=4B03h). The program
+    jumps to the EXEPACK code itself. Fixes Test Drive (1987), which
+    hung at the choice of the graphics card. (#6989)
   - [AI] BOOT: the conventional memory is cleared before the guest
     starts, as a real BIOS does it. Illusion City (PC-98) could not read
     its second disk ("this medium cannot be handled").
