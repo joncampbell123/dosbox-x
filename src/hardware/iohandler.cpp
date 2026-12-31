@@ -32,6 +32,7 @@
 #include <math.h> /* floor */
 
 #include <vector>
+#include <unordered_map>
 
 extern bool pcibus_enable;
 
@@ -303,44 +304,135 @@ void IO_WriteSlowPath(Bitu port,Bitu val,Bitu iolen) {
 #endif
 }
 
-void IO_RegisterReadHandler(Bitu port,IO_ReadHandler * handler,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_readhandlers[0][port]=handler;
-		if (mask&IO_MW) io_readhandlers[1][port]=handler;
-		if (mask&IO_MD) io_readhandlers[2][port]=handler;
-		port++;
+/* What is installed at the ports, besides the tables above, which have the handler that is called. Devices can be at the same
+ * ports, for example while a guest moves Plug & Play or PCI cards one after the other. The one that came last answers. When a
+ * device goes away, the ports go to the one that was there before it, and a device that came later keeps them. */
+template <class HANDLER> class IO_Owners {
+	struct Object {				/* IO_ReadHandleObject, IO_WriteHandleObject, in the order of Install() */
+		const void *who;
+		uint32_t port,range,mask;
+		HANDLER *handler;
+		uint64_t when;
+	};
+	struct Single {				/* IO_RegisterReadHandler(), IO_RegisterWriteHandler() */
+		HANDLER *handler;
+		uint64_t when;
+	};
+	std::vector<Object> objects;
+	std::unordered_map<uint32_t,Single> singles;	/* port | size << 16 */
+	uint64_t now = 0;
+	HANDLER *(&table)[3][IO_MAX];
+	HANDLER * const nobody;
+
+	/* gives the port to the last one of those that are left */
+	void restore(const uint32_t p,const unsigned int size,const std::vector<const Object*> &others) {
+		HANDLER *h = nobody;
+		uint64_t when = 0;
+
+		for (const Object *o : others) {
+			if (p >= o->port && p - o->port < o->range && (o->mask & (1u << size)) && o->when > when) {
+				h = o->handler;
+				when = o->when;
+			}
+		}
+		if (!singles.empty()) {
+			const auto i = singles.find(p | (size << 16u));
+			if (i != singles.end() && i->second.when > when) h = i->second.handler;
+		}
+		table[size][p] = h;
 	}
+	std::vector<const Object*> overlapping(const uint32_t port,const uint32_t range) const {
+		std::vector<const Object*> r;
+
+		for (const Object &o : objects) {
+			if (o.port < port + range && port < o.port + o.range) r.push_back(&o);
+		}
+		return r;
+	}
+public:
+	IO_Owners(HANDLER *(&t)[3][IO_MAX],HANDLER *n) : table(t), nobody(n) {
+		static_assert(IO_MB == 1 && IO_MW == 2 && IO_MD == 4,"the sizes are the bits of the mask");
+	}
+	void install(const void *who,const Bitu port,HANDLER *handler,const Bitu mask,const Bitu range) {
+		objects.push_back({who,(uint32_t)port,(uint32_t)range,(uint32_t)mask,handler,++now});
+		for (Bitu p=port;p < port+range;p++) {
+			for (unsigned int size=0;size < 3;size++) if (mask & (1u << size)) table[size][p] = handler;
+		}
+	}
+	void uninstall(const void *who) {
+		size_t n = objects.size();
+
+		while (n > 0 && objects[n-1].who != who) n--; /* the last ones go away first, mostly */
+		if (n == 0) return;
+		const Object o = objects[n-1];
+		objects.erase(objects.begin() + (std::ptrdiff_t)(n-1));
+
+		const std::vector<const Object*> others = overlapping(o.port,o.range);
+		for (uint32_t p=o.port;p < o.port+o.range;p++) {
+			for (unsigned int size=0;size < 3;size++) {
+				if ((o.mask & (1u << size)) && table[size][p] == o.handler) restore(p,size,others);
+			}
+		}
+	}
+	void add(Bitu port,HANDLER *handler,const Bitu mask,Bitu range) {
+		for (;range > 0;range--,port++) {
+			for (unsigned int size=0;size < 3;size++) {
+				if (mask & (1u << size)) {
+					singles[(uint32_t)port | (size << 16u)] = {handler,++now};
+					table[size][port] = handler;
+				}
+			}
+		}
+	}
+	/* also takes ports away from objects if nothing was registered there: some devices turn ports off like that */
+	void remove(const Bitu port,const Bitu mask,const Bitu range) {
+		const std::vector<const Object*> others = overlapping((uint32_t)port,(uint32_t)range);
+
+		for (Bitu p=port;p < port+range;p++) {
+			for (unsigned int size=0;size < 3;size++) {
+				if (!(mask & (1u << size))) continue;
+				const auto i = singles.find((uint32_t)p | (size << 16u));
+				if (i == singles.end()) {
+					table[size][p] = nobody;
+					continue;
+				}
+				HANDLER * const h = i->second.handler;
+				singles.erase(i);
+				if (table[size][p] == h) restore((uint32_t)p,size,others);
+			}
+		}
+	}
+};
+
+/* never deleted: static objects of other files uninstall their ports at the exit */
+static IO_Owners<IO_ReadHandler> &IO_ReadOwners(void) {
+	static IO_Owners<IO_ReadHandler> *o = new IO_Owners<IO_ReadHandler>(io_readhandlers,IO_ReadSlowPath);
+	return *o;
+}
+
+static IO_Owners<IO_WriteHandler> &IO_WriteOwners(void) {
+	static IO_Owners<IO_WriteHandler> *o = new IO_Owners<IO_WriteHandler>(io_writehandlers,IO_WriteSlowPath);
+	return *o;
+}
+
+void IO_RegisterReadHandler(Bitu port,IO_ReadHandler * handler,Bitu mask,Bitu range) {
+	assert((port+range) <= IO_MAX);
+	IO_ReadOwners().add(port,handler,mask,range);
 }
 
 void IO_RegisterWriteHandler(Bitu port,IO_WriteHandler * handler,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_writehandlers[0][port]=handler;
-		if (mask&IO_MW) io_writehandlers[1][port]=handler;
-		if (mask&IO_MD) io_writehandlers[2][port]=handler;
-		port++;
-	}
+	assert((port+range) <= IO_MAX);
+	IO_WriteOwners().add(port,handler,mask,range);
 }
 
 void IO_FreeReadHandler(Bitu port,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_readhandlers[0][port]=IO_ReadSlowPath;
-		if (mask&IO_MW) io_readhandlers[1][port]=IO_ReadSlowPath;
-		if (mask&IO_MD) io_readhandlers[2][port]=IO_ReadSlowPath;
-		port++;
-	}
+	assert((port+range) <= IO_MAX);
+	IO_ReadOwners().remove(port,mask,range);
 }
 
 void IO_FreeWriteHandler(Bitu port,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_writehandlers[0][port]=IO_WriteSlowPath;
-		if (mask&IO_MW) io_writehandlers[1][port]=IO_WriteSlowPath;
-		if (mask&IO_MD) io_writehandlers[2][port]=IO_WriteSlowPath;
-		port++;
-	}
+	assert((port+range) <= IO_MAX);
+	IO_WriteOwners().remove(port,mask,range);
 }
 
 void IO_InvalidateCachedHandler(Bitu port,Bitu range) {
@@ -362,13 +454,14 @@ void IO_ReadHandleObject::Install(Bitu port,IO_ReadHandler * handler,Bitu mask,B
 		m_port=port;
 		m_mask=mask;
 		m_range=range;
-		IO_RegisterReadHandler(port,handler,mask,range);
+		assert((port+range) <= IO_MAX);
+		IO_ReadOwners().install(this,port,handler,mask,range);
 	} else E_Exit("IO_readHandler already installed port %x",(int)port);
 }
 
 void IO_ReadHandleObject::Uninstall(){
 	if(!installed) return;
-	IO_FreeReadHandler(m_port,m_mask,m_range);
+	IO_ReadOwners().uninstall(this);
 	installed=false;
 }
 
@@ -382,13 +475,14 @@ void IO_WriteHandleObject::Install(Bitu port,IO_WriteHandler * handler,Bitu mask
 		m_port=port;
 		m_mask=mask;
 		m_range=range;
-		IO_RegisterWriteHandler(port,handler,mask,range);
+		assert((port+range) <= IO_MAX);
+		IO_WriteOwners().install(this,port,handler,mask,range);
 	} else E_Exit("IO_writeHandler already installed port %x",(int)port);
 }
 
 void IO_WriteHandleObject::Uninstall() {
 	if(!installed) return;
-	IO_FreeWriteHandler(m_port,m_mask,m_range);
+	IO_WriteOwners().uninstall(this);
 	installed=false;
 }
 

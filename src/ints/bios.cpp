@@ -2298,8 +2298,8 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
                 unsigned int np = ((val & 0xFF) << 2) | 3;
                 if (np != ISA_PNP_WPORT) {
                     if (ISAPNP_PNP_READ_PORT != NULL) {
-                        ISAPNP_PNP_READ_PORT = NULL;
                         delete ISAPNP_PNP_READ_PORT;
+                        ISAPNP_PNP_READ_PORT = NULL;
                     }
 
                     if (np >= 0x200 && np <= 0x3FF) { /* allowable port I/O range according to spec */

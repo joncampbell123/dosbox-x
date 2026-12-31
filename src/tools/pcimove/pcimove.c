@@ -89,6 +89,20 @@ int main(int argc,char **argv) {
 		ck(x,"moved past another device, new ports",answers(x,0x6240),1);
 		move(x,x->base); move(v,v->base);
 	}
+	/* two devices at the same ports: the one that is left still answers there, whichever of them goes away */
+	for (i=0;i < n;i++) for (k=0;k < n;k++) {
+		const struct bar *x = &b[i],*v = &b[k]; char t[80];
+		if (x->dev == v->dev && x->fn == v->fn) continue;
+		move(v,0x5000); move(x,0x5000); move(x,0x6200);
+		sprintf(t,"moved onto %04X:%04X and away, which",(unsigned)v->id,(unsigned)(v->id >> 16));
+		ck(x,t,answers(v,0x5000),1);
+		ck(x,"moved onto another device and away, new ports",answers(x,0x6200),1);
+		move(x,0x5000); move(v,0x6200);
+		sprintf(t,"on the ports of %04X:%04X, which goes away",(unsigned)v->id,(unsigned)(v->id >> 16));
+		ck(x,t,answers(x,0x5000),1);
+		move(x,x->base); move(v,v->base);
+		ck(x,"both have gone",answers(x->size > v->size ? x : v,0x5000),0);
+	}
 	for (i=0;i < n;i++) ck(&b[i],"put back",answers(&b[i],b[i].base),1);
 	printf("%u address registers, %u failed\n",n,fails);
 	return fails ? 1 : 0;

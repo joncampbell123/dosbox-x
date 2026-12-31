@@ -154,6 +154,8 @@ public:
 class IO_ReadHandleObject: private IO_Base {
 public:
     IO_ReadHandleObject() : IO_Base() {};
+    IO_ReadHandleObject(const IO_ReadHandleObject&) = delete; /* iohandler.cpp knows it by its address */
+    IO_ReadHandleObject &operator=(const IO_ReadHandleObject&) = delete;
 	void Install(Bitu port,IO_ReadHandler * handler,Bitu mask,Bitu range=1);
 	void Uninstall();
 	~IO_ReadHandleObject();
@@ -161,6 +163,8 @@ public:
 class IO_WriteHandleObject: private IO_Base{
 public:
     IO_WriteHandleObject() : IO_Base() {};
+    IO_WriteHandleObject(const IO_WriteHandleObject&) = delete;
+    IO_WriteHandleObject &operator=(const IO_WriteHandleObject&) = delete;
 	void Install(Bitu port,IO_WriteHandler * handler,Bitu mask,Bitu range=1);
 	void Uninstall();
 	~IO_WriteHandleObject();

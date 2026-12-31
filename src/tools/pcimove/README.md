@@ -7,7 +7,8 @@ looks where the devices answer:
 - with I/O space disabled in the command register: nowhere. After it is enabled, at the address written meanwhile;
 - after the size of the range was read while the device was enabled;
 - a device that moves past another one leaves it alone. A 32-bit write must not take effect byte by byte: with the new low
-  byte and the old high byte the device would be on the ports of the other one for a moment, which then lost them.
+  byte and the old high byte the device would be on the ports of the other one for a moment, which then lost them;
+- two devices at the same ports: when either of them goes away, the other one still answers there.
 
 `pcimove.py` runs it with two sets of devices, on the normal core and dynamic_x86, and checks that moved devices are at the
 same ports after a save state was loaded in a new DOSBox-X. About a minute; exit status 0 if all pass.

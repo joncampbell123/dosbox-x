@@ -1,4 +1,9 @@
 Next version:
+  - [AI] I/O ports: if two devices are at the same ports and the guest
+    moves one of them away, the other one answers there again. The ports
+    were left empty before.
+  - [AI] ISA Plug & Play: the old read port is released when the guest
+    OS chooses another one.
   - [AI] IDE: with "pci bus master" set to piix3 or piix4, 32-bit
     accesses to the data port work without "enable pio32=true", as on
     the real chips. Linux did not recognize the disks.
