@@ -833,14 +833,9 @@ public:
 		config_changed();
 	}
 	bool config_saved_elsewhere() const override { return true; } /* component "RTL8139" */
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		if (iolen != 1) {
-			PCI_Device::config_write(regnum,iolen,value); /* byte by byte */
-			return;
-		}
-		PCI_Device::config_write(regnum,iolen,value);
-		/* a base address takes effect with the last byte, not half written */
-		if (regnum == 0x04 || regnum == 0x13 || regnum == 0x17 || regnum == 0x54) config_changed();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (config_touches(regnum,iolen,0x04,0x04) || config_touches(regnum,iolen,0x10,0x17) ||
+			config_touches(regnum,iolen,0x54,0x54)) config_changed();
 	}
 	void config_changed(void) {
 		if (rtl == NULL) return;

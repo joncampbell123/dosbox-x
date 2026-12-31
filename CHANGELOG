@@ -1,4 +1,9 @@
 Next version:
+  - [AI] PCI: a device that the guest moves to other I/O ports no longer
+    takes the ports of another device away, if that is at the address
+    made of the new low byte and the old high byte (AC'97, AudioPCI,
+    Sound Blaster Live!, USB, bus master IDE). The RTL8139, RTL8029,
+    Am53C974 and BT-948 also move after a 16-bit write.
   - [AI] Sound Blaster 16 Plug & Play, ViBRA 16, AWE32, SB32 and AWE64:
     the guest can change the I/O ports of the card, not only its IRQ and
     DMA channels, and switch it off. Windows found no sound card if it

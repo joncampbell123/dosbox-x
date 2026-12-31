@@ -1770,8 +1770,8 @@ public:
 		config_writemask[0xE0] = 0x03;
 	}
 	bool config_saved_elsewhere() const override { return true; } /* with the card's own state */
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		PCI_Device::config_write(regnum,iolen,value);
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		(void)regnum; (void)iolen;
 		if (emu10k1 == NULL) return;
 		const uint16_t nb = (uint16_t)(host_readd(config+0x10) & 0xFFE0u);
 		const bool io = (config[0x04] & 0x01) != 0;

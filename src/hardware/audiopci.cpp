@@ -1162,6 +1162,9 @@ public:
 			subsys_wen = config[0x40] == 0xEA;
 			config[0x40] = 0x00;
 		}
+	}
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		(void)regnum; (void)iolen;
 		if (audiopci == NULL) return;
 		audiopci->serr_enable = (config[0x05] & 0x01) != 0;
 		const uint16_t nb = (uint16_t)(host_readd(config+0x10) & 0xFFC0u);

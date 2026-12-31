@@ -70,6 +70,14 @@ public:
 			}
 		}
 	}
+	/* after a write of the guest, once for its whole size. A device that moves its ports or memory does it here:
+	 * config_write() is called for each byte, and in the middle of a base address it would be at the wrong place,
+	 * where it can take the ports of another device away. */
+	virtual void config_written(uint8_t regnum,Bitu iolen) { (void)regnum; (void)iolen; }
+	/* true if the write touched one of the registers first to last */
+	static bool config_touches(uint8_t regnum,Bitu iolen,unsigned int first,unsigned int last) {
+		return regnum <= last && regnum + iolen > first;
+	}
 	virtual uint32_t config_read(uint8_t regnum,Bitu iolen) {
 		/* subdivide into 8-bit I/O */
 		uint32_t v=0;

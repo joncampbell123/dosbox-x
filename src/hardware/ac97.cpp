@@ -694,8 +694,8 @@ public:
 		config[0x3D] = 0x02;			/* INTB# */
 	}
 	bool config_saved_elsewhere() const override { return true; } /* component "AC97" */
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		PCI_Device::config_write(regnum,iolen,value);
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		(void)regnum; (void)iolen;
 		if (ac97 != NULL) config_changed();
 	}
 	void config_changed(void) {

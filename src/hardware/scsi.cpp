@@ -2446,15 +2446,8 @@ public:
 		const uint32_t bar = host_readd(config+0x10) & 0xFFFFFF80u;
 		if (card() != NULL) card()->configure((uint16_t)(bar <= 0xFF80u ? bar : 0),(config[0x04] & 1) != 0,(config[0x04] & 4) != 0);
 	}
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		if (iolen != 1) {
-			PCI_Device::config_write(regnum,iolen,value); /* byte by byte */
-			return;
-		}
-		const unsigned char old = config[regnum];
-		PCI_Device::config_write(regnum,iolen,value);
-		/* the base address takes effect with the last byte, not half written */
-		if ((regnum == 0x04 && config[regnum] != old) || regnum == 0x13) Apply();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (config_touches(regnum,iolen,0x04,0x04) || config_touches(regnum,iolen,0x10,0x13)) Apply();
 	}
 	void config_loaded() override {
 		Apply();
@@ -2789,14 +2782,8 @@ public:
 		c->configure((uint16_t)(((config[0x04] & 1) != 0 && io <= 0xFFFCu) ? io : 0),
 			(config[0x04] & 2) != 0 ? (host_readd(config+0x14) & 0xFFFFF000u) : 0);
 	}
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		if (iolen != 1) {
-			PCI_Device::config_write(regnum,iolen,value); /* byte by byte */
-			return;
-		}
-		PCI_Device::config_write(regnum,iolen,value);
-		/* a base address takes effect with the last byte, not half written */
-		if (regnum == 0x04 || regnum == 0x13 || regnum == 0x17) Apply();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (config_touches(regnum,iolen,0x04,0x04) || config_touches(regnum,iolen,0x10,0x17)) Apply();
 	}
 	void config_loaded() override {
 		Apply();

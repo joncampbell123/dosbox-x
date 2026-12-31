@@ -75,6 +75,7 @@ static void write_pci(Bitu port,Bitu val,Bitu iolen) {
 		PCI_Device* dev=pci_devices[busnum][devnum];
 		if (dev == NULL) return;
 		dev->config_write(regnum,iolen,(uint32_t)val);
+		dev->config_written(regnum,iolen);
 	}
 }
 

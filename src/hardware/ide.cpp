@@ -6592,8 +6592,8 @@ public:
         for (unsigned int i=0x40;i < 0x4C;i++) config_writemask[i] = 0xFF;
     }
     bool config_saved_elsewhere() const override { return true; } /* component "IDE" */
-    void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-        PCI_Device::config_write(regnum,iolen,value);
+    void config_written(uint8_t regnum,Bitu iolen) override {
+        (void)regnum; (void)iolen;
         if (ide_busmaster == NULL) return;
         const uint16_t nb = (uint16_t)(host_readd(config+0x20) & 0xFFF0u);
         const bool io = (config[0x04] & 0x01) != 0;

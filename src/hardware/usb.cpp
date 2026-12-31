@@ -631,9 +631,9 @@ public:
 		config_changed();
 	}
 	bool config_saved_elsewhere() const override { return true; } /* component "USB" */
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		PCI_Device::config_write(regnum,iolen,value);
-		if (iolen == 1) config_changed();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		(void)regnum; (void)iolen;
+		config_changed();
 	}
 	void config_changed(void) {
 		const uint32_t b = io ? (host_readd(config+0x20) & 0xFFE0u) : (host_readd(config+0x10) & ~(uint32_t)(USB_MEM_SIZE - 1u));
