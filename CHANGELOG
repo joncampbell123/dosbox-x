@@ -1,4 +1,9 @@
 Next version:
+  - [AI] CPU: Windows 98: a program in a DOS box that waits for a key in
+    INT 16h no longer goes on by itself now and then, and DOSBox-X does
+    not end with "PF queue overrun" after a while. A page fault in the
+    BIOS, DOS or other code of DOSBox-X is repeated if the guest returns
+    from its handler with the page still not present.
   - [AI] BIOS: After the Pause key, any letter, digit or the space bar
     lets the program go on. Keys that the DOS keyboard layout translates
     did not (E, U, I, O, A and space with the US layout, more with

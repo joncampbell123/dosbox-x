@@ -127,6 +127,18 @@ static struct {
 	PF_Entry entries[PF_QUEUESIZE];
 } pf_queue;
 
+/* The stack at each of the faults. Not in save states: one that is saved during a fault only loads in the same
+ * call, where this is still right. */
+static struct {
+	uint16_t ss;
+	uint32_t esp;
+} pf_stack[PF_QUEUESIZE];
+
+static void PF_SaveStack(void) {
+	pf_stack[pf_queue.used - 1].ss = SegValue(ss);
+	pf_stack[pf_queue.used - 1].esp = reg_esp;
+}
+
 /* the core that ran before the first nested page fault */
 static CPU_Decoder *pf_outer_decoder = NULL;
 
@@ -162,9 +174,15 @@ Bits PageFaultCore(void) {
 	const PF_Entry* entry = &pf_queue.entries[pf_queue.used - 1];
 	X86PageEntry pentry;
 	pentry.load=PT_Read(entry->page_addr);
-	if (pentry.block.p && entry->cs == SegValue(cs) && entry->eip==reg_eip) {
-		cpu.mpl=entry->mpl;
-		return -1;
+	if (entry->cs == SegValue(cs) && entry->eip==reg_eip) {
+		/* The page may still not be present: Windows 98 returns to the instruction like that and expects it
+		 * to fault again. The code that caused the fault repeats the access. Without leaving here, the guest
+		 * would go on after the callback that was interrupted, with the nested machine loop left behind. */
+		const unsigned int i = (unsigned int)pf_queue.used - 1u;
+		if (pentry.block.p || (pf_stack[i].ss == SegValue(ss) && ((pf_stack[i].esp ^ reg_esp) & cpu.stack.mask) == 0)) {
+			cpu.mpl=entry->mpl;
+			return -1;
+		}
 	}
 	return 0;
 }
@@ -459,6 +477,7 @@ void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
 	entry->eip=reg_eip;
 	entry->page_addr=page_addr;/*misnamed: this is the physical memory address of the page table entry to update/check */
 	entry->mpl=cpu.mpl;
+	PF_SaveStack();
 	cpu.mpl=3;
 
 	CPU_Exception(EXCEPTION_PF,faultcode);
@@ -504,6 +523,7 @@ static void PAGING_NewPageFault(PhysPt lin_addr, Bitu page_addr, bool prepare_on
 		entry->eip=reg_eip;
 		entry->page_addr=page_addr;
 		entry->mpl=cpu.mpl;
+		PF_SaveStack();
 		cpu.mpl=3;
 		CPU_Exception(EXCEPTION_PF,faultcode);
 		PAGING_RunFaultHandler(old_cpudecoder);
@@ -855,15 +875,14 @@ public:
 static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_t linkmode, bool dirty, bool nx);
 
 static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEntry& table,X86PageEntry& entry) {
+retry: /* the page may still not be present when the guest returns from its handler */
 	const PhysPt64 table_addr=GetPageDirectoryEntryAddr(lin_addr);
 	table.load=ReadDirEntry(lin_addr,table_addr);
 	if (!table.block.p) {
 		LOG(LOG_PAGING,LOG_NORMAL)("NP Table");
 		PAGING_PageFault(lin_addr,table_addr,
 			(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04));
-		table.load=ReadDirEntry(lin_addr,GetPageDirectoryEntryAddr(lin_addr));
-		if (GCC_UNLIKELY(!table.block.p))
-			E_Exit("Pagefault didn't correct table");
+		goto retry;
 	}
 
 	if (IsLargePage(table)) { // 4MB PSE page
@@ -876,9 +895,7 @@ static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEnt
 //			LOG(LOG_PAGING,LOG_NORMAL)("NP Page");
 			PAGING_PageFault(lin_addr,entry_addr,
 				(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04));
-			entry.load=PT_Read(entry_addr);
-			if (GCC_UNLIKELY(!entry.block.p))
-				E_Exit("Pagefault didn't correct page");
+			goto retry;
 		}
 	}
 }
