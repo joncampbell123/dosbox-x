@@ -3758,8 +3758,13 @@ controllers without registers.
   - Linux 6.18 (aha1542, KVM and dynamic_x86) moves it from 334h, DMA 6 to 330h, DMA 5; 20 MB written and read back.
   - The resource choices are from the FreeBSD 5.3 boot log of a real card (i386/77477), the board ID from FreeBSD's
     ahareg.h. Not known: the firmware revision, it is that of the 1542B.
-  - Left: the floppy controller (second logical device), the BIOS, SCAM, the EEPROM commands. Not tested: Windows 95, 2000,
-    NT.
+  - Windows 95 and Windows 2000 (KVM, 2026-12-31) find it by themselves as "Adaptec AHA-154X Plug and Play SCSI Host
+    Adapter". 20 MB to and from the SCSI disk and the files copied from the SCSI CD (14 and 489) compare equal. Windows 95
+    needs its files on the hard disk, but no restart; Windows 2000 asks for no files, but for a restart.
+  - Windows 2000 refuses access to the SCSI CD-ROM ("Access is denied") for 2 to 3 s, once after each start: it scans the
+    bus again (INQUIRY to every ID, 0.5 s for each empty one, the time-out that the driver sets), reads the CD and releases
+    it. No command to the drive fails. Probably its Removable Storage service, not our matter; not seen with an IDE CD.
+  - Left: the floppy controller (second logical device), the BIOS, SCAM, the EEPROM commands. Not tested: Windows NT.
 - [x] Windows 95 works with all five cards, 2026-12-30 (KVM with `cycles=fixed 30000`, and dynamic_x86): the 19 CAB
   files of its CD and 20 MB to and from the SCSI disk compare equal. It finds the Am53C974 (whose driver it has installed
   already), the BT-948 and the Plug & Play AHA-1520 by itself, the AHA-1542B with the search for new hardware.
