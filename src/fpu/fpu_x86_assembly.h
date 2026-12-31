@@ -58,6 +58,10 @@ private:
 
 #if defined (_MSC_VER)
 
+// NTS: Do not use EBX here. In a function that has a variable with an alignment of 16 (FPU_Reg_80), the compiler
+//      keeps the stack pointer of the caller in EBX, and the function returns to a wrong address if it is changed.
+//      EAX, ECX and EDX are free.
+
 #ifdef WEAK_EXCEPTIONS
 #define clx
 #else
@@ -95,11 +99,11 @@ private:
         uint32_t top = TOP;                                                     \
         __asm {                                                                 \
         __asm    mov      eax, top                                              \
-        __asm    mov      ebx, eax                                              \
-        __asm    dec      ebx                                                   \
-        __asm    and      ebx, 7                                                \
+        __asm    mov      edx, eax                                              \
+        __asm    dec      edx                                                   \
+        __asm    and      edx, 7                                                \
         __asm    shl      eax, 4                                                \
-        __asm    shl      ebx, 4                                                \
+        __asm    shl      edx, 4                                                \
         __asm    fld      TBYTE PTR fpu.p_regs[eax].m1                          \
         __asm    clx                                                            \
         __asm    fsincos                                                        \
@@ -108,7 +112,7 @@ private:
         __asm    mov      cx, new_sw                                            \
         __asm    and      ch, 0x04                                              \
         __asm    jnz      argument_too_large1                                   \
-        __asm    fstp     TBYTE PTR fpu.p_regs[ebx].m1                          \
+        __asm    fstp     TBYTE PTR fpu.p_regs[edx].m1                          \
         __asm    fstp     TBYTE PTR fpu.p_regs[eax].m1                          \
         __asm    jmp      end_sincos                                            \
         __asm    argument_too_large1:                                           \
@@ -123,11 +127,11 @@ private:
         uint32_t top = TOP;                                 \
         __asm {                                             \
         __asm    mov      eax, top                          \
-        __asm    mov      ebx, eax                          \
-        __asm    dec      ebx                               \
-        __asm    and      ebx, 7                            \
+        __asm    mov      edx, eax                          \
+        __asm    dec      edx                               \
+        __asm    and      edx, 7                            \
         __asm    shl      eax, 4                            \
-        __asm    shl      ebx, 4                            \
+        __asm    shl      edx, 4                            \
         __asm    fld      TBYTE PTR fpu.p_regs[eax].m1      \
         __asm    clx                                        \
         __asm    fptan                                      \
@@ -136,7 +140,7 @@ private:
         __asm    mov      cx, new_sw                        \
         __asm    and      ch, 0x04                          \
         __asm    jnz      argument_too_large2               \
-        __asm    fstp     TBYTE PTR fpu.p_regs[ebx].m1      \
+        __asm    fstp     TBYTE PTR fpu.p_regs[edx].m1      \
         __asm    fstp     TBYTE PTR fpu.p_regs[eax].m1      \
         __asm    jmp      end_ptan                          \
         __asm    argument_too_large2:                       \
@@ -152,14 +156,14 @@ private:
         uint32_t top = TOP;                              \
         __asm {                                          \
         __asm    mov      eax, top                       \
-        __asm    mov      ebx, eax                       \
-        __asm    dec      ebx                            \
-        __asm    and      ebx, 7                         \
+        __asm    mov      edx, eax                       \
+        __asm    dec      edx                            \
+        __asm    and      edx, 7                         \
         __asm    shl      eax, 4                         \
-        __asm    shl      ebx, 4                         \
+        __asm    shl      edx, 4                         \
         __asm    fld      TBYTE PTR fpu.p_regs[eax].m1   \
         __asm    fxtract                                 \
-        __asm    fstp     TBYTE PTR fpu.p_regs[ebx].m1   \
+        __asm    fstp     TBYTE PTR fpu.p_regs[edx].m1   \
         __asm    fstp     TBYTE PTR fpu.p_regs[eax].m1   \
         }
 #else
@@ -168,16 +172,16 @@ private:
         uint32_t top = TOP;                                            \
         __asm {                                                        \
         __asm    mov      eax, top                                     \
-        __asm    mov      ebx, eax                                     \
-        __asm    dec      ebx                                          \
-        __asm    and      ebx, 7                                       \
+        __asm    mov      edx, eax                                     \
+        __asm    dec      edx                                          \
+        __asm    and      edx, 7                                       \
         __asm    shl      eax, 4                                       \
-        __asm    shl      ebx, 4                                       \
+        __asm    shl      edx, 4                                       \
         __asm    fld      TBYTE PTR fpu.p_regs[eax].m1                 \
         __asm    fclex                                                 \
         __asm    fxtract                                               \
         __asm    fnstsw   new_sw                                       \
-        __asm    fstp     TBYTE PTR fpu.p_regs[ebx].m1                 \
+        __asm    fstp     TBYTE PTR fpu.p_regs[edx].m1                 \
         __asm    fstp     TBYTE PTR fpu.p_regs[eax].m1                 \
         }                                                              \
         fpu.sw = (new_sw & FPUStatusWord::conditionAndExceptionMask) | \
@@ -193,10 +197,10 @@ private:
 		__asm	mov		eax, op1			\
 		__asm	shl		eax, 4				\
 		__asm	fldcw	cw_masked           \
-		__asm	mov		ebx, op2			\
-		__asm	shl		ebx, 4				\
+		__asm	mov		edx, op2			\
+		__asm	shl		edx, 4				\
 		__asm	fld		TBYTE PTR fpu.p_regs[eax].m1	\
-		__asm	fld		TBYTE PTR fpu.p_regs[ebx].m1	\
+		__asm	fld		TBYTE PTR fpu.p_regs[edx].m1	\
 		__asm	op		st(1), st(0)		\
 		__asm	fstp	TBYTE PTR fpu.p_regs[eax].m1	 \
 		__asm	fldcw	save_cw				\
@@ -209,10 +213,10 @@ private:
 		__asm	fldcw	cw_masked			\
 		__asm	mov		eax, op1			\
 		__asm	shl		eax, 4				\
-		__asm	mov		ebx, op2			\
-		__asm	shl		ebx, 4				\
+		__asm	mov		edx, op2			\
+		__asm	shl		edx, 4				\
 		__asm	fld		TBYTE PTR fpu.p_regs[eax].m1	\
-		__asm	fld		TBYTE PTR fpu.p_regs[ebx].m1	\
+		__asm	fld		TBYTE PTR fpu.p_regs[edx].m1	\
 		__asm	clx							\
 		__asm	op		st(1), st(0)		\
 		__asm	fnstsw	new_sw				\
@@ -269,10 +273,10 @@ private:
 		__asm	fldcw	cw_masked			\
 		__asm	mov		eax, op1			\
 		__asm	shl		eax, 4				\
-		__asm	mov		ebx, op2			\
-		__asm	shl		ebx, 4				\
+		__asm	mov		edx, op2			\
+		__asm	shl		edx, 4				\
 		__asm	fld		TBYTE PTR fpu.p_regs[eax].m1	\
-		__asm	fld		TBYTE PTR fpu.p_regs[ebx].m1	\
+		__asm	fld		TBYTE PTR fpu.p_regs[edx].m1	\
 		__asm	fclex						\
 		__asm	op		st(1), st(0)		\
 		__asm	fnstsw	new_sw				\
@@ -291,12 +295,12 @@ private:
     __asm   fnstcw  save_cw                                        \
     __asm   fldcw   cw_masked                                      \
     __asm   mov     eax, top                                       \
-    __asm   mov     ebx, eax                                       \
-    __asm   inc     ebx                                            \
-    __asm   and     ebx, 7                                         \
-    __asm   shl     ebx, 4                                         \
+    __asm   mov     edx, eax                                       \
+    __asm   inc     edx                                            \
+    __asm   and     edx, 7                                         \
+    __asm   shl     edx, 4                                         \
     __asm   shl     eax, 4                                         \
-    __asm   fld     TBYTE PTR fpu.p_regs[ebx].m1                   \
+    __asm   fld     TBYTE PTR fpu.p_regs[edx].m1                   \
     __asm   fld     TBYTE PTR fpu.p_regs[eax].m1                   \
     __asm   fclex                                                  \
     __asm   op                                                     \
@@ -313,11 +317,11 @@ private:
 #define FPUD_COMPARE(op)			\
 		uint16_t new_sw;				\
 		__asm {						\
-		__asm	mov		ebx, op2	\
+		__asm	mov		edx, op2	\
 		__asm	mov		eax, op1	\
-		__asm	shl		ebx, 4		\
+		__asm	shl		edx, 4		\
 		__asm	shl		eax, 4		\
-		__asm	fld		TBYTE PTR fpu.p_regs[ebx].m1	\
+		__asm	fld		TBYTE PTR fpu.p_regs[edx].m1	\
 		__asm	fld		TBYTE PTR fpu.p_regs[eax].m1	\
 		__asm	clx					\
 		__asm	op					\
@@ -332,15 +336,15 @@ private:
         uint32_t top = TOP;                             \
         __asm {                                         \
         __asm    mov    eax, top                        \
-        __asm    mov    ebx, eax                        \
-        __asm    inc    ebx                             \
-        __asm    and    ebx, 7                          \
-        __asm    shl    ebx, 4                          \
+        __asm    mov    edx, eax                        \
+        __asm    inc    edx                             \
+        __asm    and    edx, 7                          \
+        __asm    shl    edx, 4                          \
         __asm    shl    eax, 4                          \
-        __asm    fld    TBYTE PTR fpu.p_regs[ebx].m1    \
+        __asm    fld    TBYTE PTR fpu.p_regs[edx].m1    \
         __asm    fld    TBYTE PTR fpu.p_regs[eax].m1    \
         __asm    op                                     \
-        __asm    fstp   TBYTE PTR fpu.p_regs[ebx].m1    \
+        __asm    fstp   TBYTE PTR fpu.p_regs[edx].m1    \
         }                            \
         FPU_FPOP();
 #else
@@ -349,18 +353,18 @@ private:
         uint32_t top = TOP;                                            \
         __asm {                                                        \
         __asm    mov      eax, top                                     \
-        __asm    mov      ebx, eax                                     \
-        __asm    inc      ebx                                          \
-        __asm    and      ebx, 7                                       \
-        __asm    shl      ebx, 4                                       \
+        __asm    mov      edx, eax                                     \
+        __asm    inc      edx                                          \
+        __asm    and      edx, 7                                       \
+        __asm    shl      edx, 4                                       \
         __asm    shl      eax, 4                                       \
-        __asm    fld      TBYTE PTR fpu.p_regs[ebx].m1                 \
+        __asm    fld      TBYTE PTR fpu.p_regs[edx].m1                 \
         __asm    fld      TBYTE PTR fpu.p_regs[eax].m1                 \
         __asm    fclex                                                 \
         __asm    op                                                    \
         __asm    fnstsw   new_sw                                       \
         FPUD_CLEAR_PENDING \
-        __asm    fstp     TBYTE PTR fpu.p_regs[ebx].m1                 \
+        __asm    fstp     TBYTE PTR fpu.p_regs[edx].m1                 \
         }                                                              \
         fpu.sw = (new_sw & FPUStatusWord::conditionAndExceptionMask) | \
                  (fpu.sw & ~FPUStatusWord::conditionMask);             \
@@ -374,15 +378,15 @@ private:
         uint32_t top = TOP;                             \
         __asm {                                         \
         __asm    mov    eax, top                        \
-        __asm    mov    ebx, eax                        \
-        __asm    inc    ebx                             \
-        __asm    and    ebx, 7                          \
-        __asm    shl    ebx, 4                          \
+        __asm    mov    edx, eax                        \
+        __asm    inc    edx                             \
+        __asm    and    edx, 7                          \
+        __asm    shl    edx, 4                          \
         __asm    shl    eax, 4                          \
-        __asm    fld    TBYTE PTR fpu.p_regs[ebx].m1    \
+        __asm    fld    TBYTE PTR fpu.p_regs[edx].m1    \
         __asm    fld    TBYTE PTR fpu.p_regs[eax].m1    \
         __asm    op                                     \
-        __asm    fstp   TBYTE PTR fpu.p_regs[ebx].m1    \
+        __asm    fstp   TBYTE PTR fpu.p_regs[edx].m1    \
         }                                               \
         FPU_FPOP();
 #else
@@ -391,18 +395,18 @@ private:
         uint32_t top = TOP;                                            \
         __asm {                                                        \
         __asm    mov     eax, top                                      \
-        __asm    mov     ebx, eax                                      \
-        __asm    inc     ebx                                           \
-        __asm    and     ebx, 7                                        \
-        __asm    shl     ebx, 4                                        \
+        __asm    mov     edx, eax                                      \
+        __asm    inc     edx                                           \
+        __asm    and     edx, 7                                        \
+        __asm    shl     edx, 4                                        \
         __asm    shl     eax, 4                                        \
-        __asm    fld     TBYTE PTR fpu.p_regs[ebx].m1                  \
+        __asm    fld     TBYTE PTR fpu.p_regs[edx].m1                  \
         __asm    fld     TBYTE PTR fpu.p_regs[eax].m1                  \
         __asm    fclex                                                 \
         __asm    op                                                    \
         __asm    fnstsw  new_sw                                        \
         FPUD_CLEAR_PENDING \
-        __asm    fstp    TBYTE PTR fpu.p_regs[ebx].m1                  \
+        __asm    fstp    TBYTE PTR fpu.p_regs[edx].m1                  \
         }                                                              \
         fpu.sw = (new_sw & FPUStatusWord::conditionAndExceptionMask) | \
                  (fpu.sw & ~FPUStatusWord::conditionMask);             \

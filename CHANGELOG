@@ -1,4 +1,8 @@
 Next version:
+  - [AI] FPU: 32-bit Visual Studio builds no longer crash when a program
+    uses FSINCOS or FPTAN, as Wolfenstein 3D does at startup. The
+    assembly changed the EBX register, in which the compiler keeps the
+    stack pointer of these functions. (#6980)
   - [AI] Each floppy drive has its own list of disk images. "imgmount a
     1.img 2.img" and "imgmount b 3.img 4.img" work together, also for a
     booted guest. New hotkeys: Host+Ctrl+O changes the disk in drive A:,
