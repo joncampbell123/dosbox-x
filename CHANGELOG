@@ -1,4 +1,8 @@
 Next version:
+  - [AI] machine=svga_dosbox had no linear framebuffer with -fastlaunch:
+    only the start screen of the BIOS mapped it. After a save state was
+    loaded, the linear framebuffer could be missing if it was at another
+    address in the session that loaded the state.
   - [AI] core=simple no longer hangs at startup in 32-bit Visual Studio
     builds. The start address of a 386 after reset (FFFFFFF0h) wrapped
     around in the check for the end of memory, so the core executed

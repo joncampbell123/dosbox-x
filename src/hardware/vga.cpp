@@ -1874,6 +1874,9 @@ void FinishSetMode_DOSBoxIG(Bitu /*crtc_base*/, VGA_ModeExtraData* modeData) {
 	uint32_t darctl = 0;
 	uint32_t ctl = 0;
 
+	/* the start screen of the BIOS did this only, which -fastlaunch skips: there was no linear framebuffer then */
+	VGA_StartUpdateLFB();
+
 	/* 16-color planar modes and standard VGA modes use standard VGA emulation */
 	if (CurMode->type == M_ERROR || CurMode->type == M_TEXT || modeData->modeNo <= 0x13) {
 		/* switch off Integration Graphics */

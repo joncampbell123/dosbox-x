@@ -3102,13 +3102,15 @@ private:
 
 	void setBytes(std::istream& stream) override
 	{
-		void *old_ptrs[4];
+		void *old_ptrs[2];
 		const Bitu old_handler_pages = memory.handler_pages; /* the size of phandlers[], which stays */
 
 		old_ptrs[0] = (void *) memory.phandlers;
 		old_ptrs[1] = (void *) memory.mhandles;
-		old_ptrs[2] = (void *) memory.lfb.handler;
-		old_ptrs[3] = (void *) memory.lfb_mmio.handler;
+		/* where the linear framebuffer is mapped now. The video card is loaded later and moves it; with the place of the
+		 * save state here, MEM_SetLFB() would take that for done. */
+		const auto old_lfb = memory.lfb;
+		const auto old_lfb_mmio = memory.lfb_mmio;
 
 		//***********************************************
 		//***********************************************
@@ -3128,8 +3130,8 @@ private:
 		memory.handler_pages = old_handler_pages;
 		memory.phandlers = (PageHandler **) old_ptrs[0];
 		memory.mhandles = (MemHandle *) old_ptrs[1];
-		memory.lfb.handler = (PageHandler *) old_ptrs[2];
-		memory.lfb_mmio.handler = (PageHandler *) old_ptrs[3];
+		memory.lfb = old_lfb;
+		memory.lfb_mmio = old_lfb_mmio;
 
 
 		if (!dos_kernel_disabled) {
