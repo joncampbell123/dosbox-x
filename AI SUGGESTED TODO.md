@@ -5509,6 +5509,17 @@ READ(12) in `src/hardware/ide.cpp`).
   ("from the starting point"). The story has to begin. This also needs the previous entry (IOPL and
   NT). Boot any floppy image with `-zeromem`: no crash. Boot hard disk images and CDs as before.
 
+**EXEC: EXEPACK overlays must not be unpacked** (23a239063, `src/dos/dos_execute.cpp`, issue #6989).
+- Why: since 7fefba717 `DOS_Execute()` unpacks EXEPACK files in normal builds. It also does that
+  for an overlay (INT 21h AX=4B03h). There the caller takes the entry point from the EXE header,
+  which is the EXEPACK code, and that is gone. Test Drive (1987) hangs at the choice of the graphics
+  card. The size of the memory block is also unknown for an overlay (FFFFh), so the limit check
+  does not work.
+- How: for an overlay, treat `exepack=unpack` as `a20off` if the load address is below 64 KB, else
+  as `none`. The EXEPACK code needs the A20 gate off there ("Packed file is corrupt").
+- Test: start TDH.EXE and press 2. The game has to start at the first key press, and the menu must
+  not come back. Until then, `exepack=a20off` in the [dos] section avoids the hang.
+
 ### 8. Fixes without an AI line in the commit
 
 These commits are not marked as AI-written, and `master` does not have them. They may not need a
