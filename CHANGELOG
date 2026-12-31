@@ -1,4 +1,8 @@
 Next version:
+  - [AI] 32-bit Windows builds made with Visual Studio, cputype=opteron
+    and core_i7 in 64-bit mode: 32-bit instructions with a negative
+    result no longer set the upper half of the register. It was a fault
+    of the compiler in the SDL2 version.
   - [AI] Windows builds made with Visual Studio, dynamic core
     (dynamic_x86): the x87, MMX and 3DNow! registers are no longer lost
     or replaced by old values when DOSBox-X changes between the dynamic
