@@ -1510,9 +1510,12 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 		 * and charging the exits that took longer than the estimate, while a quicker one took
 		 * nothing off, cost the guest most of them: it got a fraction of its cycles. So quicker
 		 * exits pay for slower ones, up to 20 us. Not at cycles=max, where the cycles follow what the
-		 * host can do. KVM host time: nanoseconds. */
+		 * host can do. The limit 'max_ran' comes after the cost of the exit is taken off: the other way
+		 * round a guest with little left of its time slice was charged nothing for what it ran, and the
+		 * delay loops of Windows 95 took too little emulated time ("Windows protection error").
+		 * KVM host time: nanoseconds. */
 		if (!CPU_CycleAutoAdjust) {
-			const int64_t left = (int64_t)std::min(elapsed,max_ran) - (int64_t)overhead + kvm.exit_credit;
+			const int64_t left = std::min((int64_t)elapsed - (int64_t)overhead,(int64_t)max_ran) + kvm.exit_credit;
 			kvm.exit_credit = std::max(std::min(left,(int64_t)0),(int64_t)-20000);
 			ran = (uint64_t)std::max(left,(int64_t)0);
 		}

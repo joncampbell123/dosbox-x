@@ -1,4 +1,8 @@
 Next version:
+  - [AI] KVM core: Windows 95 starts reliably again with low fixed
+    cycles (cycles=fixed 30000). Since the change for programs with many
+    port accesses at low cycles about half of the starts ended with
+    "Windows protection error".
   - [AI] CPU: Windows 98: a program in a DOS box that waits for a key in
     INT 16h no longer goes on by itself now and then, and DOSBox-X does
     not end with "PF queue overrun" after a while. A page fault in the
