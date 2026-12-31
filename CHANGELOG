@@ -1,8 +1,9 @@
 Next version:
   - [AI] ASPI manager for DOS: the post routines of a DOS program are
     called in Windows 3.1 standard mode too, if no program has used ASPI
-    before Windows. The interrupt vector was set too late for the task
-    switcher of Windows.
+    before Windows, and for every program that is started from DOSSHELL
+    with the task swapper, not only for the first one. The interrupt
+    vector was set too late for these task switchers.
   - [AI] ASPI manager for DOS: programs can ask for the residual length,
     the number of bytes of a SCSI command that were not transferred (bit
     2 of the SRB flags), and the extended host adapter inquiry says so.
