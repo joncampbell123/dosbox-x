@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Runs pcimove.c in DOSBox-X with two sets of PCI devices: every device has to move its I/O ports, and be at
-them after a save state is loaded in a new DOSBox-X. See README.md. Needs Open Watcom (WATCOM, default
+"""Runs pcimove.c and pcimmove.c in DOSBox-X with sets of PCI devices: every device has to move its I/O ports (sets A and
+B) or its memory (set M), and be there after a save state is loaded in a new DOSBox-X. See README.md. Needs Open Watcom (WATCOM, default
 ~/src/open-watcom-v2/rel) and, for the save states, a DOSBox-X with the debugger."""
 import argparse, os, shutil, socket, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +9,9 @@ here = os.path.dirname(os.path.abspath(__file__))
 SETS = {
     'A': dict(nic='rtl8139', scsi='am53c974', audio='es1371'),
     'B': dict(nic='rtl8029as', scsi='bt948', audio='es1370'),
+    'M': dict(nic='rtl8139', scsi='bt948', audio='none', usb1='ohci', usb2='ehci', memory='ich6', sata='ich9'),
 }
+DEFAULT = dict(usb1='uhci', usb2='uhci', memory='none', sata='none')
 CONF = '''[dosbox]
 memsize=16
 enable pci bus=true
@@ -34,9 +36,13 @@ card type={nic}
 [scsi]
 type={scsi}
 [usb1]
-type=uhci
+type={usb1}
 [usb2]
-type=uhci
+type={usb2}
+[hdaudio]
+type={memory}
+[sata]
+type={sata}
 [ide, primary]
 enable=true
 pci bus master=piix4
@@ -53,7 +59,7 @@ def start(args, d, c, core, devices, commands, port=None):
     os.makedirs(d, exist_ok=True)
     debug = 'mcp_server=%d\ndebugger headless=true\n' % port if port else ''
     with open(os.path.join(d, 'run.conf'), 'w') as f:
-        f.write(CONF.format(debug=debug, core=core, c=c, commands='\n'.join(commands), **devices))
+        f.write(CONF.format(debug=debug, core=core, c=c, commands='\n'.join(commands), **dict(DEFAULT, **devices)))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     return subprocess.Popen([args.dosbox, '-conf', 'run.conf', '-nopromptquit', '-nopromptfolder', '-fastlaunch',
                              '-time-limit', '100'], cwd=d, env=env, stdin=subprocess.DEVNULL,
@@ -76,25 +82,29 @@ def text(c, name):
         return ''
 
 
-def disk(tmp, name):
+def program(name):
+    return 'pcimmove' if name == 'M' else 'pcimove'
+
+
+def disk(tmp, name, prog):
     c = os.path.join(tmp, name)
     os.makedirs(c)
-    shutil.copy(os.path.join(tmp, 'PCIMOVE.EXE'), c)
+    shutil.copy(os.path.join(tmp, prog.upper() + '.EXE'), c)
     with open(os.path.join(c, 'WT.COM'), 'wb') as f:
         f.write(WAIT)
     # a state has the position in the batch file, not its contents: the same one in both sessions
     with open(os.path.join(c, 'T.BAT'), 'wb') as f:
-        f.write(b'wt\r\npcimove s > shown.txt\r\nexit\r\n')
+        f.write(b'wt\r\n%s s > shown.txt\r\nexit\r\n' % prog.encode())
     return c
 
 
 def moving(args, tmp, name, core):
     tag = 'move-%s-%s' % (name, core)
-    c = disk(tmp, tag)
-    p = start(args, os.path.join(tmp, tag + '.run'), c, core, SETS[name], ['pcimove > out.txt', 'exit'])
+    c = disk(tmp, tag, program(name))
+    p = start(args, os.path.join(tmp, tag + '.run'), c, core, SETS[name], [program(name) + ' > out.txt', 'exit'])
     finish(p, 60)
     out = text(c, 'OUT.TXT')
-    return tag, out.rstrip().endswith(' 0 failed'), out
+    return tag, out.rstrip().endswith(' 0 failed') and '\n0 ' not in out, out
 
 
 class Debugger:
@@ -126,8 +136,8 @@ def states(args, tmp, name, core):
     tag = 'state-%s-%s' % (name, core)
     state = os.path.join(tmp, tag + '.sav')
     shown = []
-    for session, first in (('1', 'pcimove m > moved.txt'), ('2', 'pcimove s > before.txt')):
-        c = disk(tmp, tag) if session == '1' else os.path.join(tmp, tag)
+    for session, first in (('1', program(name) + ' m > moved.txt'), ('2', program(name) + ' s > before.txt')):
+        c = disk(tmp, tag, program(name)) if session == '1' else os.path.join(tmp, tag)
         dbg = Debugger()
         p = start(args, os.path.join(tmp, tag + '.' + session), c, core, SETS[name], [first, 't'], dbg.port)
         try:
@@ -160,8 +170,9 @@ args.dosbox = os.path.abspath(args.dosbox)
 tmp = tempfile.mkdtemp(prefix='pcimove.')
 try:
     w = os.environ.get('WATCOM', os.path.expanduser('~/src/open-watcom-v2/rel'))
-    subprocess.run(['wcl', '-q', '-bt=dos', '-ms', '-3', '-fe=PCIMOVE.EXE', os.path.join(here, 'pcimove.c')], cwd=tmp, check=True,
-                   env=dict(os.environ, WATCOM=w, INCLUDE=w + '/h', PATH=w + '/binl64:' + os.environ['PATH']))
+    env = dict(os.environ, WATCOM=w, INCLUDE=w + '/h', PATH=w + '/binl64:' + w + '/binw:' + os.environ['PATH'])
+    for compiler, prog in ((['wcl', '-bt=dos', '-ms', '-3'], 'pcimove'), (['wcl386', '-bt=dos', '-l=causeway'], 'pcimmove')):
+        subprocess.run(compiler + ['-q', '-fe=' + prog.upper() + '.EXE', os.path.join(here, prog + '.c')], cwd=tmp, check=True, env=env)
     cores = args.core or ['normal', 'dynamic_x86']
     with ThreadPoolExecutor(4) as ex:
         jobs = [ex.submit(moving, args, tmp, s, c) for s in SETS for c in cores]

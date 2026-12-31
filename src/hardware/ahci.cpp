@@ -826,9 +826,8 @@ public:
 		config_changed();
 	}
 	bool config_saved_elsewhere() const override { return true; } /* component "AHCI" */
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		PCI_Device::config_write(regnum,iolen,value);
-		if (iolen == 1) config_changed();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (config_touches(regnum,iolen,0x04,0x05) || config_touches(regnum,iolen,0x24,0x27)) config_changed();
 	}
 	void config_changed(void) {
 		if (ahci == NULL) return;

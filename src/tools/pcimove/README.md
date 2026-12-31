@@ -1,4 +1,4 @@
-# pcimove: PCI devices move their I/O ports
+# pcimove: PCI devices move their I/O ports and memory
 
 `pcimove.c` (DOS, Open Watcom) finds the I/O base address registers of all PCI devices, writes other addresses to them and
 looks where the devices answer:
@@ -10,10 +10,13 @@ looks where the devices answer:
   byte and the old high byte the device would be on the ports of the other one for a moment, which then lost them;
 - two devices at the same ports: when either of them goes away, the other one still answers there.
 
-`pcimove.py` runs it with two sets of devices, on the normal core and dynamic_x86, and checks that moved devices are at the
-same ports after a save state was loaded in a new DOSBox-X. About a minute; exit status 0 if all pass.
+`pcimmove.c` (32-bit DOS, CauseWay, not for `core=simple`) does the same with the memory ranges of the PCI devices: HD Audio,
+AHCI, OHCI, EHCI, BT-948 and RTL8139. The video cards have a test of their own, `src/tools/lfbmove`.
+
+`pcimove.py` runs them with three sets of devices, on the normal core and dynamic_x86, and checks that moved devices are at
+the same place after a save state was loaded in a new DOSBox-X. About a minute; exit status 0 if all pass.
 
     pcimove.py [--dosbox PATH] [--core CORE ...] [--keep]
 
 In DOS: `PCIMOVE` tests and puts everything back, `PCIMOVE M` moves all devices to 5000h and up and leaves them there,
-`PCIMOVE S` shows where they are.
+`PCIMOVE S` shows where they are. `PCIMMOVE` has the same options, it moves them to C0000000h and up.
