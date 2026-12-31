@@ -1764,7 +1764,7 @@ Puoi eseguire molte operazioni anche usando i ←[33mmenu←[37m.
 ←[32mEsempio←[37m: Prova a selezionare ←[33mTrueType font←[37m o ←[33mOpenGL perfect←[37m come opzione di output.
 .
 :SHELL_STARTUP_TEXT2_PC98
-Per eseguire lo ←[33mstrumento configurazione←[37m, usa ←[31mhost+C←[37m. la chiave host è ←[32mF11←[37m.    
+Per eseguire lo ←[33mstrumento configurazione←[37m, usa ←[31mhost+C←[37m. la chiave host è ←[32m{host}←[37m.    
 Per attivare l'←[33meditor mappa tastiera←[37m per l'assegnazione dei tasti, usa ←[31mhost+M←[37m.    
 Per passare da una modalità finestra e schermo intero, usa ←[31mhost+F←[37m.      
 Per regolare la velocità della CPU emulata, usa ←[31mhost+Più←[37m e ←[31mhost+Meno←[37m.   
@@ -1791,9 +1791,9 @@ Puoi eseguire molte operazioni anche usando i ←[33mmenu.                      
 ←[36mScorciatoie utili:                                                          ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- cambia tra finestra e schermo intero con i tasti ←[31mF11 ←[37m+ ←[31mF←[37m ←[37m                 
-- lancia il ←[33mConfiguratore←[37m con ←[31mF11 ←[37m+ ←[31mC←[37m←[37m, e l'←[33mModifica della mappa←[37m con ←[31mF11 ←[37m+ ←[31mM←[37m  ←[37m
-- regola la velocità di emulazione con ←[31mF11 ←[37m+ ←[31m+←[37m←[37m o ←[31mF11 ←[37m+ ←[31m-←[37m   ←[37m                 
+- cambia tra finestra e schermo intero con i tasti ←[31m{host} ←[37m+ ←[31mF←[37m ←[37m                 
+- lancia il ←[33mConfiguratore←[37m con ←[31m{host} ←[37m+ ←[31mC←[37m←[37m, e l'←[33mModifica della mappa←[37m con ←[31m{host} ←[37m+ ←[31mM←[37m  ←[37m
+- regola la velocità di emulazione con ←[31m{host} ←[37m+ ←[31m+←[37m←[37m o ←[31m{host} ←[37m+ ←[31m-←[37m   ←[37m                 
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V mode←[37m è attivo. Prova anche ←[32mTTF CJK mode←[37m per un'emulazione DOS generale.

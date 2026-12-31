@@ -1922,7 +1922,7 @@ Ueber die ←[33mDrop-Down-Menues←[37m koennen Aktionen ausgefuehrt werden.
 ←[32mBeispiel←[37m: Probiere ←[33mTrueType font←[37m oder die ←[33mOpenGL perfect←[37m Option.  
 .
 :SHELL_STARTUP_TEXT2_PC98
-Fuer das ←[33mKonfigurations-Tool←[37m, druecke ←[31mHost+C←[37m. Host-Key ist ←[32mF12←[37m.   
+Fuer das ←[33mKonfigurations-Tool←[37m, druecke ←[31mHost+C←[37m. Host-Key ist ←[32m{host}←[37m.   
 Starte den ←[33mMapper Editor←[37m zur Tastenbelegung ueber ←[31mhost+M←[37m.         
 Wechsle zwischen Fenster- und Vollbildmodus ueber ←[31mHost+F←[37m.         
 Zum Aendern von CPU-Speed druecke ←[31mHost+Plus←[37m oder ←[31mHost+Minus←[37m.      
@@ -1949,9 +1949,9 @@ Tippe ←[32mHELP←[37m für Shell-Kommandos und ←[32mINTRO←[37m für eine 
 ←[36mNützliche Tastaturkürzel:                                                   ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- wechsle zwischen Fenster- und Vollbildmodus mit der Kombination ←[31mF12 ←[37m+ ←[31mF←[37m ←[37m  
-- starte ←[33mKonfigurations-Tool←[37m mit ←[31mF12 ←[37m+ ←[31mC←[37m←[37m und ←[33mMapper Editor←[37m mit ←[31mF12 ←[37m+ ←[31mM←[37m  ←[37m    
-- Ändere die emulierte Geschwindigkeit mit ←[31mF12 ←[37m+ ←[31mPlus←[37m←[37m oder ←[31mF12 ←[37m+ ←[31mMinus←[37m   ←[37m   
+- wechsle zwischen Fenster- und Vollbildmodus mit der Kombination ←[31m{host} ←[37m+ ←[31mF←[37m ←[37m  
+- starte ←[33mKonfigurations-Tool←[37m mit ←[31m{host} ←[37m+ ←[31mC←[37m←[37m und ←[33mMapper Editor←[37m mit ←[31m{host} ←[37m+ ←[31mM←[37m  ←[37m    
+- Ändere die emulierte Geschwindigkeit mit ←[31m{host} ←[37m+ ←[31mPlus←[37m←[37m oder ←[31m{host} ←[37m+ ←[31mMinus←[37m   ←[37m   
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V Modus←[37m aktiviert. Probiere auch den ←[32mTTF CJK mode←[37m für allg. DOS-Emulation.

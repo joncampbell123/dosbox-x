@@ -1780,7 +1780,7 @@ Kabuk komutları için ←[32mHELP←[37m, kısa bir giriş için ←[32mINTRO�
 ←[32mÖrnek←[37m: ←[33mTrueType yazıtipi←[37m veya ←[33mOpenGL perfect←[37m çıktı seçeneğini seçmeyi deneyin.
 .
 :SHELL_STARTUP_TEXT2_PC98
-←[33mYapılandırma aracı←[37m'nı aracını başlatmak için ←[31mhost+C←[37m kullanın. Ana makine düğmesi ←[32mF11←[37m'dir.    
+←[33mYapılandırma aracı←[37m'nı aracını başlatmak için ←[31mhost+C←[37m kullanın. Ana makine düğmesi ←[32m{host}←[37m'dir.    
 ←[33mEşlem düzenleyicisi←[37m'ni etkinleştirmek için ←[31mhost+M←[37m kullanın.  
 Pencereli ve tam ekran kipi arasında geçiş yapmak için ←[31mhost+F←[37m kullanın.      
 Öykünülen CPU hızını ayarlamak için ←[31mhost+artı←[37m ve ←[31mhost+eksi←[37m kullanın.   
@@ -1807,9 +1807,9 @@ Komutların listesini görmek için ←[32mHELP←[37m, kısa bir giriş için �
 ←[36mKullanışlı kısayollar:                                                      ←[37m
 .
 :SHELL_STARTUP_TEXT2
--←[31mF11←[37m+←[31mF←[37m←[37m kestirmesini kullanarak pencereli/tam ekran kip arasında geçiş yapın.
--←[31mF11←[37m+←[31mC←[37m←[37m ←[33mYapılandırma aracı←[37m'nı, ←[31mF11←[37m+←[31mM←[37m←[37m ←[33mEşlem düzenleyicisi←[37m'ni çalıştırır.      
--←[31mF11←[37m+←[31martı←[37m←[37m veya ←[31mF11←[37m+←[31meksi←[37m←[37m düğmeleri ile öykünme hızını artırın veya azaltın.  
+-←[31m{host}←[37m+←[31mF←[37m←[37m kestirmesini kullanarak pencereli/tam ekran kip arasında geçiş yapın.
+-←[31m{host}←[37m+←[31mC←[37m←[37m ←[33mYapılandırma aracı←[37m'nı, ←[31m{host}←[37m+←[31mM←[37m←[37m ←[33mEşlem düzenleyicisi←[37m'ni çalıştırır.      
+-←[31m{host}←[37m+←[31martı←[37m←[37m veya ←[31m{host}←[37m+←[31meksi←[37m←[37m düğmeleri ile öykünme hızını artırın veya azaltın.  
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V kipi←[37m şimdi etkin. Genel DOS öykünmesi için ←[32mTTF CJK kipini←[37m deneyin.

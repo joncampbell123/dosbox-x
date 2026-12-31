@@ -1749,7 +1749,7 @@ Vous pouvez accomplir certaines taches avec ←[33mles menus deroulants←[37m.
 ←[32mExemple←[37m : Selectionnez la ←[33mpolice TrueType←[37m ou ←[33mOpenGL pixel-parfait←[37m.
 .
 :SHELL_STARTUP_TEXT2_PC98
-Pour lancer l'outil de ←[33mConfiguration←[37m, ←[31mhost+C←[37m, touche hote ←[32mF11←[37m.    
+Pour lancer l'outil de ←[33mConfiguration←[37m, ←[31mhost+C←[37m, touche hote ←[32m{host}←[37m.    
 Pour activer l'←[33mediteur de mappage←[37m du clavier, utilisez ←[31mhost+M←[37m.    
 Pour jongler entre la fenetre et le plein ecran, utilisez ←[31mhost+F←[37m. 
 Pour ajuster la vitesse du CPU, utilisez ←[31mhost+Plus←[37m et ←[31mhost+Moins←[37m. 
@@ -1776,9 +1776,9 @@ Vous pouvez effectuer des tâches par l'intermédiaire des menus ←[33mdéroula
 ←[36mUtilisation des raccourcis par défaut :                                     ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- passer du mode fenêtré au plein écran avec les touches ←[31mF11 ←[37m+ ←[31mF←[37m            ←[37m
-- ←[33ml'outil de configuration avec ←[37m←[31mF11 ←[37m+ ←[31mC←[37m←[37m, ←[33ml'éditeur de mappages avec ←[37m←[31mF11 ←[37m+ ←[31mM ←[37m←[37m
-- régler la vitesse d'émulation avec ←[31mF11 ←[37m+ ←[31mPlus←[37m←[37m ou ←[31mF11 ←[37m+ ←[31mMoins←[37m ←[37m             
+- passer du mode fenêtré au plein écran avec les touches ←[31m{host} ←[37m+ ←[31mF←[37m            ←[37m
+- ←[33ml'outil de configuration avec ←[37m←[31m{host} ←[37m+ ←[31mC←[37m←[37m, ←[33ml'éditeur de mappages avec ←[37m←[31m{host} ←[37m+ ←[31mM ←[37m←[37m
+- régler la vitesse d'émulation avec ←[31m{host} ←[37m+ ←[31mPlus←[37m←[37m ou ←[31m{host} ←[37m+ ←[31mMoins←[37m ←[37m             
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V mode←[37m is now active. Try also ←[32mTTF CJK mode←[37m for a general DOS emulation.
