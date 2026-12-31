@@ -318,7 +318,7 @@ src/tools/cputest.
     Devices in 64-bit Vista (2026-12-26), all with its own drivers: HD Audio (playing and recording, 64-bit and 32-bit
     programs), USB on OHCI, EHCI and UHCI (disk, CD-ROM, tablet), SATA (disk, CD-ROM), and the RTL8139 network card. It
     has none for AC'97, the RTL8029AS and the Voodoo. Not tested: xHCI (it has no driver), the Sound Blaster cards.
-    Not there: other CPUs, x2APIC, MSI, SMI messages, NMI through LINT1, the MP table (without ACPI Linux stays in
+    Not there: other CPUs, x2APIC, SMI messages, NMI through LINT1, the MP table (without ACPI Linux stays in
     virtual wire mode).
     Under KVM each write that lowers CR8 exits (KVM_EXIT_SET_TPR), and each EOI is an MMIO exit. If that is too slow for
     64-bit Windows: KVM_CAP_SPLIT_IRQCHIP has the local APIC in the kernel, with the I/O APIC in DOSBox-X.
@@ -1970,8 +1970,8 @@ table, field, flag, object and AML opcode.
   X_ fields, PM profile, boot flags and the reset register (port 834h, value 1),
   FACS version 1, DSDT revision 2.
 - [x] 3.0 to 3.0b (2026-12-29): FACP of the XSDT revision 4, MADT revision 2, and from
-  3.0a on the flag "MSI Not Supported" (no emulated device has message signaled
-  interrupts; Linux turns them off then). The flag USE_PLATFORM_CLOCK is left clear:
+  3.0a on the flag "MSI Not Supported" (Linux turns them off then) unless there is the
+  SATA controller, the only emulated device with message signaled interrupts. The flag USE_PLATFORM_CLOCK is left clear:
   it would keep Windows from using the time stamp counter, its fastest clock. The new
   objects are optional or for things that are not emulated (thermal zones, batteries,
   PCI Express). The tables that Windows 98 to XP read are the same as with 2.0c, byte
@@ -3154,7 +3154,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     installation of Windows 7 on a SATA disk: not tested.
   - DOS drivers for AHCI CD-ROM drives: not tested. INT 13h and MSCDEX are DOSBox-X's own.
   - Not emulated: IDE mode of the chip, index/data pair, link power management, port multipliers,
-    command completion coalescing, MSI (apic.cpp has no messages from devices yet).
+    command completion coalescing, more than one MSI message.
+- [x] SATA: message signaled interrupts, 2026-12-31, 19a2a4562. APIC_MSI() in apic.cpp takes them, for other devices too.
+  - Linux 6.18 (kvm, dynamic_x86) and Windows 10 22H2 Setup (kvm) use them, 64-bit Vista Setup does not. Not tested: a
+    complete Windows installation with them. `ahcitest.py --msi` on normal, both dynamic cores and kvm, save states, also
+    one from before.
+  - Linux on kvm, reads of 4 KB with `hard disk instant mode=true`: 201 us instead of 226 us, with 16 programs 230 us instead
+    of 252 us (3 runs each, in turn). One MMIO exit less for each interrupt. With the simulated seek time (21 ms) there is
+    no difference. HD Audio, xHCI and the others have no MSI: worth it only with a similar gain.
+- [ ] Linux on kvm marks its TSC unstable during these reads ("clocksource watchdog", 6.18 i386, cputype=pentium_iii,
+  acpi=3.0b, 2 of 2 runs without `tsc=reliable`, with and without MSI, host busy). It then reads the slower ACPI timer, with
+  an exit each time. Not looked into yet.
 
 # USB emulation
 
