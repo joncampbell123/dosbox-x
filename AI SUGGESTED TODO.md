@@ -5595,6 +5595,20 @@ READ(12) in `src/hardware/ide.cpp`).
 - Test: start TDH.EXE and press 2. The game has to start at the first key press, and the menu must
   not come back. Until then, `exepack=a20off` in the [dos] section avoids the hang.
 
+**IDE: two drives with the same serial number, `-ide` ignored** (75cb7fe09, `src/hardware/ide.cpp`,
+`src/dos/dos_programs.cpp`).
+- Why: all IDE hard disks report the serial number "8086", all CD-ROM drives "123456789". Windows
+  2000 tells drives of the same model apart by it only: the second hard disk and the second CD-ROM
+  drive get no driver and no drive letter. Also, IMGMOUNT with a drive number ignores `-ide`:
+  `imgmount 3 disk.img -t hdd -fs none -ide 2m` attaches the disk as primary slave, and a CD-ROM
+  drive mounted there later is missing.
+- How: add the place (channel, master or slave) to the serial number. Leave it as it is for a hard
+  disk as primary master and a CD-ROM drive as secondary master, or installed guests see new drives
+  there. In IMGMOUNT, let the drive number decide the place only if `-ide` is not given or is
+  `auto`.
+- Test: Windows 2000 with two hard disks and two CD-ROM drives has to show all four. IMGMOUNT
+  prints the place of each drive to the log: it has to be the one after `-ide`.
+
 ### 8. Fixes without an AI line in the commit
 
 These commits are not marked as AI-written, and `master` does not have them. They may not need a
