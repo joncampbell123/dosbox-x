@@ -4897,6 +4897,29 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
 - Test: a Win32 Release build with `core=simple` has to start and run DOS commands. On Linux the
   results of 19 CPU test programs did not change with this.
 
+**Visual Studio builds: the dynamic core loses the x87 and MMX registers** (8073e4b15,
+`dh_fpu_copy_to_common()` and `dh_fpu_copy_from_common()` in `src/cpu/core_dyn_x86.cpp`).
+- Why: dynamic_x86 has the x87 registers in the host's FPU and copies them when it changes to the
+  normal core and back. Without `HAS_LONG_DOUBLE` (Visual Studio, 32-bit and 64-bit), a register is
+  either a double in `fpu.regs` or an 80-bit value in `fpu.regs_80`, and `fpu.use80` says which.
+  The copy leaves `use80` as it is. The normal core then calculates with the double of before, and
+  the dynamic core gets an old 80-bit value. A program that adds 2 and 3 does not get 5 if the core
+  changes in between.
+- How: to the common FPU: set `use80` for each register that is copied, unless `HAS_LONG_DOUBLE` is
+  defined. From it: in builds that calculate with doubles (neither `HAS_LONG_DOUBLE` nor
+  `C_FPU_X86`), read each register with `FPU_GetRegister80()` instead of copying the memory.
+- Test: `src/tools/cputest/fpuswtch.asm` of main-ai prints PASSED with core=dynamic_x86 in a Visual
+  Studio build, not "FAIL in step 1".
+
+**Dynamic core: invalid MMX shifts end DOSBox-X** (48f1f5f3a, `src/cpu/core_dyn_x86/decoder.h` and
+`dyn_mmx.h`, `src/cpu/core_normal/prefix_0f_mmx.h`).
+- Why: for 0F 71, 0F 72 and 0F 73 (shifts by a constant), dynamic_x86 gives the ModR/M byte of the
+  program to the host CPU without a check. If it has a memory operand or a /reg value that does not
+  exist, the host raises an illegal instruction exception, and DOSBox-X ends.
+- How: look at the ModR/M byte before code is generated, and leave the invalid ones to the normal
+  core. There, raise #UD for them. Leave 0F D4 (PADDQ, SSE2) to the normal core too.
+- Test: `src/tools/cputest`, program MMX of main-ai, cputype=pentium_mmx, core=dynamic_x86.
+
 **Visual Studio builds read the higher port first** (fe5249a08, `IO_ReadDefault()` in
 `src/hardware/iohandler.cpp`, `Tandy_TransferInProgress()` in `src/ints/bios.cpp`).
 - Why: a 16-bit or 32-bit read from 8-bit ports is split into two reads within one expression.
