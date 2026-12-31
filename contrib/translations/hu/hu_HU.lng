@@ -3863,11 +3863,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3909,8 +3911,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)

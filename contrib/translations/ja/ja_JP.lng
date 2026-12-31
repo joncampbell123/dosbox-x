@@ -3873,11 +3873,13 @@ El Torito ブートセクタが読み取れません。
 :PROGRAM_IMGMAKE_ROOTDIR
 無効な -rootdir オプションです。
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 ブートセクタの位置が不正です。
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 健全性チェック: ボリュームサイズの位置が不正です。
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 健全性チェック: FAT テーブルの位置が不正です。

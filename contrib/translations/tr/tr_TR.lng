@@ -4704,12 +4704,6 @@ Geçersiz önyükleme dilimi konumu
 Düzgünlük denetimi başarısız: Disk bölümü büyüklüğü hizalı değil
 
 .
-PROGRAM_IMGMAKE_BOOTSECT
-Geçersiz önyükleme dilimi konumu
-.
-PROGRAM_IMGMAKE_VOLUME_ALIGN
-Düzgünlük denetimi başarısız: Disk bölümü büyüklüğü hizalı değil
-.
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Düzgünlük denetimi başarısız: FAT tabloları hizalı değil
 .
@@ -4753,9 +4747,6 @@ EMS bloku ayrılamıyor
 :PROGRAM_LOADFIX_NOEMS
 EMS etkin değil
 
-.
-PROGRAM_LOADFIX_NOEMS
-EMS etkin değil
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 Ayrılan XMS bloku (%u KB)

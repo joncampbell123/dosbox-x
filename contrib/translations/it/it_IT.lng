@@ -1785,7 +1785,7 @@ Digita ←[32mHELP←[37m per l'elenco dei comandi o ←[32mINTRO←[37m per una
 Puoi eseguire molte operazioni anche usando i ←[33mmenu.                         ←[37m
 .
 :SHELL_STARTUP_EXAMPLE
-←[32mEsempio←[37m: Alterna ←[33mFont TrueTyp←[37m o ←[33mOpenGL pixel-perfect←[37m per l'uscita video.   
+←[32mEsempio←[37m: Alterna ←[33mFont TrueTyp←[37m o ←[33mOpenGL pixel-perfect←[37m per l'uscita video.    
 .
 :SHELL_STARTUP_HEAD2
 ←[36mScorciatoie utili:                                                          ←[37m
@@ -1814,7 +1814,7 @@ Usa ←[31mCtrl+F8←[37m per (dis)attivare la sfumatura orizzontale (solo in mo
 ←[36mIl progetto DOSBox-X sul web:                                               ←[37m
 .
 :SHELL_STARTUP_TEXT3
-←[32mHomepage progetto←[37m: ←[33mhttps://dosbox-x.com/      ←[36mEmulazioni complete di DOS←[37m
+←[32mHomepage progetto←[37m: ←[33mhttps://dosbox-x.com/      ←[36mEmulazioni complete di DOS←[37m    
 ←[32mGuide utente su Wiki←[37m:  ←[33mhttps://dosbox-x.com/wiki←[32m  ←[36mDOS, Windows 3.x e 9x     ←[37m
 ←[32mSegnalazioni←[37m:          ←[33mhttps://github.com/joncampbell123/dosbox-x/issues    ←[37m
 .
@@ -3841,11 +3841,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3887,8 +3889,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)

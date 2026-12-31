@@ -3878,11 +3878,13 @@ Option -spc invalide, doit être un multiple de 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Option -rootdir invalide
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Position du secteur de démarrage invalide
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Le contrôle de sécurité a échoué : La taille du volume n'est pas alignée
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Le contrôle de sécurité a échoué : les tables FAT ne sont pas alignées
@@ -3924,8 +3926,9 @@ Bloc EMS alloué (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Impossible d'allouer des blocs EMS
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS inactif
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 Bloc XMS alloué (%uKB)
