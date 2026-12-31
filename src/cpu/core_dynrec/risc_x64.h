@@ -1374,6 +1374,7 @@ static INLINE void gen_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
 static void gen_dispatch_init(void) {
 	DrcInlineMemFix fix;
 	memset(drc_dispatch,0,sizeof(drc_dispatch));
+	drc_dispatch[0].lin = 1;	// no block yet: slot 0 must not match linear address 0, which belongs there; 1 does not
 	drc_dispatch_stub=(uint8_t*)cache_rwtox(cache.pos);
 
 	gen_im_memop(0x8b,0,&Segs.phys[cs],0,0);			// mov eax,[cs base]

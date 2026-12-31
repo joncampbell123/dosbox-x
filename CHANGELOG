@@ -1,4 +1,13 @@
 Next version:
+  - [AI] The dynamic cores (x86-64) no longer crash DOSBox-X when a
+    program jumps to 0000:0000, for example through a null pointer. The
+    PC-98 game Ginga Tetsudou no Tabi did this at the start. Only builds
+    since the middle of December had this fault.
+  - [AI] Dynamic cores: a program that changes an instruction shortly
+    before it runs it no longer runs the old one if a 4 KB page boundary
+    lies between the two. Martian Memorandum with a Sound Blaster
+    unpacked its music wrongly, overwrote memory, and DOSBox-X crashed
+    when it was closed.
   - [AI] The SATA controller ([sata] type=ich9) has message signaled
     interrupts (MSI). Windows 10 and Linux use them if the CPU has an
     APIC. Small reads take about 10% less time with core=kvm and "hard

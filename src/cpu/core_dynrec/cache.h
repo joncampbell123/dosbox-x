@@ -167,6 +167,8 @@ public:
 				// test if this block is in the range
 				if (start<=block->page.end && end>=block->page.start) {
 					if (ip_point<=block->page.end && ip_point>=block->page.start) is_current_block=true;
+					// the running block started in the page before and continues here (no hash index)
+					if (!block->hash.index && block->crossblock && block->crossblock==cache.block.running) is_current_block=true;
 					block->Clear();		// clear the block, decrements the write_map accordingly
 				}
 				block=nextblock;
