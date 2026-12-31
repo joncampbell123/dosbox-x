@@ -2500,7 +2500,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
     none: Windows often has them as devices of their own, and the card gets a configuration without them then.
   - A configuration without 388h leaves DOS games in a DOS box without an AdLib card, as on a real card.
   - After a restart of the guest the card was listed once more each time, fixed too.
-  - Left: not tested with a second card (`sblaster2`), nor a move onto the ports of another device, which would take them away.
+  - Second card (`sblaster2`) and moves onto the ports of a GUS, an NE2000 and the other card and away again: work (2026-12-31).
+    Two cards of the same type had the same serial number, and Windows 98 took a second SB16 PnP for a wavetable device, both
+    fixed (58322a143). Windows 98 lists two SB16 now, and a second game port with nothing behind it.
+  - Left: sound from the second card in Windows, and which IRQ and DMA channels Windows gives it.
 - [x] PCI devices have to move their I/O ports when the guest OS changes the base address registers in the PCI configuration
   space (user, 2026-12-30). All of them did, with two faults, fixed on that day (ac2af5b0a). Test: src/tools/pcimove.
   - AC'97, AudioPCI, Live!, USB (UHCI) and the bus master IDE took over each byte of a 32-bit write. For a moment they were
