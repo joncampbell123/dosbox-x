@@ -3162,9 +3162,20 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Linux on kvm, reads of 4 KB with `hard disk instant mode=true`: 201 us instead of 226 us, with 16 programs 230 us instead
     of 252 us (3 runs each, in turn). One MMIO exit less for each interrupt. With the simulated seek time (21 ms) there is
     no difference. HD Audio, xHCI and the others have no MSI: worth it only with a similar gain.
-- [ ] Linux on kvm marks its TSC unstable during these reads ("clocksource watchdog", 6.18 i386, cputype=pentium_iii,
-  acpi=3.0b, 2 of 2 runs without `tsc=reliable`, with and without MSI, host busy). It then reads the slower ACPI timer, with
-  an exit each time. Not looked into yet.
+- [x] Linux on kvm marks its TSC unstable during these reads (6.18 i386, cputype=pentium_iii, with and without MSI, with
+  `hard disk instant mode=true`): looked into on 2026-12-31, left as it is. No wrong data; it reads the slower ACPI timer
+  then, and small reads take up to three times as long. Way around it: the kernel option `tsc=reliable`.
+  - Cause: Linux allows about 0.5 ms between the TSC and the ACPI timer in half a second. Each read is about 25 us of work of
+    the device, not charged to the guest (`KVM_KeepUp()` leaves out gaps of 10 us and more). `KVM_FollowTSC()` holds the TSC
+    back for them, but a few us too little each time: it reads the host's TSC before its ioctls, and skips less than 20 us.
+    With 900 such gaps in 100 ms the TSC gets 10 to 20 ms ahead of the emulated time, at times more.
+  - Tried: also corrections below 20 us when it is more than 0.3 ms off, the host's TSC read right before the offset is set,
+    and the slice timer armed before that. Unstable in 6 of 50 runs instead of 16 of 50. Windows 98 (about 30 starts each)
+    and Quake as fast as before.
+  - Not taken: ticktest saw late timer ticks in 6 of 7 runs (0 of 7 without it; Cosmo hung from those), and tscpit often
+    measured 3.0 to 3.4 GHz instead of 4.1 in the first milliseconds. The parts alone (only the order, only the small
+    corrections, both without moving the timer) had late ticks too. Any new try has to pass ticktest and tscpit several times.
+  - A host that takes the CPU away for 100 ms within a KVM_RUN: neither version helps, the TSC cannot be put back for that.
 
 # USB emulation
 
