@@ -3697,7 +3697,8 @@ controllers without registers.
     Windows 3.1, both modes, WINASPI.DLL (aspiwin.c) and a DOS window: the same. Not tested: a real program that uses it.
   - Fixed in 9a1499c44: no post routine was called for a DOS program in Windows 3.1 standard mode if nothing had used ASPI
     before Windows. The task switcher copies the interrupt vectors before INT 2Fh AX=1605h, so the vector is set at
-    AX=4B02h/4B03h/4B05h now. DOSSHELL should use the same calls, not tested.
+    AX=4B02h/4B03h/4B05h now. DOSSHELL of MS-DOS 5.0 with the task swapper: without the fix only the first program got its
+    posts, now all do, as with ASPI4DOS.SYS 3.36. Not tested: switching programs while a command is under way.
   - No scatter/gather, on purpose: ASPI2DOS.SYS 3.68, ASPI4DOS.SYS 3.36, ASPI8DOS.SYS 1.32 and ASPI8U2.SYS 1.00 all announce
     that they do not have it. The format of the list is only documented for OS/2, with physical addresses.
 - [ ] ASPI, left: CDBs longer than 12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups
