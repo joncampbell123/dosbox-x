@@ -3708,7 +3708,7 @@ controllers without registers.
     of the text mode part, a copy of I386 (1211 files, 30 MB) and a 16 MB file compare equal; shuts down.
     With `iobase=0` its loader does not find the disk ("Could not read from the selected boot disk").
     fsck reports a cluster chain that is too long for WINNT\NETLOGON.CHG, the same one on both: a file that NT allocates in
-    advance, probably not our matter.
+    advance, not our matter: the same with the AHA-1542CP, and gone on one of two disks after a clean shutdown.
   - DOS: BTDOSM.SYS 4.32a, `scsitest.py --test aspi --type bt948 --driver BTDOSM.SYS`. It does not post an aborted command.
 - [ ] BT-948, not emulated or not tested: target mode, SCAM, commands 03h and 83h (a SCSI command without a mailbox), the
   BIOS, Windows NT 3.5 to 4.0 (probably with `iobase=330`), a complete installation of Windows 2000. The revision, the
@@ -3764,7 +3764,12 @@ controllers without registers.
   - Windows 2000 refuses access to the SCSI CD-ROM ("Access is denied") for 2 to 3 s, once after each start: it scans the
     bus again (INQUIRY to every ID, 0.5 s for each empty one, the time-out that the driver sets), reads the CD and releases
     it. No command to the drive fails. Probably its Removable Storage service, not our matter; not seen with an IDE CD.
-  - Left: the floppy controller (second logical device), the BIOS, SCAM, the EEPROM commands. Not tested: Windows NT.
+  - Windows NT 3.1 Advanced Server, 32 MB, `iobase=330` (KVM) and 334 (dynamic_x86), 2026-12-31: AHA154X.SYS finds the card,
+    complete installation from the SCSI CD to the SCSI disk, starts from it, also after the cores and the I/O addresses were
+    swapped. The 206 files of the text mode part, a copy of I386 (1211 files, 30 MB) and a 16 MB file compare equal; shuts
+    down.
+  - Left: the floppy controller (second logical device), the BIOS, SCAM, the EEPROM commands. Not tested: Windows NT 3.5 to
+    4.0 (no copy at hand).
 - [x] Windows 95 works with all five cards, 2026-12-30 (KVM with `cycles=fixed 30000`, and dynamic_x86): the 19 CAB
   files of its CD and 20 MB to and from the SCSI disk compare equal. It finds the Am53C974 (whose driver it has installed
   already), the BT-948 and the Plug & Play AHA-1520 by itself, the AHA-1542B with the search for new hardware.
