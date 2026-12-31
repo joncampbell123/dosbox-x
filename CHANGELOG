@@ -1,4 +1,13 @@
 Next version:
+  - [AI] IDE hard disks and CD-ROM drives have different serial numbers.
+    They were all the same, and Windows 2000 gave the second hard disk
+    and the second CD-ROM drive no drive letter. A hard disk as primary
+    master and a CD-ROM drive as secondary master keep the old number; a
+    guest OS may detect drives at other places once as new.
+  - [AI] IMGMOUNT with a drive number (imgmount 3 disk.img -t hdd -fs
+    none -ide 2m) attaches the hard disk where -ide says. The option was
+    ignored, and the number decided the place. Without -ide it still
+    does.
   - [AI] New SCSI host adapter: type=aha1542cp in the [scsi] section, an
     Adaptec AHA-1542CP. It is an AHA-1542 as an ISA Plug & Play card, a
     bus master that Windows 98 detects by itself and can move to another

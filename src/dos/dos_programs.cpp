@@ -6090,7 +6090,7 @@ class IMGMOUNT : public Program {
 			cmd->FindString("-ide",ideattach,true);
 			std::transform(ideattach.begin(), ideattach.end(), ideattach.begin(), ::tolower);
 
-			if(isdigit(tdr) && tdr - '0' >= 2) { //Allocate to respective slots if drive number is specified
+			if(isdigit(tdr) && tdr - '0' >= 2 && ideattach == "auto") { //Allocate to respective slots if drive number is specified without -ide
 				ide_index = (tdr - '2') / 2;     // Drive number 2 = 1m (index=0, slave=false), 3 = 1s (index=0, slave=true), ...
 				ide_slave = (tdr - '2') & 1 ? true : false;
 			} else if(ideattach == "auto") {

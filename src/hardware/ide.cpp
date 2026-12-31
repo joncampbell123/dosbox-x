@@ -866,6 +866,14 @@ static IDEController* idecontroller[MAX_DRIVE_CONTROLLERS]={};
 
 extern const char *drive_opts[][2];
 
+/* Serial number of a drive. Windows 2000 tells IDE drives of the same model apart by it only: with the same one twice the
+ * second drive gets no driver and no drive letter. The place where a drive of this kind usually is has the number without
+ * a suffix, so that a guest OS installed before does not take it for a new drive. */
+static std::string drive_serial(const char *number,unsigned int index,bool slave,unsigned int usual_index) {
+    if (index == usual_index && !slave) return number;
+    return std::string(number) + "-" + std::to_string(index * 2u + (slave ? 2u : 1u));
+}
+
 /* where a drive is, for messages */
 static std::string drive_place(int index,bool slave) {
     if (index >= IDE_USB_FIRST) return "USB port " + std::to_string((index - IDE_USB_FIRST) / USB_MAX_PORTS + 1) + ":" + std::to_string((index - IDE_USB_FIRST) % USB_MAX_PORTS + 1);
@@ -2687,7 +2695,7 @@ IDEATAPICDROMDevice::IDEATAPICDROMDevice(IDEController *c,unsigned char drive_in
     mech_init();
 
     type = IDE_TYPE_CDROM;
-    id_serial = "123456789";
+    id_serial = drive_serial("123456789",c->interface_index,_slave,1/*secondary master*/);
     id_firmware_rev = "0.84-X";
     id_model = "DOSBox-X ATAPI CD-ROM";
 
@@ -4980,7 +4988,8 @@ void IDEATADevice::generate_identify_device() {
 }
 
 IDEATADevice::IDEATADevice(IDEController *c,unsigned char disk_index,bool _slave)
-    : IDEDevice(c,_slave), id_serial("8086"), id_firmware_rev("8086"), id_model("DOSBox-X IDE disk"), bios_disk_index(disk_index) {
+    : IDEDevice(c,_slave), id_serial(drive_serial("8086",c->interface_index,_slave,0/*primary master*/)),
+      id_firmware_rev("8086"), id_model("DOSBox-X IDE disk"), bios_disk_index(disk_index) {
     sector_i = sector_total = 0;
 
     type = IDE_TYPE_HDD;
