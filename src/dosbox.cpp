@@ -6265,7 +6265,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
     {
-        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", "am53c974", "bt948", nullptr };
+        const char* scsitypes[] = { "none", "aha1542b", "aha1542cp", "aha1520", "aha1520pnp", "am53c974", "bt948", nullptr };
         Pstring->Set_values(scsitypes);
         Pstring->SetBasic(true);
     }
@@ -6275,6 +6275,9 @@ void DOSBOX_SetupConfigSections(void) {
             "  none: no SCSI host adapter.\n"
             "  aha1542b: Adaptec AHA-1542B, ISA bus master. Windows NT, Windows 95/98 and OS/2 come with a driver for it,\n"
             "            the driver for DOS is ASPI4DOS.SYS. Not available in PC-98 mode. The card's BIOS is not emulated.\n"
+            "  aha1542cp: The same as an ISA Plug & Play card, which Windows 95/98 detects by itself and can move to another I/O\n"
+            "            base, IRQ and DMA channel. Needs the ISA Plug & Play emulation (isapnpbios or isapnpport in the [cpu]\n"
+            "            section). Its floppy controller is not emulated.\n"
             "  aha1520: Adaptec AHA-1520, a simpler ISA card (AIC-6260 chip) whose driver moves the data itself. Windows NT,\n"
             "            Windows 95/98 and Linux (aha152x) come with a driver for it, the driver for DOS is ASPI2DOS.SYS.\n"
             "            Not available in PC-98 mode. The card's BIOS is not emulated.\n"
@@ -6305,7 +6308,7 @@ void DOSBOX_SetupConfigSections(void) {
         Phex->SetBasic(true);
     }
     Phex->Set_help("I/O base of the SCSI host adapter, 0 for the default.\n"
-            "  aha1542b: 330, 334 (default), 230, 234, 130 or 134. The real card's default is 330, which the MPU-401 MIDI\n"
+            "  aha1542b, aha1542cp: 330, 334 (default), 230, 234, 130 or 134. The real card's default is 330, which the MPU-401 MIDI\n"
             "            interface uses too.\n"
             "  aha1520, aha1520pnp: 340 (default) or 140.\n"
             "  am53c974: always the default, the guest can move the card.\n"
@@ -6318,7 +6321,8 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->Set_values(scsiirqs);
         Pint->SetBasic(true);
     }
-    Pint->Set_help("IRQ of the SCSI host adapter. The aha1520 and aha1520pnp can only use 9 to 12.");
+    Pint->Set_help("IRQ of the SCSI host adapter. The aha1520 and aha1520pnp can only use 9 to 12, the aha1542cp\n"
+            "all but 9.");
 
     Pint = secprop->Add_int("dma",Property::Changeable::OnlyAtStart,6);
     {
@@ -6326,7 +6330,7 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->Set_values(scsidmas);
         Pint->SetBasic(true);
     }
-    Pint->Set_help("DMA channel the aha1542b uses to take the bus. The real card's default is 5, which the\n"
+    Pint->Set_help("DMA channel the aha1542b and aha1542cp (5 to 7 only) use to take the bus. The real card's default is 5, which the\n"
             "Sound Blaster 16 uses too.");
 
     Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0);

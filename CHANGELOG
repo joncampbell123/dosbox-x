@@ -1,4 +1,10 @@
 Next version:
+  - [AI] New SCSI host adapter: type=aha1542cp in the [scsi] section, an
+    Adaptec AHA-1542CP. It is an AHA-1542 as an ISA Plug & Play card, a
+    bus master that Windows 98 detects by itself and can move to another
+    I/O base, IRQ and DMA channel. Linux (aha1542) has a driver for it,
+    the driver for DOS is ASPI4DOS.SYS. Its floppy controller and its
+    BIOS are not emulated.
   - [AI] Two Plug & Play Sound Blasters ([sblaster] and [sblaster2]):
     the second one has a serial number of its own, the guest could not
     tell two cards of the same type apart. Windows 98 no longer takes a

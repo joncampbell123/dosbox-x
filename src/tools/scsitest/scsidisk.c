@@ -1,6 +1,7 @@
 /* SCSIDISK: test of a hard disk on DOSBox-X's SCSI host adapters under DOS, and of the AHA-1520 and Am53C974 themselves.
  *
  *   SCSIDISK 1542     the Adaptec AHA-1542B at 334h, through mailboxes
+ *   SCSIDISK 1542CP   the Plug & Play AHA-1542CP: the same, after it has found the card and moved it to 230h, IRQ 10 and DMA 7
  *   SCSIDISK 1520     the Adaptec AHA-1520 at 340h: this program takes the bus through its phases, with programmed I/O
  *   SCSIDISK 1520PNP  the Plug & Play AHA-1520: the same, after it has found the card and moved it to 140h and IRQ 10
  *   SCSIDISK 974      the AMD Am53C974 on the PCI bus: a command and an interrupt (polled) for each phase, bus master DMA
@@ -31,7 +32,7 @@
 typedef unsigned char u8;
 
 static FILE *lg;
-static int ok = 1, small, pnp, pcs;
+static int ok = 1, small, pnp, pcs, cp;
 static unsigned base;
 static u8 far *buf;
 static unsigned long moved;		/* bytes of the last command */
@@ -307,7 +308,7 @@ static int pnp_find(void) {
 		}
 		if (sum != id[8] || id[0] == 0) break;
 		pnp_w(6,(u8)csn);
-		if (id[0] == 0x04 && id[1] == 0x90 && id[2] == 0x15 && id[3] == 0x22) found = csn;
+		if (id[0] == 0x04 && id[1] == 0x90 && id[2] == 0x15 && id[3] == (cp ? 0x42 : 0x22)) found = csn;
 	}
 	if (found) { pnp_w(3,(u8)found); pnp_w(7,0); }
 	return found;
@@ -320,9 +321,9 @@ static void pnp_set(unsigned io,u8 irq,u8 on) {
 	pnp_w(0x30,on);
 }
 
-/* the resource data: is there a logical device ADP1522, and does it end with the end tag? */
+/* the resource data: is there a logical device ADP1522 or ADP1542, and does it end with the end tag? */
 static int pnp_resources(void) {
-	int i, n, tag, dev = 0;
+	int i, n, tag, dev = 0, irq = 0, dma = 0, io = 0;
 	pnp_w(3,(u8)pnp_r(6));			/* from the start */
 	for (i = 0; i < 9; i++) pnp_r(4);
 	for (n = 0; n < 256;) {
@@ -331,10 +332,14 @@ static int pnp_resources(void) {
 		if (tag & 0x80) { len = pnp_r(4); len |= (unsigned)pnp_r(4) << 8; n += 2; }
 		else { len = tag & 7; tag &= 0x78; }
 		n += len;
-		if (tag == 0x78) return dev;
+		if (tag == 0x78) return cp ? dev && irq && dma && io == 6 : dev;
 		for (i = 0; (unsigned)i < len; i++) {
-			static const u8 want[4] = { 0x04,0x90,0x15,0x22 };
+			u8 want[4] = { 0x04,0x90,0x15,0x22 };
 			u8 v = pnp_r(4);
+			if (cp) want[3] = 0x42;
+			if (tag == 0x20 && i == 1) irq = v == 0xDC;	/* 10, 11, 12, 14, 15 */
+			if (tag == 0x28 && i == 0) dma = v == 0xE0;	/* 5, 6, 7 */
+			if (tag == 0x40 && i == 6) io += v == 4;	/* a range of 4 ports */
 			if (tag == 0x10 && i < 4) dev = (i == 0 || dev) && v == want[i];
 		}
 	}
@@ -376,6 +381,60 @@ static void pnp_test(void) {
 	outp(DMACNTRL1,0);
 	for (i = 0; i < 16; i++) inp(STACK);
 	check("stack of 16 bytes",inp(STACK),0);
+}
+
+/* a command with an answer: the number of bytes that came */
+static int aha_ask(u8 cmd,u8 *p,int n) {
+	int i = 0;
+	unsigned long t = ticks();
+	outp(base + 1,cmd);
+	while (i < n && ticks() - t < 18) if (inp(base) & 4) p[i++] = (u8)inp(base + 1);
+	while (!(inp(base + 2) & 4)) if (ticks() - t > 18) break;
+	outp(base,0x20);
+	return i;
+}
+
+static void cp_test(void) {
+	static u8 a[4];
+	static const u8 unlock[2] = { 0,0 };
+	unsigned long t;
+	int csn = pnp_find();
+
+	check("the Plug & Play card is found",csn != 0,1);
+	if (!csn) return;
+	check("resource data",pnp_resources(),1);
+	check("active",pnp_r(0x30),1);
+	check("I/O base",((unsigned)pnp_r(0x60) << 8) | pnp_r(0x61),0x334);
+	check("IRQ",pnp_r(0x70),11);
+	check("DMA",pnp_r(0x74),6);
+	check("status",inp(0x334) & 0x30,0x30);
+	pnp_w(0x30,0);
+	check("not active: nothing at 334h",inp(0x334),0xFF);
+	pnp_w(0x60,0x02); pnp_w(0x61,0x30);
+	pnp_w(0x31,3);
+	check("range check, 55h",inp(0x230),0x55);
+	pnp_w(0x31,2);
+	check("range check, AAh",inp(0x233),0xAA);
+	pnp_w(0x31,0);
+	check("no range check",inp(0x230),0xFF);
+	pnp_w(0x74,7);
+	pnp_set(0x230,10,1);
+	base = 0x230;
+	check("moved to 230h",inp(base) & 0x30,0x30);
+	check("nothing at 334h",inp(0x334),0xFF);
+	pnp_w(2,2);				/* wait for the key */
+
+	outp(base,0x80);
+	t = ticks();
+	while (inp(base) != 0x30) if (ticks() - t > 36) break;
+	check("inquiry",aha_ask(0x04,a,4),4);
+	check("board: AHA-1542CP",a[0],0x46);
+	check("configuration",aha_ask(0x0B,a,3),3);
+	check("DMA 7, IRQ 10, SCSI ID 7",get3(a),0x800207ul);
+	check("extended BIOS information",aha_ask(0x28,a,2),2);
+	check("mailboxes not locked",((unsigned)a[0] << 8) | a[1],0);
+	check("unlock the mailboxes",aha_adapter(0x29,unlock,2),0);
+	check("status, no invalid command",inp(base) & 1,0);
 }
 
 /* ---- Am53C974 ---- */
@@ -805,14 +864,16 @@ int main(int argc,char **argv) {
 
 	small = argc > 1 && atoi(argv[1]) == 1520;
 	pnp = small && strlen(argv[1]) > 4;
+	cp = argc > 1 && atoi(argv[1]) == 1542 && strlen(argv[1]) > 4;
 	pcs = argc > 1 && atoi(argv[1]) == 974;
 	base = small ? 0x340 : 0x334;
 	lg = fopen("SCSIDISK.LOG","w");
 	if (!lg) return 1;
 	buf = (u8 far *)_fmalloc(BUFSIZE + 256u);
 	msgs[0] = 0x80;
-	fprintf(lg,"%s\n",pcs ? "Am53C974" : pnp ? "AHA-1520 Plug & Play" : small ? "AHA-1520" : "AHA-1542B");
+	fprintf(lg,"%s\n",pcs ? "Am53C974" : pnp ? "AHA-1520 Plug & Play" : small ? "AHA-1520" : cp ? "AHA-1542CP" : "AHA-1542B");
 	if (pnp) pnp_test();
+	if (cp) cp_test();
 	check("the card is there",pcs ? pcs_init() : small ? aic_init() : aha_init(),0);
 
 	/* a bus reset, and the unit attention after it */
