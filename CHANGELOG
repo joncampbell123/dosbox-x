@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ISA Plug & Play: a restart of the guest puts the read port and
+    the card select numbers back to what the PnP BIOS reports. A new read
+    port is only accepted in the isolation state, and cards ignore
+    everything until they get the initiation key and are woken up. Added
+    debug logging. (rderooy)
   - [AI] core=simple no longer hangs at startup in 32-bit Visual Studio
     builds. The start address of a 386 after reset (FFFFFFF0h) wrapped
     around in the check for the end of memory, so the core executed
