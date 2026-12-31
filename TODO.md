@@ -2495,16 +2495,22 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   - A configuration without 388h leaves DOS games in a DOS box without an AdLib card, as on a real card.
   - After a restart of the guest the card was listed once more each time, fixed too.
   - Left: not tested with a second card (`sblaster2`), nor a move onto the ports of another device, which would take them away.
-- [ ] PCI devices have to move their I/O ports when the guest OS changes the base address registers in the PCI configuration
-  space (user, 2026-12-30). State of the code on that day, from reading it:
-  - These have it: AC'97, AudioPCI, Sound Blaster Live!, RTL8139, RTL8029, Am53C974, BT-948, USB (UHCI) and the bus master
-    registers of the PIIX3/PIIX4 IDE. The memory windows of HD Audio, AHCI, USB, Mach32 and Voodoo move too.
-  - AC'97, AudioPCI, Live! and IDE take over each byte of the register on its own, so the ports are at a mixed address for
-    a moment. The others wait for the last byte.
-  - Missing: the memory window (BAR0) of the S3 cards and of the DOSBox-X video device. The register can be written, but
-    the window stays at `S3_LFB_BASE`.
-- [ ] A test for the PCI devices in src/tools: move each one, check that it answers at the new ports and no longer at the old
-  ones, also after a save state.
+- [x] PCI devices have to move their I/O ports when the guest OS changes the base address registers in the PCI configuration
+  space (user, 2026-12-30). All of them did, with two faults, fixed on that day (ac2af5b0a). Test: src/tools/pcimove.
+  - AC'97, AudioPCI, Live!, USB (UHCI) and the bus master IDE took over each byte of a 32-bit write. For a moment they were
+    at the address made of the new low byte and the old high byte, and a device that is there lost its ports for good.
+  - RTL8139, RTL8029, Am53C974 and BT-948 waited for the last byte and did not see a 16-bit write.
+  - Now `PCI_Device::config_written()` is called once after each write of the guest. New devices should move in it.
+  - Windows 98 moved the UHCI controller to D420h in the Device Manager. Linux 6.18 with `reserve=0xE000,0x1FA0` moves AC'97,
+    ES1371 and the Live!, and they play as before. Not tested with Windows XP.
+- [ ] The memory window (BAR0) of the S3 cards and of the DOSBox-X video device does not move: the register can be written,
+  but the window stays at `S3_LFB_BASE`, which the VESA BIOS also reports. First check whether a guest does that at all.
+- [ ] HD Audio and AHCI take over each byte of a memory base address on its own. No harm is known, the memory handlers do not
+  take each other's place. `config_written()` would fit.
+- [ ] Two devices configured to the same I/O ports: when one moves away, the other has lost the ports too (iohandler.cpp has one
+  handler for each port).
+- [ ] Linux 6.18 with ata_piix and `pci bus master=piix4`: "ata1.00: failed to IDENTIFY (I/O error, err_mask=0x2)" for a disk
+  that was mounted with `imgmount 2` without -ide (2026-12-30, old and new builds). Not looked into.
 
 # Sound Blaster 16 emulation
 
