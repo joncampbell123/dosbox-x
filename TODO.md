@@ -2509,8 +2509,14 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   - Now `PCI_Device::config_written()` is called once after each write of the guest. New devices should move in it.
   - Windows 98 moved the UHCI controller to D420h in the Device Manager. Linux 6.18 with `reserve=0xE000,0x1FA0` moves AC'97,
     ES1371 and the Live!, and they play as before. Not tested with Windows XP.
-- [ ] The memory window (BAR0) of the S3 cards and of the DOSBox-X video device does not move: the register can be written,
-  but the window stays at `S3_LFB_BASE`, which the VESA BIOS also reports. First check whether a guest does that at all.
+- [x] The memory window (BAR0) of the S3 cards and of the DOSBox-X video device moves, and the memory bit of the command
+  register works (88e8e9a1a). `S3_LFB_BASE` follows, the VESA BIOS reports it. Test: src/tools/lfbmove.
+  - Linux 6.18 with s3fb moves it with `reserve=0xE0000000,0x4000000`, all pixels were wrong before. Windows 98 runs with a moved
+    window, but did before too, its S3 driver sets CR59/5A itself. Not tested: Windows 3.1 and XP.
+  - On a real S3 a write to CR59/5A also changes BAR0. Not done, so the driver of Windows 3.1, which puts the window to A0000h
+    for a DOS box, does not change the PCI register.
+  - Found on the way (673bfdf71): no linear framebuffer on machine=svga_dosbox with -fastlaunch, nor after loading a save
+    state that has it at another address than the session.
 - [ ] HD Audio and AHCI take over each byte of a memory base address on its own. No harm is known, the memory handlers do not
   take each other's place. `config_written()` would fit.
 - [x] Two devices at the same I/O ports: when one moved away, the other had lost the ports too. Fixed 2026-12-30 (418a21304):
