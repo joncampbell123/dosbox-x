@@ -1,4 +1,11 @@
 Next version:
+  - [AI] The video memory of the S3 cards and of the DOSBox Integrated
+    Device (machine=svga_dosbox) moves when the guest writes another
+    address to the base address register in the PCI configuration space,
+    and is hidden while the guest has switched off the memory space in
+    the command register. The VESA BIOS reports the new address. Linux
+    with its S3 driver showed garbage when it had to move the card.
+    Test: src/tools/lfbmove.
   - [AI] machine=svga_dosbox had no linear framebuffer with -fastlaunch:
     only the start screen of the BIOS mapped it. After a save state was
     loaded, the linear framebuffer could be missing if it was at another

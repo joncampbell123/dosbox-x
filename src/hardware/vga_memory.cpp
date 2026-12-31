@@ -3345,7 +3345,32 @@ void VGA_ChainedShadowStore(const VGA_ChainedShadowMap &m,const uint8_t *shadow,
 
 bool Mach32_Aperture(Bitu &base,Bitu &size,Bitu &offset); /* vga_mach8.cpp */
 
+bool PCI_GetLFB(uint32_t &base,bool &enabled); /* pci_bus.cpp */
+
+/* Can the video memory be at this address of the PCI bus? Not over the memory of the machine, nor at the end of the 4GB
+ * where the BIOS and the interrupt controllers are. That is where it would be for a moment when the guest writes all
+ * ones to the base address register to learn the size. */
+static bool VGA_PCIWindowPossible(const uint32_t base) {
+	return base >= (uint64_t)MEM_TotalPages() * 4096u && (uint64_t)base + vga.mem.memsize <= 0xFEC00000u;
+}
+
+/* The guest wrote to the PCI command register or (moved) to the base address register of the video card.
+ * S3: "Bits 15-0 [of CR59-5A] are common with bits 31-16 of the base address programmed into the PCI Base Address 0
+ * register" (ViRGE/VX data book, 18-23). Not done here: a write to CR59-5A does not change the PCI register. The Windows
+ * 3.1 driver puts the window to A0000h while a DOS box has the screen, and the BIOS puts it back to S3_LFB_BASE.
+ * S3_LFB_BASE is what the VESA BIOS reports. */
+void VGA_PCIWindowChanged(uint32_t base,uint32_t mask,bool moved) {
+	if (VGA_PCIWindowPossible(base)) S3_LFB_BASE = base;
+	if (moved && svgaCard == SVGA_S3Trio)
+		vga.s3.la_window = (uint16_t)((vga.s3.la_window & ~(mask >> 16u)) | ((base & mask) >> 16u));
+	VGA_StartUpdateLFB();
+}
+
 void VGA_StartUpdateLFB(void) {
+	uint32_t pci_base = 0;
+	bool pci_enabled = false;
+	const bool pci = (svgaCard == SVGA_S3Trio || svgaCard == SVGA_DOSBoxIG) && PCI_GetLFB(pci_base,pci_enabled);
+
 	if (svgaCard == SVGA_ATI) {
 		/* ATI Mach32: the memory aperture (MEM_CFG), 1MB showing one page of the memory or 4MB. The page handler subtracts
 		 * vga.lfb.page, which is moved back by the page so that the aperture starts there. */
@@ -3368,6 +3393,11 @@ void VGA_StartUpdateLFB(void) {
 		vga.lfb.page = (unsigned int)(S3_LFB_BASE >> 12ul);
 		vga.lfb.addr = (unsigned int)S3_LFB_BASE;
 		vga.lfb.handler = vga_memio_lfb_delay ? &vgaph.lfb_slow : &vgaph.lfb;
+		if (pci && (!pci_enabled || !VGA_PCIWindowPossible(pci_base))) {
+			vga.lfb.handler = NULL;
+			MEM_SetLFB(0,0,NULL,NULL);
+			return;
+		}
 		MEM_SetLFB(vga.lfb.page,(unsigned int)vga.mem.memsize/4096u, vga.lfb.handler, NULL);
 		LOG(LOG_MISC,LOG_DEBUG)("DOSBox Integrated Device setting LFB at 0x%lx size 0x%lx",
 			(unsigned long)vga.lfb.addr,(unsigned long)vga.mem.memsize);
@@ -3404,7 +3434,9 @@ void VGA_StartUpdateLFB(void) {
 		/* The LFB register has an enable bit. On the ViRGE, bit 4 of MM850C (Advanced Function Control)
 		 * is ORed with it: "This bit is ORed with bit 4 of CR58 and is equivalent to it." */
 		const bool lfb_enable = (vga.s3.reg_58 & 0x10) || (s3Card >= S3_ViRGE && (vga.s3.virge_advfunc & 0x10));
-		if (!lfb_enable) {
+		const uint32_t la_base = (uint32_t)(vga.s3.la_window & la_winmsk) << 16u;
+		const bool lfb_hidden = pci && (!pci_enabled || (uint64_t)la_base + vga.mem.memsize > 0xFEC00000u);
+		if (!lfb_enable || lfb_hidden) {
 			vga.lfb.page = (unsigned int)(vga.s3.la_window & la_winmsk) << 4u;
 			vga.lfb.addr = (unsigned int)(vga.s3.la_window & la_winmsk) << 16u;
 			vga.lfb.handler = NULL;

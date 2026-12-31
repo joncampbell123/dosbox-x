@@ -611,6 +611,8 @@ VGA_Vsync VGA_Vsync_Decode(const char *vsyncmodestr) {
 	return VS_Off;
 }
 
+void PCI_ResetLFB(void); /* pci_bus.cpp */
+
 void VGA_Reset(Section*) {
     VGA_Win31PublishCancel();
 	//  All non-PC98 video-related config settings are now in the [video] section
@@ -700,6 +702,8 @@ void VGA_Reset(Section*) {
 			enable_pci_vga = false;
 		}
 	}
+
+	PCI_ResetLFB(); /* the guest may have moved it */
 
 	/* announce LFB framebuffer address only if actually emulating the S3 */
 	if (IS_VGA_ARCH && svgaCard == SVGA_S3Trio)
