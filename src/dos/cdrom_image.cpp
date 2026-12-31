@@ -1519,11 +1519,11 @@ bool CDROM_Interface_Image::LoadCloneCDSheet(const char *cuefile) {
 		uint64_t fileSector = 0;
 		for (size_t i = 0; i < n; i++) {
 			Track &t = tracks[i];
-			const long stored = std::min<long>((long)t.start, trackIndex0.count(t.number) ? (std::max)(0L, trackIndex0[t.number]) : (long)t.start);
+			const long stored = (std::min<long>)((long)t.start, trackIndex0.count(t.number) ? (std::max)(0L, trackIndex0[t.number]) : (long)t.start);
 			long end;
 			if (i + 1 < n && tracks[i + 1].session == t.session) {
 				const Track &nx = tracks[i + 1];
-				end = trackIndex0.count(nx.number) ? std::min<long>(trackIndex0[nx.number], (long)nx.start) : (long)nx.start;
+				end = trackIndex0.count(nx.number) ? (std::min<long>)(trackIndex0[nx.number], (long)nx.start) : (long)nx.start;
 			} else {
 				if (!sessionLeadOutLBA.count(t.session)) return false;
 				end = sessionLeadOutLBA[t.session];
@@ -1774,7 +1774,7 @@ bool CDROM_Interface_Image::LoadMdsTracks(const std::vector<uint8_t> &mds, const
 			}
 			if (track.length == 0 || track.start > 0x1000000 || track.length > 0x1000000 || track.start < end) good = false;
 			if (!tracks.empty() && pregap != 0) { // the first track begins at sector 0
-				track.generated = std::min(pregap, track.start - std::min(end, track.start));
+				track.generated = (std::min)(pregap, track.start - (std::min)(end, track.start));
 				track.pregap = track.start - track.generated;
 			}
 			end = track.start + track.length;

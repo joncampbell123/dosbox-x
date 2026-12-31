@@ -129,7 +129,7 @@ static void HPET_TimerEvent(Bitu val);
 static void schedule(const unsigned int n,const uint64_t now) {
 	/* from time to time also without a match, for the precision of the event queue */
 	const double ms = (double)(hpet.t[n].due - now) / CLOCK_KHZ;
-	PIC_AddEvent(HPET_TimerEvent,(pic_tickindex_t)std::min(ms,1000.0),n);
+	PIC_AddEvent(HPET_TimerEvent,(pic_tickindex_t)(std::min)(ms,1000.0),n);
 }
 
 /* wait for the next match after the count "now" */

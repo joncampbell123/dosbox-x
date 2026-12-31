@@ -3,6 +3,9 @@ Next version:
     uses FSINCOS or FPTAN, as Wolfenstein 3D does at startup. The
     assembly changed the EBX register, in which the compiler keeps the
     stack pointer of these functions. (#6980)
+  - [AI] Visual Studio builds of this branch compile again. std::min and
+    std::max clashed with the macros of the Windows headers in the CD
+    image, Sound Blaster Live!, HD Audio, AC'97 and HPET code.
   - [AI] Each floppy drive has its own list of disk images. "imgmount a
     1.img 2.img" and "imgmount b 3.img 4.img" work together, also for a
     booted guest. New hotkeys: Host+Ctrl+O changes the disk in drive A:,

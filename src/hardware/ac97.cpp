@@ -446,7 +446,7 @@ void AC97::record_input(double in[2]) {
 }
 
 static uint16_t ac97_s16(double v) {
-	return (uint16_t)(int16_t)std::max(-32768.0,std::min(32767.0,v * 32768.0));
+	return (uint16_t)(int16_t)(std::max)(-32768.0,(std::min)(32767.0,v * 32768.0));
 }
 
 /* the recording channels, for one frame of the mixer channel: in is the input, mix what the codec plays, before the master

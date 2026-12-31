@@ -161,7 +161,7 @@ struct HDA_Stream {
 		return b == 0 ? 1u : (b == 1 ? 2u : 4u);
 	}
 	uint32_t rate(void) const {
-		const uint32_t mult = std::min(((uint32_t)fmt >> 11u) & 7u,3u) + 1u;
+		const uint32_t mult = (std::min)(((uint32_t)fmt >> 11u) & 7u,3u) + 1u;
 		return ((fmt & 0x4000u) ? 44100u : 48000u) * mult / ((((uint32_t)fmt >> 8u) & 7u) + 1u);
 	}
 };
@@ -351,7 +351,7 @@ bool HDAudio::codec_command(uint32_t cmd,uint32_t &resp) {
 		case 0x3:	/* amplifiers: bit 15 the output one, 14 the input one, 13 left, 12 right */
 			if (conv && (data & (nid == NODE_DAC ? 0x8000u : 0x4000u))) {
 				const uint8_t top = (uint8_t)(((nid == NODE_DAC ? HDA_AMP_OUT : HDA_AMP_IN) >> 8u) & 0x7Fu);
-				const uint8_t v = (uint8_t)((data & 0x80u) | std::min((uint8_t)(data & 0x7Fu),top));
+				const uint8_t v = (uint8_t)((data & 0x80u) | (std::min)((uint8_t)(data & 0x7Fu),top));
 				if (data & 0x2000u) n.amp[0] = v;
 				if (data & 0x1000u) n.amp[1] = v;
 			}
@@ -785,7 +785,7 @@ void HDAudio::record_block(HDA_Stream &s,const double in[2]) {
 	for (unsigned int c=0;c < nch;c++) {
 		PhysPt a;
 		if (next(s,n,a)) {
-			const int32_t x = (int32_t)std::max(-2147483648.0,std::min(2147483647.0,v[c] * 2147483648.0));
+			const int32_t x = (int32_t)(std::max)(-2147483648.0,(std::min)(2147483647.0,v[c] * 2147483648.0));
 			if (n == 2) phys_writew(a,(uint16_t)((uint32_t)x >> 16u));
 			else if (n == 4) phys_writed(a,(uint32_t)x);
 			else phys_writeb(a,(uint8_t)(((uint32_t)x >> 24u) ^ 0x80u));
@@ -856,7 +856,7 @@ void HDAudio::render(Bitu len) {
 				if (run[k] < HDA_INPUTS) {
 					/* another rate than that of the mixer channel: between the two frames of the input. What is left
 					 * in acc after this block is how far its time is before that of the frame in[]. */
-					const double b = std::min(1.0,(double)(s.acc - rate) / (double)s.rate());
+					const double b = (std::min)(1.0,(double)(s.acc - rate) / (double)s.rate());
 					const double v[2] = { in[0] + (before[0] - in[0]) * b, in[1] + (before[1] - in[1]) * b };
 					record_block(s,v);
 				}

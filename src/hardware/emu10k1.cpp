@@ -512,7 +512,7 @@ void EMU10K1::loop_schedule(void) {
 		const uint32_t *r = chreg[v];
 		if (r[VR_CPF] & CPF_STOP) continue;
 		const uint32_t pitch = r[VR_CPF] >> 16u, target = r[VR_PTRX] >> 16u;
-		const uint32_t p = std::max(pitch,target);	/* slewing up: the target is near; down: early is safe */
+		const uint32_t p = (std::max)(pitch,target);	/* slewing up: the target is near; down: early is safe */
 		if (p == 0) continue;
 		const uint32_t ca = r[VR_CCCA] & 0xFFFFFFu, le = r[VR_DSL] & 0xFFFFFFu;
 		if (ca >= le) continue;
@@ -520,7 +520,7 @@ void EMU10K1::loop_schedule(void) {
 		if (best < 0.0 || n < best) best = n;
 	}
 	if (best < 0.0) return;
-	PIC_AddEvent(EMU10K1_LoopEvent,(pic_tickindex_t)((std::max(best,1.0) + 0.5) / 48.0));
+	PIC_AddEvent(EMU10K1_LoopEvent,(pic_tickindex_t)(((std::max)(best,1.0) + 0.5) / 48.0));
 }
 
 void EMU10K1::timer_tick(void) {
@@ -646,7 +646,7 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 				 * samples, CIS 3Ch gives 3Ch with 8 bit). Stereo pairs are not measured; taken per voice
 				 * like mono (as frames, Creative's DOS driver's stereo voices click) */
 				const bool w8 = (chreg[chn][VR_CCCA] & CCCA_8BITSELECT) != 0;
-				e.lead = std::min(v >> 25u,(w8 ? 64u : 32u) - 3u);
+				e.lead = (std::min)(v >> 25u,(w8 ? 64u : 32u) - 3u);
 			}
 			e.pos = (chreg[chn][VR_CCCA] - e.lead) & 0xFFFFFFu;
 		}
@@ -964,7 +964,7 @@ void EMU10K1::dsp_run(void) {
 				break; }
 			case DSP_ACC3: {	/* the sum has 34 bits; the accumulator keeps it, clamped here */
 				const int64_t t = sa + sx + sy;
-				acc = std::max((int64_t)-0xFFFFFFFFLL,std::min((int64_t)0xFFFFFFFFLL,t)) * 2147483648LL;
+				acc = (std::max)((int64_t)-0xFFFFFFFFLL,(std::min)((int64_t)0xFFFFFFFFLL,t)) * 2147483648LL;
 				addend = x;
 				r = dsp_sat(t,cc);
 				break; }
@@ -998,7 +998,7 @@ void EMU10K1::dsp_run(void) {
 				}
 				const bool skip = (mode & 1u) ? (t[0] && t[1] && t[2]) : (t[0] || t[1] || t[2]);
 				dsp_wr(d.r,f);
-				if (skip) pc += std::min(y,ops_len - pc);	/* past the end: the end */
+				if (skip) pc += (std::min)(y,ops_len - pc);	/* past the end: the end */
 				continue;
 			}
 		}
@@ -1229,8 +1229,8 @@ void EMU10K1::render(Bitu len) {
 			default:
 				break;
 		}
-		io[0x10] = (uint32_t)(int32_t)std::max(-2147483648.0,std::min(2147483647.0,inl * rgl * 2147483648.0));
-		io[0x11] = (uint32_t)(int32_t)std::max(-2147483648.0,std::min(2147483647.0,inr * rgr * 2147483648.0));
+		io[0x10] = (uint32_t)(int32_t)(std::max)(-2147483648.0,(std::min)(2147483647.0,inl * rgl * 2147483648.0));
+		io[0x11] = (uint32_t)(int32_t)(std::max)(-2147483648.0,(std::min)(2147483647.0,inr * rgr * 2147483648.0));
 		voices_run();
 		dsp_run();
 		capture_run();
@@ -1313,7 +1313,7 @@ static uint32_t emu_attack_level(uint32_t c) {
 	unsigned int i = 0;
 	while (i < 5 && k > kx[i + 1]) i++;
 	const double g = (k >= 64.0) ? 0.0 : gy[i] + (gy[i + 1] - gy[i]) * (k - kx[i]) / (kx[i + 1] - kx[i]);
-	return (uint32_t)std::min(65535.0,65536.0 + g * 4096.0);
+	return (uint32_t)(std::min)(65535.0,65536.0 + g * 4096.0);
 }
 static double emu_tri(double ph) { return (ph < 0.25) ? 4.0 * ph : ((ph < 0.75) ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0); }
 static uint32_t emu_delay_ticks(uint32_t r) { r &= 0xFFFFu; return (r < 0x8000u) ? (0x8000u - r) : 0u; }
@@ -1403,7 +1403,7 @@ void EMU10K1::voice_control(unsigned int v) {
 			+ mval * (double)(int8_t)(r[VR_PEFE] >> 8u) * 32.0
 			+ l1 * (double)(int8_t)(r[VR_FMMOD] >> 8u) * 32.0
 			+ l2 * (double)(int8_t)(r[VR_FM2FRQ2] >> 8u) * 32.0;
-		e.pitch = (uint32_t)std::min(65535.0,16384.0 * pow(2.0,ip / 4096.0) + 0.5);
+		e.pitch = (uint32_t)(std::min)(65535.0,16384.0 * pow(2.0,ip / 4096.0) + 0.5);
 		/* volume: the envelope level less the initial attenuation (IFATN bits 7-0, 0.375 dB = 100h) and
 		 * the tremolo (TREMFRQ bits 15-8, signed, 12 dB at the extremes); level 0 is silence */
 		const double lv = (double)vlev - (double)(r[VR_IFATN] & 0xFFu) * 256.0
@@ -1414,8 +1414,8 @@ void EMU10K1::voice_control(unsigned int v) {
 		 * LFO 1 (FMMOD bits 7-0, signed, 28.125 cents, three octaves) */
 		double c = (double)(r[VR_IFATN] & 0xFF00u) + mval * (double)(int8_t)(r[VR_PEFE] & 0xFFu) * 512.0
 			+ l1 * (double)(int8_t)(r[VR_FMMOD] & 0xFFu) * 256.0;
-		c = std::max(0.0,std::min(65535.0,c));
-		const uint32_t vol = (uint32_t)std::min(65535.0,g * 65536.0);
+		c = (std::max)(0.0,(std::min)(65535.0,c));
+		const uint32_t vol = (uint32_t)(std::min)(65535.0,g * 65536.0);
 		/* the engine writes its targets to VTFT and PTRX (measured) */
 		e.target = (vol << 16u) | (uint32_t)c;
 		r[VR_VTFT] = e.target;
@@ -1457,7 +1457,7 @@ void EMU10K1::voice_filter(unsigned int v,unsigned int c) {
 	const double t = (x - fc[k]) / (fc[k + 1] - fc[k]);	/* below 40h: extrapolated */
 	const double F = pow(2.0,lf[k] + (lf[k + 1] - lf[k]) * t);
 	double FD = F * pow(2.0,ld[k] + (ld[k + 1] - ld[k]) * t - (double)q / 4.0);
-	FD = std::min(FD,2.0 - F * F);	/* a1 >= 0: stable, no pole near the Nyquist frequency */
+	FD = (std::min)(FD,2.0 - F * F);	/* a1 >= 0: stable, no pole near the Nyquist frequency */
 	e.fb = F * F * qgain;
 	e.fa1 = 2.0 - F * F - FD;
 	e.fa2 = FD - 1.0;
