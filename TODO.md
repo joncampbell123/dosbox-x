@@ -1633,11 +1633,17 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   INT 15h AH=86h, INT 14h, COM devices, floppy, packet driver, Pause key; a key wait on KVM went from a whole
   host CPU to 5%, test src/tools/waittest. Left as they are: the RTC in INT 1Ah (measured, too short to matter),
   retrace waits, IPX commands and the PC-98 RS-232C BIOS (not measured).
-- [ ] Planar and unchained VGA (16 colours, mode X/Y) exit for every video memory
-  access, so the guest goes to the emulated core (step 26). Ways to keep it in KVM:
-  coalesced (queued) writes for the write modes whose result does not depend on
-  reads (write mode 0 with all planes enabled and no logical op, mode 2), or a host
-  shadow of the planes for reads.
+- [x] Keep planar and unchained VGA (16 colours, mode X/Y) in KVM: measured 2026-12-30, not planned. Every access is an exit,
+  so the guest runs on the dynamic core meanwhile (step 26), about as fast as with core=dynamic_x86.
+  - FastDoom 0.9.1, timedemo demo1, frames per second, dynamic_x86 / KVM: mode Y 325 / 334, EGA 195 / 190, mode 13h 231 / 2199.
+  - A window at A0000 with the bytes of one plane could serve plain writes with one plane selected and plane reads. It has
+    to change with the map mask: about 20 us with mmap(MAP_FIXED) behind the slot, 160 us with another slot, each including
+    the exit of 4 us. A queued write costs 1.5 us (Ryzen 9 7940HS).
+  - Accesses in a row without a change of the plane, write mode or bit mask, on average: FastDoom EGA 3236 (4 changes per
+    frame, only that would gain much), Doom and FastDoom mode Y 19 to 22 (2900 changes per frame, 72 ms instead of 3 ms),
+    Keen 4, Blake Stone and Windows 3.1 (Write) 3 to 4, with about half of the accesses in long runs, Epic Pinball 2, Cosmo,
+    Duke Nukem 1, Secret Agent and Prehistorik 2 about 1: they copy through the latches (write mode 1).
+  - Most of these games run at a fixed speed anyway. Look at it again if a program is really too slow.
 - [x] Switching back from the emulated core resets the whole dynamic code cache. Measured
   (2026-12-28) and left as it is: translating the code again takes at most 0.5% of the time,
   and a game now switches much less (KVM-TODO.md, open issues).
