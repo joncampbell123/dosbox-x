@@ -26,8 +26,8 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: git make autoconf automake
-          pacboy: toolchain:p libtool:p pkg-config:p nasm:p
+          install: git make autoconf automake mingw-w64-x86_64-toolchain mingw-w64-x86_64-libtool mingw-w64-x86_64-nasm
+          #pacboy: toolchain:p libtool:p pkg-config:p nasm:p
       - name: Update build info
         shell: bash
         run: |
@@ -56,7 +56,7 @@ jobs:
           cd MINGW-packages
           cd mingw-w64-libslirp
           sed -i -e "s/^mingw_arch=\(.*\)/mingw_arch=(\'mingw64\')/" PKGBUILD
-          MINGW_ARCH=MINGW64 makepkg-mingw -sCLf --noconfirm
+          MINGW_ARCH=MINGW64 makepkg -sCLf --noconfirm
           pacman --noconfirm -U mingw-w64-*-any.pkg.tar.zst
       - name: Build MinGW64 SDL1
         run: |
