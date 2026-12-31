@@ -3694,7 +3694,10 @@ controllers without registers.
     SRB command 7Fh, routines for protected mode, INT 2Fh AX=1605h, 1683h and 1685h.
   - Residual length (SRB flag 04h) and the extended inquiry that announces it (55h AAh at offset 4), 2026-12-31, bd2af1ee4. The
     same answers as ASPI4DOS.SYS 3.36; ASPI2DOS.SYS has it since 3.22 at least, ASPI4DOS.SYS 3.22 and BTDOSM.SYS do not.
-    Not tested: WINASPI.DLL since then, and a real program that uses it.
+    Windows 3.1, both modes, WINASPI.DLL (aspiwin.c) and a DOS window: the same. Not tested: a real program that uses it.
+  - Fixed in 9a1499c44: no post routine was called for a DOS program in Windows 3.1 standard mode if nothing had used ASPI
+    before Windows. The task switcher copies the interrupt vectors before INT 2Fh AX=1605h, so the vector is set at
+    AX=4B02h/4B03h/4B05h now. DOSSHELL should use the same calls, not tested.
   - No scatter/gather, on purpose: ASPI2DOS.SYS 3.68, ASPI4DOS.SYS 3.36, ASPI8DOS.SYS 1.32 and ASPI8U2.SYS 1.00 all announce
     that they do not have it. The format of the list is only documented for OS/2, with physical addresses.
 - [ ] ASPI, left: CDBs longer than 12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups
