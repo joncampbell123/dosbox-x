@@ -1,4 +1,8 @@
 Next version:
+  - [AI] The SATA controller ([sata] type=ich9) has message signaled
+    interrupts (MSI). Windows 10 and Linux use them if the CPU has an
+    APIC. Small reads take about 10% less time with core=kvm and "hard
+    disk instant mode".
   - [AI] ASPI manager for DOS: the post routines of a DOS program are
     called in Windows 3.1 standard mode too, if no program has used ASPI
     before Windows, and for every program that is started from DOSSHELL

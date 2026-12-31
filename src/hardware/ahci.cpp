@@ -29,8 +29,8 @@
  * has the command, the one in PxSACT when it has carried it out. This drive does them in the order it got them.
  *
  * The drives are in ide.cpp, see ahci.h. Not there: power management of the link (the bits can be written), port
- * multipliers, command completion coalescing, enclosure management, message signaled interrupts (the APIC of
- * apic.cpp does not take them), and the index/data pair and the IDE mode of the real chip. */
+ * multipliers, command completion coalescing, enclosure management, and the index/data pair and the IDE mode of the real
+ * chip. Message signaled interrupts: one message for all ports. */
 
 #include <assert.h>
 #include <string.h>
@@ -46,6 +46,7 @@
 #include "pci_bus.h"
 #include "setup.h"
 #include "ahci.h"
+#include "apic.h"
 
 #include <istream>
 #include <ostream>
@@ -140,7 +141,7 @@ public:
 	uint32_t read(unsigned int off);
 	void write(unsigned int off,uint32_t v,uint32_t mask);
 	void event(unsigned int n);
-	void update_irq(void);
+	void update_irq(bool again = false);
 	void install_mem(void);
 
 	uint32_t membase;
@@ -150,6 +151,11 @@ public:
 	bool bm_enabled = true;
 	bool intx_enabled = true;
 	bool irq_raised = false;
+	bool msi = false;			/* messages instead of the interrupt line, the guest has turned them on */
+	bool msi_sent = false;			/* the message for what is in IS */
+	uint32_t msi_address = 0;
+	uint16_t msi_data = 0;
+	bool interrupting(void) const { return (ghc & GHC_IE) && is != 0; }
 	uint32_t ghc = GHC_AE;
 	uint32_t is = 0;
 	AHCI_Port port[SATA_MAX_PORTS];
@@ -189,11 +195,18 @@ static AHCI *ahci = NULL;
 
 /* ---- interrupts ---- */
 
-void AHCI::update_irq(void) {
+/* A message is sent when a port gets its bit in IS, and once more (again) if there are bits left after the guest has cleared
+ * some: there is no line that stays on. */
+void AHCI::update_irq(bool again) {
+	const uint32_t old = is;
 	for (unsigned int n=0;n < ports;n++)
 		if (port_is(port[n]) & port[n].ie) is |= 1u << n;
 
-	const bool pending = (ghc & GHC_IE) && is != 0 && intx_enabled;
+	const bool message = msi && bm_enabled && interrupting();
+	if (message && (again || !msi_sent || (is & ~old) != 0)) APIC_MSI(msi_address,msi_data);
+	msi_sent = message;
+
+	const bool pending = !msi && intx_enabled && interrupting();
 	if (pending != irq_raised) {
 		PIC_SetIRQLine(irq,PIC_LINE_AHCI,pending);
 		irq_raised = pending;
@@ -732,7 +745,7 @@ void AHCI::write(unsigned int off,uint32_t v,uint32_t mask) {
 			break;
 		case 0x08:
 			is &= ~v;
-			update_irq();
+			update_irq(true);
 			break;
 		default: break;
 	}
@@ -814,6 +827,12 @@ public:
 		config_writemask[0x3C] = 0xFF;
 		config[0x3D] = 0x01;			/* INTA# */
 		config[0x90] = 0x40;			/* MAP: AHCI mode */
+		config[0x06] = 0x10;			/* there is a list of capabilities */
+		config[0x34] = 0x80;
+		config[0x80] = 0x05;			/* message signaled interrupts: one message, 32-bit address */
+		config_writemask[0x82] = 0x71;
+		host_writed(config_writemask+0x84,0xFFFFFFFCu);
+		host_writew(config_writemask+0x88,0xFFFF);
 		host_writew(config_writemask+0x92,0x003F); /* PCS: port enables */
 	}
 	~PCI_AHCI_Device();
@@ -822,21 +841,32 @@ public:
 		host_writew(config+0x04,0x0006);	/* memory space and bus master enabled */
 		host_writed(config+0x24,membase);
 		config[0x3C] = (uint8_t)irq;		/* interrupt line, as the BIOS routed PIRQA# */
+		config[0x82] = 0x00;			/* no messages */
+		host_writed(config+0x84,0);
+		host_writew(config+0x88,0);
 		host_writew(config+0x92,(uint16_t)((1u << ports) - 1u));
 		config_changed();
 	}
 	bool config_saved_elsewhere() const override { return true; } /* component "AHCI" */
 	void config_written(uint8_t regnum,Bitu iolen) override {
-		if (config_touches(regnum,iolen,0x04,0x05) || config_touches(regnum,iolen,0x24,0x27)) config_changed();
+		if (config_touches(regnum,iolen,0x04,0x05) || config_touches(regnum,iolen,0x24,0x27) ||
+			config_touches(regnum,iolen,0x82,0x89)) config_changed();
 	}
+	bool has_msi(void) const { return (config[0x06] & 0x10) != 0 && (config[0x82] & 0x01) != 0; }
 	void config_changed(void) {
 		if (ahci == NULL) return;
 		const uint32_t a = host_readd(config+0x24) & ~(uint32_t)(AHCI_BAR_SIZE - 1u);
 		const bool mem = (config[0x04] & 0x02) != 0;
 		const bool intx = (config[0x05] & 0x04) == 0;
-		ahci->bm_enabled = (config[0x04] & 0x04) != 0;
-		if (intx != ahci->intx_enabled) {
+		const bool bm = (config[0x04] & 0x04) != 0;
+		const bool msi = has_msi();
+		ahci->msi_address = host_readd(config+0x84);
+		ahci->msi_data = host_readw(config+0x88);
+		if (intx != ahci->intx_enabled || bm != ahci->bm_enabled || msi != ahci->msi) {
 			ahci->intx_enabled = intx;
+			ahci->bm_enabled = bm;
+			if (msi != ahci->msi) LOG(LOG_PCI,LOG_DEBUG)("AHCI: message signaled interrupts %s",msi ? "on" : "off");
+			ahci->msi = msi;
 			ahci->update_irq();
 		}
 		if (a != ahci->membase || mem != ahci->mem_enabled) {
@@ -1010,6 +1040,9 @@ private:
 			ahci->reset(true);
 		}
 		PIC_RestoreIRQLine(ahci->irq,PIC_LINE_AHCI,ahci->irq_raised);
+		ahci->bm_enabled = (ahci_pci->config[0x04] & 0x04) != 0;
+		ahci->msi = ahci_pci->has_msi();
+		ahci->msi_sent = ahci->msi && ahci->bm_enabled && ahci->interrupting(); /* the message was sent before */
 		ahci_pci->config_changed();
 	}
 } dummy_ahci;

@@ -8,8 +8,9 @@ recovery from them, software reset and COMRESET, and an ATAPI CD-ROM drive, also
 `ahcitest.py` builds it with Open Watcom, makes a hard disk and a CD-ROM image whose sectors contain their
 number, and runs it in DOSBox-X without a window:
 
-    ahcitest.py [--core normal|full|dynamic_x86|dynamic_rec|kvm] [--savestate | --newprocess]
+    ahcitest.py [--core normal|full|dynamic_x86|dynamic_rec|kvm] [--msi] [--savestate | --newprocess]
 
+`--msi` uses message signaled interrupts instead of the IRQ, on a Pentium III with an APIC.
 `--savestate` saves a state during the queued reads and loads it again. `--newprocess` loads it in another
 DOSBox-X with a copy of the hard disk image under another name (both need a build with the debugger). The helper
 functions are those of `../audiopci/apcitest.py`. `core=simple` cannot run the DOS extender.

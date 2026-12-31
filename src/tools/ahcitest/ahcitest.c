@@ -4,6 +4,7 @@
  * index << 24), a CD-ROM on port 1 with the same per 2048 byte sector, nothing on port 2.
  *
  *   - PCI configuration, controller and port registers, link state and signatures
+ *   - with the argument "msi": message signaled interrupts instead of the IRQ (needs an APIC)
  *   - IDENTIFY (PIO), reads and writes with PIO and DMA, scattered memory, byte counts, PRD interrupts, the frames in memory
  *   - 32 commands in the list at once, plain ones and queued ones (NCQ)
  *   - errors: task file error, the command stays issued, recovery; NCQ error log
@@ -33,6 +34,7 @@ static volatile u8 *mm;
 static int irq_line, ok = 1;
 static volatile unsigned irqs, other_irqs;
 static volatile u32 seen[3];
+static volatile u8 *apic;		/* the local APIC, for message signaled interrupts */
 
 #define R32(o)		(*(volatile u32 *)(mm + (o)))
 #define P(n,o)		R32(0x100 + (n) * 0x80 + (o))
@@ -73,12 +75,14 @@ static void __interrupt __far irq_handler(void) {
 	unsigned i;
 	if (!is) other_irqs++;
 	else irqs++;
+	is &= 0UL - is;		/* only one port: there has to be another interrupt for the other one */
 	for (i = 0; i < 3; i++) if (is & (1UL << i)) {
 		u32 v = P(i,0x10);
 		P(i,0x10) = v;
 		seen[i] |= v;
 	}
 	R32(8) = is;
+	if (apic) { *(volatile u32 *)(apic + 0xB0) = 0; return; }
 	if (irq_line >= 8) outp(0xA0,0x20);
 	outp(0x20,0x20);
 }
@@ -448,10 +452,34 @@ static void replace(void) {
 	check("  data of the new disc",*(u32 *)buf,0x5A5A5A5AUL);
 }
 
-int main(void) {
+static void cfg_write(unsigned devfn,unsigned reg,u32 v) {
+	outpd(0xCF8,0x80000000UL | ((u32)devfn << 8) | (reg & 0xFC));
+	outpd(0xCFC,v);
+}
+
+static void *map(u32 addr) {
+	union REGS r;
+	memset(&r,0,sizeof(r));
+	r.w.ax = 0x800; r.w.bx = (u16)(addr >> 16); r.w.cx = (u16)addr; r.w.si = 0; r.w.di = 0x1000;
+	int386(0x31,&r,&r);
+	return r.w.cflag ? NULL : (void *)(((u32)r.w.bx << 16) | r.w.cx);
+}
+
+/* the capability. With "msi" its messages have the vector of the IRQ, which the DOS extender passes on in both modes */
+static void msi_on(unsigned devfn,unsigned vec) {
+	apic = (volatile u8 *)map(0xFEE00000UL);
+	if (apic == NULL) { fprintf(lg,"cannot map the APIC  WRONG\n"); ok = 0; return; }
+	cfg_write(devfn,0x84,0xFEE00000UL | (*(volatile u32 *)(apic + 0x20) >> 24 << 12));
+	cfg_write(devfn,0x88,vec);
+	cfg_write(devfn,0x80,0x00010000UL);
+	check("MSI: on",cfg_read(devfn,0x80),0x00010005UL);
+}
+
+int main(int argc,char **argv) {
 	union REGS r;
 	unsigned devfn, i, vec, m1, m2;
 	u32 bar, t0;
+	const int msi = argc > 1 && !strcmp(argv[1],"msi");
 	void (__interrupt __far *old)(void);
 
 	lg = fopen("AHCITEST.LOG","w");
@@ -467,6 +495,11 @@ int main(void) {
 	outpd(0xCFC,0xFFFFFFFFUL);
 	check("BAR size mask",inpd(0xCFC),0xFFFFF000UL);
 	outpd(0xCFC,bar);
+	check("status: a list of capabilities",cfg_read(devfn,0x04) >> 20 & 1,1);
+	check("the list starts at",cfg_read(devfn,0x34) & 0xFF,0x80);
+	check("MSI: one message, 32-bit address, off",cfg_read(devfn,0x80),0x00000005UL);
+	cfg_write(devfn,0x84,0xFFFFFFFFUL); check("MSI: address mask",cfg_read(devfn,0x84),0xFFFFFFFCUL); cfg_write(devfn,0x84,0);
+	cfg_write(devfn,0x88,0xFFFFFFFFUL); check("MSI: data mask",cfg_read(devfn,0x88),0xFFFFUL); cfg_write(devfn,0x88,0);
 
 	memset(&r,0,sizeof(r));
 	r.w.ax = 0x800; r.w.bx = (u16)(bar >> 16); r.w.cx = (u16)bar; r.w.si = 0; r.w.di = 0x1000;
@@ -500,7 +533,8 @@ int main(void) {
 	m1 = inp(0x21); m2 = inp(0xA1);
 	_disable();
 	_dos_setvect(vec,irq_handler);
-	if (irq_line >= 8) { outp(0xA1,m2 & ~(1u << (irq_line - 8))); outp(0x21,m1 & ~0x04u); }
+	if (msi) msi_on(devfn,vec);	/* the IRQ stays masked */
+	else if (irq_line >= 8) { outp(0xA1,m2 & ~(1u << (irq_line - 8))); outp(0x21,m1 & ~0x04u); }
 	else outp(0x21,m1 & ~(1u << irq_line));
 	_enable();
 
@@ -517,6 +551,7 @@ int main(void) {
 	R32(4) &= ~2UL;
 	_disable();
 	outp(0x21,m1); outp(0xA1,m2);
+	if (msi) cfg_write(devfn,0x80,0);
 	_dos_setvect(vec,old);
 	_enable();
 	fprintf(lg,"%u interrupts, %u without a cause\n",irqs,other_irqs);

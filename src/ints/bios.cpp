@@ -31,6 +31,7 @@
 #include "inout.h"
 #include "pic.h"
 #include "apic.h"
+#include "ahci.h"
 #include "hardware.h"
 #include "pci_bus.h"
 #include "joystick.h"
@@ -11751,7 +11752,8 @@ static void BuildSMBIOSTable(void) {
 
 void BuildACPITable(void) {
 	const bool acpi2 = ACPI_version >= 0x200; /* 64-bit tables */
-	const bool no_msi_flag = ACPI_version >= 0x30A; /* ACPI 3.0a: a flag for machines without message signaled interrupts */
+	const bool no_msi_flag = ACPI_version >= 0x30A && SATA_Ports() == 0; /* ACPI 3.0a: a flag for machines
+		without message signaled interrupts. Of the emulated devices only the SATA controller has them. */
 	const unsigned int rsdptr_len = acpi2 ? 36 : 20;
 	uint32_t rsdt_reserved = 16384;
 	unsigned char *w,*f;
