@@ -4215,7 +4215,7 @@ class SB16_PnP : public ISAPnPDevice {
 				write_Compatible_Device_ID('P','N','P',0xB,0x0,0x2,0xF); // PNPB02F
 				write_Identifier_String("Game");
 				if (ci == 0) write_IO_Port(/*min*/0x200,/*max*/0x200,/*count*/0x08);
-				else write_IO_Port(/*min*/0x208,/*max*/0x208,/*count*/0x08);
+				else write_IO_Port(/*min*/0x208,/*max*/0x218,/*count*/0x08,/*align*/0x08); /* the PnP BIOS has 208h-20Bh */
 			}
 
 			end_write_res();        // END
