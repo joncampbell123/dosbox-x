@@ -2502,8 +2502,12 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   - After a restart of the guest the card was listed once more each time, fixed too.
   - Second card (`sblaster2`) and moves onto the ports of a GUS, an NE2000 and the other card and away again: work (2026-12-31).
     Two cards of the same type had the same serial number, and Windows 98 took a second SB16 PnP for a wavetable device, both
-    fixed (58322a143). Windows 98 lists two SB16 now, and a second game port with nothing behind it.
-  - Left: sound from the second card in Windows, and which IRQ and DMA channels Windows gives it.
+    fixed (58322a143). Windows 98 lists two SB16 now, and a second game port with nothing behind it (4d4f67d30).
+  - Windows 98 plays different tones on both cards, one after the other and at once (recorded, 2026-12-31). It uses the
+    settings of dosbox.conf: 220h, IRQ 5, DMA 1/5 and 240h, IRQ 9 or 10, DMA 3 with 6 or 7.
+  - Code 15 in the Device Manager and no sound: another device has the ports or the IRQ. In the test image that is a separate
+    "MPU-401 Compatible" with 330h and IRQ 9, which stops the first card, and a second one with IRQ 9. It keeps them when it is
+    disabled: remove it, or choose a configuration without the MPU-401 for the card.
 - [x] PCI devices have to move their I/O ports when the guest OS changes the base address registers in the PCI configuration
   space (user, 2026-12-30). All of them did, with two faults, fixed on that day (ac2af5b0a). Test: src/tools/pcimove.
   - AC'97, AudioPCI, Live!, USB (UHCI) and the bus master IDE took over each byte of a 32-bit write. For a moment they were
