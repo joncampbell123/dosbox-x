@@ -3751,7 +3751,15 @@ controllers without registers.
   page of a page list, the EEPROM of the Tekram DC-390 (read through the PCI
   configuration space). Revision 10h is reported: for older ones the driver of
   Windows works around chip errors that are not emulated. Not tested: a DOS driver.
-- [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542).
+- [x] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542): `type=aha1542cp`, 2026-12-31 (da81fdb00). Tests: `scsitest.py --test
+  disk1542cp`, and `--test cdrom` and `--test aspi` with `--type aha1542cp`.
+  - Windows 98 finds it and needs no restart; 20 MB to and from the SCSI disk and 12 CAB files from the SCSI CD compare
+    equal. It asks for its files before the CD-ROM has a letter, as with the AHA-1520: put them on the hard disk.
+  - Linux 6.18 (aha1542, KVM and dynamic_x86) moves it from 334h, DMA 6 to 330h, DMA 5; 20 MB written and read back.
+  - The resource choices are from the FreeBSD 5.3 boot log of a real card (i386/77477), the board ID from FreeBSD's
+    ahareg.h. Not known: the firmware revision, it is that of the 1542B.
+  - Left: the floppy controller (second logical device), the BIOS, SCAM, the EEPROM commands. Not tested: Windows 95, 2000,
+    NT.
 - [x] Windows 95 works with all five cards, 2026-12-30 (KVM with `cycles=fixed 30000`, and dynamic_x86): the 19 CAB
   files of its CD and 20 MB to and from the SCSI disk compare equal. It finds the Am53C974 (whose driver it has installed
   already), the BT-948 and the Plug & Play AHA-1520 by itself, the AHA-1542B with the search for new hardware.
