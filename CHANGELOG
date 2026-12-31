@@ -1,4 +1,8 @@
 Next version:
+  - [AI] BOOT: a guest starts with the I/O privilege level and the NT
+    flag clear, as from a real BIOS. They were set if a program had run
+    in the DOS shell before, such as the start banner. Fixes a crash of
+    Illusion City (PC-98) at the start.
   - [AI] I/O ports: if two devices are at the same ports and the guest
     moves one of them away, the other one answers there again. The ports
     were left empty before.

@@ -10798,6 +10798,13 @@ fresh_boot:
             SegSet16(ss,boot_code_image_stack_ss);
             reg_esp = boot_code_image_stack_sp;
 
+            /* A BIOS boots with the flags as they are after a reset, except IF. The DOS kernel returns from a program with
+             * IOPL 3 and NT set (as MS-DOS does), they would stay. Illusion City (PC-98) crashed with them: its disk cache
+             * takes the flags that an INT 21h has left in its memory for an entry of a table. */
+            Bitu FillFlags(void);
+            FillFlags();
+            reg_flags = (reg_flags & ~(FLAG_NT|FLAG_IOPL|FLAG_TF|FLAG_DF)) | FLAG_IF;
+
             LOG_MSG("Alright: DOS kernel shutdown, booting a guest OS\n");
             LOG_MSG("  CS:IP=%04x:%04x SS:SP=%04x:%04x AX=%04x BX=%04x CX=%04x DX=%04x\n",
                 SegValue(cs),reg_ip,
