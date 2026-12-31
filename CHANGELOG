@@ -1,4 +1,9 @@
 Next version:
+  - [AI] BOOT: the conventional memory is cleared before the guest
+    starts, as a real BIOS does it. Illusion City (PC-98) could not read
+    its second disk ("this medium cannot be handled").
+  - [AI] BOOT -zeromem no longer ends DOSBox-X with "Corrupt MCB chain".
+    The option is not needed any more, the memory is always cleared.
   - [AI] BOOT: a guest starts with the I/O privilege level and the NT
     flag clear, as from a real BIOS. They were set if a program had run
     in the DOS shell before, such as the start banner. Fixes a crash of

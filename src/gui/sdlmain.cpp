@@ -10783,6 +10783,21 @@ fresh_boot:
                 PC98_show_cursor(false);
             }
 
+            /* A BIOS clears the memory in its power-on test, and some guests rely on it: the disk cache of
+             * Illusion City (PC-98) took what the DOS kernel and the shell had left for sectors in the cache.
+             * This has to wait until here, the shutdown of the DOS kernel still needs its memory blocks.
+             * The Extended BIOS Data Area is above the memory size of the BIOS and stays. */
+            if (!boot_code_image.empty()) {
+                const PhysPt from = IS_PC98_ARCH ? 0x600 : 0x501;
+                const PhysPt to = std::min((PhysPt)mem_readw(BIOS_MEMORY_SIZE) << 10u,(PhysPt)0xA0000);
+
+                if (from < to) {
+                    LOG(LOG_MISC,LOG_DEBUG)("BOOT: Clearing memory %x to %x",(unsigned int)from,(unsigned int)to);
+                    for (PhysPt p=from;p < to;p++) phys_writeb(p,0);
+                    MEM_CodeWritten(from,to - from);
+                }
+            }
+
             /* if BOOT gave us code to load, do it -- I hope you set boot_code_image_load_to to a nonzero value! */
             if (!boot_code_image.empty()) {
                 LOG_MSG("Loading %u bytes of boot code to %x",(unsigned int)boot_code_image.size(),(unsigned int)boot_code_image_load_to);

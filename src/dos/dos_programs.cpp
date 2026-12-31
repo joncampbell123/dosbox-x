@@ -2208,7 +2208,6 @@ public:
         bool pc98_show_graphics = false;
         bool bios_boot = false;
         bool convertro = false;
-        bool zeromem = false;
         bool force = false;
         bool auto_floppy = false;
         bool auto_cdrom = false;
@@ -2223,8 +2222,8 @@ public:
         if (cmd->FindExist("-debug",true))
             boot_debug_break = true;
 
-        if (cmd->FindExist("-zeromem",true))
-            zeromem = true;
+        /* accepted for existing configurations: the memory is always cleared, see sdlmain.cpp */
+        cmd->FindExist("-zeromem",true);
 
         //look for -el-torito parameter and remove it from the command line.
         //This is copy-pasta to be consistent with the IMGMOUNT command which accepts this as either -el-torito or -bootcd.
@@ -3402,23 +3401,6 @@ public:
                             }
                         }
                     }
-                }
-            }
-
-            /* zero out DOS memory */
-            if (!dos_kernel_disabled && zeromem) {
-                unsigned int max_conv = (unsigned int)mem_readw(BIOS_MEMORY_SIZE) << 10u;
-                if (max_conv > 0xC0000) max_conv = 0xC0000;
-
-                //LOG(LOG_MISC,LOG_DEBUG)("XX %x",max_conv);
-                PhysPt e = (PhysPt)max_conv;
-                PhysPt b = IS_PC98_ARCH ? 0x600 : 0x501;
-
-                if (b < e) {
-                        LOG(LOG_MISC,LOG_DEBUG)("BOOT: Clearing DOS memory %x to %x",(unsigned int)b,(unsigned int)e);
-                        for (PhysPt p=b;p < e;p++) phys_writeb(p,0);
-                        MEM_CodeWritten(b,e - b);
-                        b = e;
                 }
             }
 
