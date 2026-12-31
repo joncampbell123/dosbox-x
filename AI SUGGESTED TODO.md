@@ -5011,6 +5011,28 @@ AH=B1h).
   controller, and needs no key to be pressed. Run it with several layouts.
 - Only the code of master was compared, it was not tried there.
 
+**Waiting for a key or a serial port takes a whole host CPU** (1c62be565, `INT16_Handler()` in
+`src/ints/bios_keyboard.cpp`, `INT18_PC98_Handler()`, `INT14_Wait()` and INT 15h AH=86h in
+`src/ints/bios.cpp`, `src/hardware/serialport/serialport.cpp`, `src/cpu/callback.cpp`).
+- Why: a program that waits in INT 16h AH=00h or 10h (INT 18h AH=00h on PC-98) goes through the
+  callback again and again until a key comes. INT 15h AH=86h, INT 14h, the COM devices and the wait
+  after the Pause key call `CALLBACK_Idle()` in a loop. At `cycles=max` that is most of a host CPU.
+- Results on `main-ai`, host CPU while waiting for a key at `cycles=max`: 4.8 s of 6 s before, 0.2 s
+  after, on the normal and the dynamic core. In a DOS box of Windows 98: 92% before, 4% after.
+- How, for the loops: use the function that is described above for the beep and the disk delay ("A
+  beep or a disk delay takes a whole host CPU"), which halts the CPU until a given time or the next
+  interrupt. Steps of 1 ms do for INT 15h and the Pause key, because an interrupt ends them. For the
+  serial port take 0.05 ms, because nothing announces its state.
+- How, for INT 16h and INT 18h: do not run a machine loop inside the callback, or a multitasker
+  could not switch to another task. The handler moves IP to the NOPs behind the IRET, which jump
+  back to the callback. Halt the CPU on the first of them and return. An interrupt ends the halt,
+  and so does an event of the PIC after 1 ms, which moves EIP past the NOP if the CPU is still
+  halted there. Not if interrupts are disabled.
+- Test: `src/tools/waittest` on `main-ai` measures the emulated time and the host time of these
+  waits. The emulated time must not change. Also try a DOS box in Windows, and saving a state during
+  a wait for a key.
+- Only the code of master was compared, it was not tried there.
+
 ### 5. Sound
 
 **Sound Blaster: sample rate after a DSP reset** (d1696efe2, issue #6839, `DSP_Reset()` in
