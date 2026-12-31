@@ -4820,6 +4820,34 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   3000 reads were too late, on all of these cores; after it none. The other tests there gave the
   same results as before. Not run on `master`.
 
+**Page fault in a callback: the guest goes on after the callback** (f360a6f14, `PageFaultCore()` and
+`InitPageCheckPresence()` in `src/cpu/paging.cpp`).
+- Why: if DOSBox-X's own code (BIOS, DOS and so on) causes a page fault in a callback, the guest's
+  handler runs in a nested machine loop. `PageFaultCore()` ends that loop when the guest is back at
+  the CS:EIP of the fault and the page is present. But a handler may return with the page still not
+  present: a real CPU repeats the instruction, and it faults again. Windows 98 does this now and
+  then, after it has switched to another task. The loop does not notice this return. CS:EIP is
+  already behind the callback instruction, so the guest goes on with the IRET there, and the call
+  ends without having done its work.
+- Seen with: a program that waits for a key with INT 16h AH=00h in a DOS box of Windows 98. The call
+  returned about 10 times in a minute, with AX unchanged and no key pressed. Each time a nested
+  loop, and an entry in `pf_queue`, stays behind for good. At 80 of them DOSBox-X ends with "PF
+  queue overrun".
+- How: note SS and ESP at the time of the fault too. End the loop if CS:EIP is that of the fault, and
+  either the page is present, as now, or SS:ESP is the same as well (compare only SP with a 16-bit
+  stack). Without the stack, another DOS box that waits at the same address could be taken for it.
+- `PAGING_NewPageFault()` needs nothing else, its callers go back to `initpage_retry` and cause the
+  next fault. `InitPageCheckPresence()` has to do the same after `PAGING_PageFault()`: read both
+  entries again from the start, instead of ending DOSBox-X with "Pagefault didn't correct table" or
+  "page".
+- If SS and ESP are added to `PF_Entry`, the size of `pf_queue` in save states changes. `main-ai`
+  has them in an array of their own, which is not saved.
+- Test: PFAGAIN in `src/tools/cputest` on `main-ai` calls INT 16h 200 times in V86 mode while the
+  page of the BIOS data area is not present. Its handler maps the page only at every second fault.
+  Before the fix DOSBox-X ended with "PF queue overrun" on all cores. The other tests there gave the
+  same results as before, and Windows 3.1, 95, 98 and 2000 start.
+- Only the code of master was compared, it was not tried there.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
