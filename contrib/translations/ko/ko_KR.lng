@@ -1761,7 +1761,7 @@ DOSBox-X에오신것을환영합니다 !
 [32m예[37m: 출력 선택사항 [33mTTF[37m 또는 [33mOpenGL perfect[37m을 시험해 주세요
 .
 :SHELL_STARTUP_TEXT2_PC98
-[33m 구성 도구[37m를 시작 [31mhost+C[37m. host 키는 [32mF11[37m.    
+[33m 구성 도구[37m를 시작 [31mhost+C[37m. host 키는 [32m{host}[37m.    
 [33m 매퍼 편집기[37m (키 설정) 시작 [31mhost + M[37m.    
 전체 화면 표시와 창 표시 바꾸기 [31mhost + F[37m.
 에뮬레이션 속도 조정 [31mhost+플러스[37m 및 [31mhost+마이너스[37m.
@@ -1788,9 +1788,9 @@ DOSBox-X에오신것을환영합니다 !
 [36m유용한 기본 단축키:                                                         [37m
 .
 :SHELL_STARTUP_TEXT2
-- 키 조합으로 창 모드와 전체 화면 모드간 바꿈 [31mF11 [37m+ [31mF [37m                      [37m
-- [33m구성 도구[37m를 시작 [31mF11 [37m+ [31mC[37m[37m, [33m매퍼 편집기[37m를 시작 [31mF11 [37m+ [31mM[37m                      [37m
-- 에뮬레이션 속도 조정 [31mF11 [37m+ [31m플러스[37m[37m 또는 [31mF11 [37m+ [31m마이너스[37m                     [37m
+- 키 조합으로 창 모드와 전체 화면 모드간 바꿈 [31m{host} [37m+ [31mF [37m                      [37m
+- [33m구성 도구[37m를 시작 [31m{host} [37m+ [31mC[37m[37m, [33m매퍼 편집기[37m를 시작 [31m{host} [37m+ [31mM[37m                      [37m
+- 에뮬레이션 속도 조정 [31m{host} [37m+ [31m플러스[37m[37m 또는 [31m{host} [37m+ [31m마이너스[37m                     [37m
 .
 :SHELL_STARTUP_DOSV
 [32mDOS/V 모드[37m가 실행 되고 있음. 일반 DOS 환경에는 [32mTTF CJK 모드[37m를 사용하십시오. 
@@ -3879,11 +3879,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3925,8 +3927,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)
