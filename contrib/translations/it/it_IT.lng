@@ -1764,7 +1764,7 @@ Puoi eseguire molte operazioni anche usando i ←[33mmenu←[37m.
 ←[32mEsempio←[37m: Prova a selezionare ←[33mTrueType font←[37m o ←[33mOpenGL perfect←[37m come opzione di output.
 .
 :SHELL_STARTUP_TEXT2_PC98
-Per eseguire lo ←[33mstrumento configurazione←[37m, usa ←[31mhost+C←[37m. la chiave host è ←[32mF11←[37m.    
+Per eseguire lo ←[33mstrumento configurazione←[37m, usa ←[31mhost+C←[37m. la chiave host è ←[32m{host}←[37m.    
 Per attivare l'←[33meditor mappa tastiera←[37m per l'assegnazione dei tasti, usa ←[31mhost+M←[37m.    
 Per passare da una modalità finestra e schermo intero, usa ←[31mhost+F←[37m.      
 Per regolare la velocità della CPU emulata, usa ←[31mhost+Più←[37m e ←[31mhost+Meno←[37m.   
@@ -1785,15 +1785,15 @@ Digita ←[32mHELP←[37m per l'elenco dei comandi o ←[32mINTRO←[37m per una
 Puoi eseguire molte operazioni anche usando i ←[33mmenu.                         ←[37m
 .
 :SHELL_STARTUP_EXAMPLE
-←[32mEsempio←[37m: Alterna ←[33mFont TrueTyp←[37m o ←[33mOpenGL pixel-perfect←[37m per l'uscita video.   
+←[32mEsempio←[37m: Alterna ←[33mFont TrueTyp←[37m o ←[33mOpenGL pixel-perfect←[37m per l'uscita video.    
 .
 :SHELL_STARTUP_HEAD2
 ←[36mScorciatoie utili:                                                          ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- cambia tra finestra e schermo intero con i tasti ←[31mF11 ←[37m+ ←[31mF←[37m ←[37m                 
-- lancia il ←[33mConfiguratore←[37m con ←[31mF11 ←[37m+ ←[31mC←[37m←[37m, e l'←[33mModifica della mappa←[37m con ←[31mF11 ←[37m+ ←[31mM←[37m  ←[37m
-- regola la velocità di emulazione con ←[31mF11 ←[37m+ ←[31m+←[37m←[37m o ←[31mF11 ←[37m+ ←[31m-←[37m   ←[37m                 
+- cambia tra finestra e schermo intero con i tasti ←[31m{host} ←[37m+ ←[31mF←[37m ←[37m                 
+- lancia il ←[33mConfiguratore←[37m con ←[31m{host} ←[37m+ ←[31mC←[37m←[37m, e l'←[33mModifica della mappa←[37m con ←[31m{host} ←[37m+ ←[31mM←[37m  ←[37m
+- regola la velocità di emulazione con ←[31m{host} ←[37m+ ←[31m+←[37m←[37m o ←[31m{host} ←[37m+ ←[31m-←[37m   ←[37m                 
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V mode←[37m è attivo. Prova anche ←[32mTTF CJK mode←[37m per un'emulazione DOS generale.
@@ -1814,7 +1814,7 @@ Usa ←[31mCtrl+F8←[37m per (dis)attivare la sfumatura orizzontale (solo in mo
 ←[36mIl progetto DOSBox-X sul web:                                               ←[37m
 .
 :SHELL_STARTUP_TEXT3
-←[32mHomepage progetto←[37m: ←[33mhttps://dosbox-x.com/      ←[36mEmulazioni complete di DOS←[37m
+←[32mHomepage progetto←[37m: ←[33mhttps://dosbox-x.com/      ←[36mEmulazioni complete di DOS←[37m    
 ←[32mGuide utente su Wiki←[37m:  ←[33mhttps://dosbox-x.com/wiki←[32m  ←[36mDOS, Windows 3.x e 9x     ←[37m
 ←[32mSegnalazioni←[37m:          ←[33mhttps://github.com/joncampbell123/dosbox-x/issues    ←[37m
 .
@@ -3841,11 +3841,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3887,8 +3889,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)
