@@ -4613,6 +4613,23 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
 - How: count the calls for each vector, log the first 8, and say in the eighth line that further
   calls are not logged. The counter must not wrap around.
 
+**Log files of gigabytes in PC-98 mode** (b58200dc0, `pc98_default_stop_handler()` in
+`src/ints/bios.cpp`).
+- Why: INT 06h has its own handler on PC-98 (STOP key), which writes a line at every call too. A
+  game that runs into nowhere wrote 900 MB in 30 seconds.
+- How: log the first 8 calls, and say in the eighth line that further calls are not logged.
+
+**Loading PROTMAN.DOS with DEVICE ends DOSBox-X** (0335934d4, GitHub issue #6784,
+`src/builtin/device_com.cpp`).
+- Why: "Corrupt MCB chain". The protocol manager of Windows for Workgroups 3.1 moves itself to the
+  end of conventional memory and cuts a block for that from the first MCB. While MS-DOS processes
+  CONFIG.SYS, that one covers all of the memory. In DOSBox-X it is a small one.
+- How: while DEVICE.COM calls the interrupt routine of the driver for the initialization, let the
+  word at offset -2 of the List of Lists (INT 21h AH=52h) name the last MCB in conventional memory.
+  To find it, follow the chain until the block with 'Z', or until the next one would be at or after
+  the end of conventional memory (INT 12h). Put the old value back afterwards.
+- Test: the files of the issue: `device C:\protman.dos /i:C:\`, then MEM.
+
 ### 2. CPU emulation
 
 **CMPXCHG sets only ZF** (921206306, `core_normal/prefix_0f.h`, `core_normal/prefix_66_0f.h`,
@@ -4880,6 +4897,18 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
 - Test: a Win32 Release build with `core=simple` has to start and run DOS commands. On Linux the
   results of 19 CPU test programs did not change with this.
 
+**Dynamic cores: code that changes itself across a page boundary** (79f37dc4a,
+`InvalidateRange()` in `src/cpu/core_dyn_x86/cache.h` and `src/cpu/core_dynrec/cache.h`).
+- Why: if a program writes to an instruction further on in the block that is running, the block has
+  to be left. The function finds out by comparing CS:EIP with the block in the page that is
+  written. If the block started in the page before, that is only its second part, and the old
+  instruction runs. The decompressor of Martian Memorandum does this: with a Sound Blaster its
+  music is unpacked wrongly and overwrites other memory, and DOSBox-X ends with "Corrupt MCB
+  chain" when it is closed.
+- How: for the second part of a block that crosses a page (`hash.index` is 0, `crossblock` points
+  to the first part), also report the current block if the first part is `cache.block.running`.
+- Test: `src/tools/cputest/smccross.asm` of main-ai prints FFEFFFEFFFEF, not 1234FFEFFFEF.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
@@ -4929,6 +4958,21 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   `-fastlaunch` leaves before that.
 - How: call it in `FinishSetMode_DOSBoxIG()` in `src/hardware/vga.cpp`, at every mode set.
 - Test: with `-fastlaunch`, set VESA mode 4101h and write to the address the VESA BIOS reports.
+
+**Scalers read past the end of the frame buffer** (b58200dc0, `scalerFrameCacheAlloc()` in
+`src/gui/render_scalers.cpp`).
+- Why: advmame, advinterp, hq2x, hq3x, 2xsai, super2xsai and supereagle look at the pixels around
+  each pixel, up to two lines below it. The buffer ends with the last line, so they read other
+  memory of the host there, which can crash and can show wrong pixels at the lower edge. Found with
+  AddressSanitizer.
+- How: allocate four more lines and clear them.
+- Test: build with `-fsanitize=address` and set several video modes with each scaler and `forced`.
+
+**machine=jega: the list of video modes has no end** (b58200dc0, `ModeList_JEGA` in
+`src/ints/int10_modes.cpp`).
+- Why: the entry with mode FFFFh is missing. The search for a mode that the machine does not have
+  goes on in the memory after the list.
+- How: add the end entry, as in the other lists.
 
 ### 4. Timer, keyboard, clock and ports
 
@@ -5466,6 +5510,14 @@ READ(12) in `src/hardware/ide.cpp`).
 - Why and how: hours, minutes and seconds are calculated but not used. Pack them into the time, as
   `DOS_FCBWrite()` does.
 
+**LOADFIX with an option overwrites memory of DOSBox-X** (b58200dc0, `LOADFIX::Run()` in
+`src/dos/dos_programs.cpp`).
+- Why: for the test for `-d` and `-f`, a function that converts a string to upper case gets the
+  address of a single character. It goes on until it finds a zero byte, and changes what is on the
+  stack after the character. `loadfix -4 program` is enough.
+- How: convert the one character only, and check that there is one after the dash.
+- Test: `loadfix -4 mem` in a build with `-fsanitize=address`.
+
 **PC-98: DATE and TIME have no effect** (cb58cb338, `DOS_SetSystemDate()`, `DOS_SetSystemTime()`).
 - Why: both have a TODO for PC-98. TIME /H also writes to the tick counter of the IBM PC, which is
   something else on PC-98.
@@ -5473,6 +5525,12 @@ READ(12) in `src/hardware/ide.cpp`).
   ES:BX (year, month in the upper and day of the week in the lower half, day, hour, minute,
   second), so read the other half first. `master` has no AH=01h in `INT1C_PC98_Handler()`, so add
   it first (daa8c5ea7): keep the difference from the clock of the host, and use it in AH=00h.
+
+**CONFIG -set reads before the start of the text** (b58200dc0, `CONFIG::Run()` in
+`src/misc/programs.cpp`).
+- Why: without a space in the setting, the position of the space is "not found", the largest
+  number. The check for a comma before the space then reads two bytes before the text.
+- How: look for the comma only if there is a space, as the code for `-get` does.
 
 **PC-98: BOOT reports hard disks that do not exist** (e83eaf993, `src/dos/dos_programs.cpp`).
 - Why: bits 8 to 11 of the word at 055Ch are the hard disks. BOOT sets them for floppy drives, and
