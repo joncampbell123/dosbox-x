@@ -172,23 +172,24 @@ bool CPU_SYSEXIT();
  *      Because of this, the simple core cannot be used to execute directly
  *      from ROM provided by an adapter since that requires memory I/O callbacks. */
 Bits CPU_Core_Simple_Run(void) {
-	HostPt safety_limit;
+	uint64_t safety_limit;
 
 	/* simple core is incompatible with paging */
 	if (paging.enabled)
 		return CPU_Core_Normal_Run();
 
-	safety_limit = (HostPt)((size_t)MemBase + ((size_t)MEM_TotalPages() * (size_t)4096) - (size_t)16384); /* safety margin */
+	/* Compare guest addresses, not host pointers: in a 32-bit program MemBase + FFFFFFF0h (where a 386
+	 * starts after reset) wraps around to an address below MemBase, which would pass as low enough */
+	safety_limit = (uint64_t)MEM_TotalPages() * 4096u - 16384u; /* safety margin */
 
-	LOADIP;
-	if (core.cseip >= safety_limit) /* beyond the safety limit, use the normal core */
+	if ((uint64_t)SegBase(cs) + reg_eip >= safety_limit) /* beyond the safety limit, use the normal core */
 		return CPU_Core_Normal_Run();
 
 	while (CPU_Cycles-->0) {
-		LOADIP;
-
 		/* Simple core optimizes for non-paged linear memory access and can break (segfault) if beyond end of memory */
-        if (core.cseip >= safety_limit) break;
+        if ((uint64_t)SegBase(cs) + reg_eip >= safety_limit) break;
+
+		LOADIP;
 
         last_prefix=MP_NONE;
         core.opcode_index=cpu.code.big*0x200u;

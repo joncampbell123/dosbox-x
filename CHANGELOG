@@ -1,4 +1,8 @@
 Next version:
+  - [AI] core=simple no longer hangs at startup in 32-bit Visual Studio
+    builds. The start address of a 386 after reset (FFFFFFF0h) wrapped
+    around in the check for the end of memory, so the core executed
+    whatever was in front of the emulated memory.
   - [AI] Fixed compiling with Visual Studio 2026: its compiler crashed
     on the full core.
   - [AI] Fixed compiling 64-bit builds with Visual Studio: std::min and
