@@ -138,7 +138,10 @@ def guest(dosbox, d, boot, commands, keys):
     finally:
         os.close(r)
         for q in (p, x):
-            if q and q.poll() is None: q.terminate(); q.wait(10)
+            if q and q.poll() is None:
+                q.terminate()
+                try: q.wait(3)
+                except subprocess.TimeoutExpired: q.kill(); q.wait() # it asks whether to quit
 
 A, B = 'imgmount 0 A.img B.img C.img -t floppy -fs none', 'imgmount 1 X.img Y.img Z.img -t floppy -fs none'
 CASES = {
