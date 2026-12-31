@@ -8,6 +8,17 @@ Next version:
     lies between the two. Martian Memorandum with a Sound Blaster
     unpacked its music wrongly, overwrote memory, and DOSBox-X crashed
     when it was closed.
+  - [AI] The scalers advmame, advinterp, hq2x, hq3x, 2xsai, super2xsai
+    and supereagle no longer read past the end of the frame buffer.
+  - [AI] machine=jega: selecting a video mode that the machine does not
+    have no longer searches in the memory after the list of modes.
+  - [AI] LOADFIX with an option, such as "loadfix -4", no longer
+    overwrites memory of DOSBox-X.
+  - [AI] "CONFIG -set property=value" no longer reads memory before the
+    text.
+  - [AI] PC-98: the message about an unhandled STOP key interrupt or
+    invalid opcode is written to the log 8 times at most. A game that
+    had crashed wrote hundreds of megabytes within a minute.
   - [AI] The SATA controller ([sata] type=ich9) has message signaled
     interrupts (MSI). Windows 10 and Linux use them if the CPU has an
     APIC. Small reads take about 10% less time with core=kvm and "hard

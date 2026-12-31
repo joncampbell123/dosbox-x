@@ -2546,7 +2546,7 @@ void CONFIG::Run(void) {
 			Section* sec = control->GetSectionFromProperty(pvars[0].c_str());
 			// attempt to split off the first word
 			std::string::size_type spcpos = pvars[0].find_first_of(' ');
-			if (spcpos>1&&pvars[0].c_str()[spcpos-1]==',')
+			if (spcpos!=std::string::npos&&spcpos>1&&pvars[0].c_str()[spcpos-1]==',')
 				spcpos=pvars[0].find_first_of(' ', spcpos+1);
 
 			std::string::size_type equpos = pvars[0].find_first_of('=');

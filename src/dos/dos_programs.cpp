@@ -5214,8 +5214,8 @@ void LOADFIX::Run(void)
 
     if (cmd->FindCommand(commandNr,temp_line)) {
         if (temp_line[0]=='-' || (temp_line[0]=='/')) {
-            char ch = temp_line[1];
-            if ((*upcase(&ch)=='D') || (*upcase(&ch)=='F')) {
+            const char ch = temp_line.size() > 1 ? (char)toupper((unsigned char)temp_line[1]) : 0;
+            if (ch=='D' || ch=='F') {
                 // Deallocate all
                 if (ems) {
                     for (auto i=LOADFIX_ems_handles.begin();i!=LOADFIX_ems_handles.end();i++) {

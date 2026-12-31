@@ -10111,7 +10111,13 @@ extern bool DOS_BreakConioFlag;
 static Bitu pc98_default_stop_handler(void) {
     // INT 06h, which means someone pressed the STOP key... or the CPU is signalling an invalid opcode.
     // The overlap makes it extremely unclear.
-    LOG_MSG("Invalid opcode or unhandled PC-98 STOP key interrupt 06h");
+    // A guest that runs into nowhere calls this without end: hundreds of megabytes of log within a minute.
+    static unsigned int calls = 0;
+    if (calls < 8) {
+        calls++;
+        LOG_MSG("Invalid opcode or unhandled PC-98 STOP key interrupt 06h%s",
+            calls == 8 ? " (further calls are not logged)" : "");
+    }
 
     // try to make it work as CTRL+BREAK in the built-in DOS environment.
     if (!dos_kernel_disabled)
