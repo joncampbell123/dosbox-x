@@ -270,7 +270,6 @@ bool SwitchLanguage(int oldcp, int newcp, bool confirm) {
 }
 
 extern std::string hidefiles, dosbox_title;
-extern int swapInDisksSpecificDrive;
 extern bool dos_kernel_disabled, clearline;
 void MSCDEX_SetCDInterface(int intNr, int forceCD);
 bool FDC_UnassignINT13Disk(unsigned char drv);
@@ -337,15 +336,7 @@ static const char* UnmountHelper(char umount) {
         imageDiskList[i_drive]->Release();
         imageDiskList[i_drive] = NULL;
     }
-    if (swapInDisksSpecificDrive == i_drive) {
-        for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-            if (diskSwap[si] != NULL) {
-                diskSwap[si]->Release();
-                diskSwap[si] = NULL;
-            }
-        }
-        swapInDisksSpecificDrive = -1;
-    }
+    DiskSwap_Clear(i_drive);
 
     return msgget.c_str();
 }
@@ -706,11 +697,7 @@ void MenuBrowseFDImage(char drive, int num, int type) {
 					//imageDiskList[drive-'A']->Addref();
 					imageDiskChange[drive-'A'] = true;
 				}
-				if (swapInDisksSpecificDrive == drive-'A' && diskSwap[swapPosition]) {
-					diskSwap[swapPosition]->Release();
-					diskSwap[swapPosition] = newDrive->loadedDisk;
-					diskSwap[swapPosition]->Addref();
-				}
+				DiskSwap_ReplaceCurrent(drive-'A',newDrive->loadedDisk);
 			}
 		}
 	}
@@ -2911,25 +2898,16 @@ public:
 
         if(image_count > 1) {
             drive = 'A';
-            /* if more than one image is given, then this drive becomes the focus of the swaplist */
-            if(swapInDisksSpecificDrive >= 0 && swapInDisksSpecificDrive != (drive - 65)) {
-                if(!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_SWAP_ALREADY"));
-                return;
-            }
-            swapInDisksSpecificDrive = 0;
 
-            /* transfer to the diskSwap array */
-            for(auto si = 0; si < MAX_SWAPPABLE_DISKS; si++) {
-                if(diskSwap[si]) {
-                    diskSwap[si]->Release();
-                    diskSwap[si] = nullptr;
-                }
-                diskSwap[si] = newDiskSwap[si];
-                newDiskSwap[si] = nullptr;
+            /* transfer to the disk list of the drive */
+            DiskSwap_Clear(0);
+            for(auto &image : newDiskSwap) {
+                if(!image) continue;
+                DiskSwap_Add(0, image);
+                image->Release();
+                image = nullptr;
             }
-
-            swapPosition = 0;
-            swapInDisks(-1);
+            swapInDisk(0);
         }
         else {
             if(newDiskSwap[0] && newDiskSwap[0]->diskimg) { // only one image specified
@@ -3089,12 +3067,7 @@ public:
                         } else {
                             if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_CART_NO_CMDS"));
                         }
-                        for(Bitu dct=0;dct<MAX_SWAPPABLE_DISKS;dct++) {
-                            if(diskSwap[dct]!=NULL) {
-                                diskSwap[dct]->Release();
-                                diskSwap[dct]=NULL;
-                            }
-                        }
+                        for(int d=0;d<2;d++) DiskSwap_Clear(d);
                         //fclose(usefile_1); //delete diskSwap closes the file
                         return;
                     } else {
@@ -3121,12 +3094,7 @@ public:
                             } else {
                                 if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_CART_NO_CMDS"));
                             }
-                            for(Bitu dct=0;dct<MAX_SWAPPABLE_DISKS;dct++) {
-                                if(diskSwap[dct]!=NULL) {
-                                    diskSwap[dct]->Release();
-                                    diskSwap[dct]=NULL;
-                                }
-                            }
+                            for(int d=0;d<2;d++) DiskSwap_Clear(d);
                             //fclose(usefile_1); //Delete diskSwap closes the file
                             return;
                         }
@@ -3217,12 +3185,7 @@ public:
                 MEM_CodeWritten((PhysPt)(romseg<<4),rombytesize_1-pcjr_hdr_length);
 
                 //Close cardridges
-                for(Bitu dct=0;dct<MAX_SWAPPABLE_DISKS;dct++) {
-                    if(diskSwap[dct]!=NULL) {
-                        diskSwap[dct]->Release();
-                        diskSwap[dct]=NULL;
-                    }
-                }
+                for(int d=0;d<2;d++) DiskSwap_Clear(d);
 
 
                 if (cart_cmd=="") {
@@ -5932,14 +5895,8 @@ class IMGMOUNT : public Program {
 			none=true;
 			for (int index = 0; index < MAX_DISK_IMAGES; index++) {
 				if (imageDiskList[index]) {
-					int swaps=0;
-					if (swapInDisksSpecificDrive == index) {
-						for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++)
-							if (diskSwap[si] != NULL)
-								swaps++;
-					}
-					if (!swaps) swaps=1;
-					sprintf(swapstr, "%d / %d", swaps==1?1:swapPosition+1, swaps);
+					const unsigned int swaps = DiskSwap_Count(index);
+					sprintf(swapstr, "%u / %u", swaps ? DiskSwap_Position(index)+1u : 1u, swaps ? swaps : 1u);
 					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_STATUS_NUMBER_FORMAT"), std::to_string(index).c_str(), dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[index])!=NULL?"El Torito floppy drive":imageDiskList[index]->diskname.c_str(), GetIDEPosition(index).c_str(), swapstr);
 					none=false;
 				}
@@ -6406,18 +6363,9 @@ class IMGMOUNT : public Program {
 				if (drive >= 0) {
 					unsigned char driveIndex = drive - '0';
 
-					if (paths.size() > 1) {
-						if (driveIndex <= 1) {
-							if (swapInDisksSpecificDrive >= 0 && swapInDisksSpecificDrive <= 1 &&
-									swapInDisksSpecificDrive != driveIndex) {
-								WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MULTIPLE_USED"));
-								return;
-							}
-						}
-						else {
-							WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED"));
-							return;
-						}
+					if (paths.size() > 1 && driveIndex > 1) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED"));
+						return;
 					}
 
 					if (el_torito != "") {
@@ -6455,29 +6403,14 @@ class IMGMOUNT : public Program {
 									}
 								}
 							}
-							if (swapInDisksSpecificDrive == driveIndex || swapInDisksSpecificDrive == -1) {
-								for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-									if (diskSwap[si] != NULL) {
-										diskSwap[si]->Release();
-										diskSwap[si] = NULL;
-									}
-								}
-								swapInDisksSpecificDrive = -1;
-								if (paths.size() > 1) {
-									/* slot 0 is the image we already assigned */
-									diskSwap[0] = newImage;
-									diskSwap[0]->Addref();
-									swapPosition = 0;
-									swapInDisksSpecificDrive = driveIndex;
+							DiskSwap_Clear(driveIndex);
+							if (paths.size() > 1) {
+								/* the first one is the image we already assigned */
+								DiskSwap_Add(driveIndex,newImage);
+								for (size_t si=1;si < paths.size();si++) {
+									imageDisk *img = MountImageNone(paths[si].c_str(), NULL, sizes, reserved_cylinders, roflag);
 
-									for (size_t si=1;si < MAX_SWAPPABLE_DISKS && si < paths.size();si++) {
-										imageDisk *img = MountImageNone(paths[si].c_str(), NULL, sizes, reserved_cylinders, roflag);
-
-										if (img != NULL) {
-											diskSwap[si] = img;
-											diskSwap[si]->Addref();
-										}
-									}
+									if (img != NULL && !DiskSwap_Add(driveIndex,img)) delete img;
 								}
 							}
 						}
@@ -6771,18 +6704,10 @@ class IMGMOUNT : public Program {
 #endif
 								/* only A: and B: are the BIOS drives with the same index. Hard disk 3 is not drive D: */
 								if (i_drive < 2 && imageDiskList[i_drive]) {
-									delete imageDiskList[i_drive];
+									imageDiskList[i_drive]->Release(); /* the disk list may have it too */
 									imageDiskList[i_drive] = NULL;
 								}
-								if (swapInDisksSpecificDrive == i_drive) {
-									for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-										if (diskSwap[si] != NULL) {
-											diskSwap[si]->Release();
-											diskSwap[si] = NULL;
-										}
-									}
-									swapInDisksSpecificDrive = -1;
-								}
+								DiskSwap_Clear(i_drive);
 								return true;
 							}
 						case 1:
@@ -6809,15 +6734,7 @@ class IMGMOUNT : public Program {
 					imageDiskList[index]->Release();
 					imageDiskList[index] = NULL;
 					imageDiskChange[index] = true;
-					if (swapInDisksSpecificDrive == index) {
-						for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-							if (diskSwap[si] != NULL) {
-								diskSwap[si]->Release();
-								diskSwap[si] = NULL;
-							}
-						}
-						swapInDisksSpecificDrive = -1;
-					}
+					DiskSwap_Clear(index);
 					WriteOut(MSG_Get("PROGRAM_MOUNT_UMOUNT_NUMBER_SUCCESS"), letter);
 					return true;
 				}
@@ -7297,30 +7214,13 @@ class IMGMOUNT : public Program {
 				}
 			}
 			unsigned char driveIndex = drive-'A';
-			if (imgDisks.size() == 1 || (imgDisks.size() > 1 && driveIndex < 2 && (swapInDisksSpecificDrive == driveIndex || swapInDisksSpecificDrive == -1))) {
+			if (imgDisks.size() == 1 || driveIndex < 2) {
 				imageDisk* image = ((fatDrive*)imgDisks[0])->loadedDisk;
 				if (AttachToBiosAndIdeByLetter(image, drive, (unsigned char)ide_index, ide_slave)) {
-					if (swapInDisksSpecificDrive == driveIndex || swapInDisksSpecificDrive == -1) {
-						for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-							if (diskSwap[si] != NULL) {
-								diskSwap[si]->Release();
-								diskSwap[si] = NULL;
-							}
-						}
-						swapInDisksSpecificDrive = -1;
-						if (paths.size() > 1) {
-							/* slot 0 is the image we already assigned */
-							diskSwap[0] = image;
-							diskSwap[0]->Addref();
-							swapPosition = 0;
-							swapInDisksSpecificDrive = driveIndex;
-
-							for (size_t si=1;si < MAX_SWAPPABLE_DISKS && si < paths.size();si++) {
-								imageDisk *img = ((fatDrive*)imgDisks[si])->loadedDisk;
-								diskSwap[si] = img;
-								diskSwap[si]->Addref();
-							}
-						}
+					DiskSwap_Clear(driveIndex);
+					if (imgDisks.size() > 1) {
+						/* the first one is the image we already assigned */
+						for (auto *disk : imgDisks) DiskSwap_Add(driveIndex,((fatDrive*)disk)->loadedDisk);
 					}
 				}
 
@@ -11097,7 +10997,6 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_BOOT_CART_NO_CMDS", "No PCjr cartridge commandos found");
     MSG_Add("PROGRAM_BOOT_BOOTING", "Booting from drive ");
     MSG_Add("PROGRAM_BOOT_UNSUPPORTED", "Unsupported boot mode");
-    MSG_Add("PROGRAM_BOOT_SWAP_ALREADY","Multiple disk images specified and another drive is already connected to the swap list");
     MSG_Add("PROGRAM_BOOT_NOT_SPECIFIED","No images specified");
     MSG_Add("PROGRAM_BOOT_IS_PC88","The D88 image appears to target PC-88 and cannot be booted.\nPC-88 disks boot with machine=pc98 and cputype=v20.\n");
     MSG_Add("PROGRAM_BOOT_PC88_ROM","The file with the ROMs of a PC-8801 cannot be used: \"pc-88 rom\" in the [pc98]\nsection has to be the path of a file of 112KB, or empty for the built-in ROMs.\n");
@@ -11172,7 +11071,6 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_IMGMOUNT_MOUNT_NUMBER","Drive number %d mounted as %s\n");
     MSG_Add("PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE", "The image must be on a host, local or network drive.\n");
     MSG_Add("PROGRAM_IMGMOUNT_MULTIPLE_NON_CUEISO_FILES", "Using multiple files is only supported for cue/iso images.\n");
-    MSG_Add("PROGRAM_IMGMOUNT_MULTIPLE_USED","Multiple images given and another drive already uses multiple images\n");
     MSG_Add("PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED","Multiple disk images not supported for that drive\n");
     MSG_Add("PROGRAM_IMGMOUNT_HD_FDPOSITION","Cannot mount hard drive in floppy position.\n");
     MSG_Add("PROGRAM_IMGMOUNT_FD_HDPOSITION","Cannot mount floppy in hard drive position.\n");

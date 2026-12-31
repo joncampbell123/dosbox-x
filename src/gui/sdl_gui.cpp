@@ -97,7 +97,7 @@ extern unsigned char        GFX_Bshift;
 
 extern unsigned int         maincp;
 extern int                  aspect_ratio_x, aspect_ratio_y;
-extern int                  statusdrive, swapInDisksSpecificDrive;
+extern int                  statusdrive;
 extern bool                 ttfswitch, switch_output_from_ttf, loadlang;
 extern bool                 dos_kernel_disabled, swapad, confres, font_14_init;
 extern Bitu                 currentWindowWidth, currentWindowHeight;
@@ -2924,15 +2924,9 @@ public:
         std::string str;
 		for (int index = 0; index < MAX_DISK_IMAGES; index++) {
 			if (imageDiskList[index]) {
-                int swaps=0;
-                if (swapInDisksSpecificDrive == index) {
-                    for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++)
-                        if (diskSwap[si] != NULL)
-                            swaps++;
-                }
-                if (!swaps) swaps=1;
+                const unsigned int swaps = DiskSwap_Count(index);
                 if (index<2)
-                    str = "Swap position: " + std::to_string(swaps==1?1:swapPosition+1) + "/" + std::to_string(swaps) + " - " + (dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[index])!=NULL?"El Torito floppy drive":imageDiskList[index]->diskname);
+                    str = "Swap position: " + std::to_string(swaps ? DiskSwap_Position(index)+1u : 1u) + "/" + std::to_string(swaps ? swaps : 1u) + " - " + (dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[index])!=NULL?"El Torito floppy drive":imageDiskList[index]->diskname);
                 else {
                     str = GetIDEPosition(index);
                     str = "IDE controller: " + (str.size()?str:"NA") + " - " + imageDiskList[index]->diskname;

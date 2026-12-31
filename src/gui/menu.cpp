@@ -630,6 +630,8 @@ static const char *def_menu_dos[] =
 #endif
     "--",
     "mapper_swapimg",
+    "mapper_swapimga",
+    "mapper_swapimgb",
     "mapper_swapcd",
     "change_currentfd",
     "change_currentcd",

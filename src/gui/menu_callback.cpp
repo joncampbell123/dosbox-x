@@ -583,7 +583,7 @@ bool drive_swap_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
         return false;
     }
 
-    if (drive < DOS_DRIVES && Drives[drive]) {
+    if (drive < DOS_DRIVES && (Drives[drive] || DiskSwap_Count(drive) > 1)) {
         LOG(LOG_DOSMISC,LOG_DEBUG)("Triggering swap on drive %c",drive+'A');
         swapInDrive(drive);
     }

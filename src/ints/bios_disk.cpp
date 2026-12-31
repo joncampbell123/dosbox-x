@@ -1125,8 +1125,50 @@ bool IDE_GetPhysGeometry(unsigned char disk,uint32_t &heads,uint32_t &cyl,uint32
 /* 2 floppies and 2 harddrives, max */
 bool imageDiskChange[MAX_DISK_IMAGES]={false};
 imageDisk *imageDiskList[MAX_DISK_IMAGES]={NULL};
-imageDisk *diskSwap[MAX_SWAPPABLE_DISKS]={NULL};
-int32_t swapPosition;
+
+/* one list of images for each floppy drive */
+struct DiskSwapList {
+    std::vector<imageDisk*> disks;
+    unsigned int position = 0;
+};
+static DiskSwapList diskSwap[2];
+
+void DOS_EnableDriveMenu(char drv);
+
+unsigned int DiskSwap_Count(int drive) {
+    return (drive >= 0 && drive < 2) ? (unsigned int)diskSwap[drive].disks.size() : 0u;
+}
+
+unsigned int DiskSwap_Position(int drive) {
+    return (drive >= 0 && drive < 2) ? diskSwap[drive].position : 0u;
+}
+
+imageDisk *DiskSwap_Get(int drive,unsigned int position) {
+    return position < DiskSwap_Count(drive) ? diskSwap[drive].disks[position] : NULL;
+}
+
+void DiskSwap_Clear(int drive) {
+    if (DiskSwap_Count(drive) == 0) return;
+    for (auto *image : diskSwap[drive].disks) image->Release();
+    diskSwap[drive].disks.clear();
+    diskSwap[drive].position = 0;
+    DOS_EnableDriveMenu((char)('A'+drive));
+}
+
+bool DiskSwap_Add(int drive,imageDisk *image) {
+    if (drive < 0 || drive >= 2 || image == NULL || DiskSwap_Count(drive) >= MAX_SWAPPABLE_DISKS) return false;
+    image->Addref();
+    diskSwap[drive].disks.push_back(image);
+    if (DiskSwap_Count(drive) == 2) DOS_EnableDriveMenu((char)('A'+drive));
+    return true;
+}
+
+void DiskSwap_ReplaceCurrent(int drive,imageDisk *image) {
+    if (image == NULL || DiskSwap_Position(drive) >= DiskSwap_Count(drive)) return;
+    image->Addref();
+    diskSwap[drive].disks[diskSwap[drive].position]->Release();
+    diskSwap[drive].disks[diskSwap[drive].position] = image;
+}
 
 imageDisk *GetINT13FloppyDrive(unsigned char drv) {
     if (drv >= 2)
@@ -1150,12 +1192,7 @@ void FreeBIOSDiskList() {
         }
     }
 
-    for (int j=0;j < MAX_SWAPPABLE_DISKS;j++) {
-        if (diskSwap[j] != NULL) {
-            diskSwap[j]->Release();
-            diskSwap[j] = NULL;
-        }
-    }
+    for (int j=0;j < 2;j++) DiskSwap_Clear(j);
 }
 
 //update BIOS disk parameter tables for first two hard drives
@@ -1315,60 +1352,34 @@ void incrementFDD(void) {
     CMOS_SetRegister(0x14, (uint8_t)(equipment&0xff));
 }
 
-int swapInDisksSpecificDrive = -1;
-// -1 = swap across A: and B: (DOSBox / DOSBox-X default behavior)
-//  0 = swap across A: only
-//  1 = swap across B: only
-
 void FDC_DiskSwapped(unsigned char drv);
 
-void swapInDisks(int drive) {
-    bool allNull = true;
-    int32_t diskcount = 0;
-    Bits diskswapcount = 2;
-    Bits diskswapdrive = 0;
-    int32_t swapPos = swapPosition;
-    int32_t i;
+/* puts the disk at the current position of the list into the drive */
+void swapInDisk(int drive) {
+    imageDisk *image = DiskSwap_Get(drive,DiskSwap_Position(drive));
 
-    /* Check to make sure that  there is at least one setup image */
-    for(i=0;i<MAX_SWAPPABLE_DISKS;i++) {
-        if(diskSwap[i]!=NULL) {
-            allNull = false;
-            break;
-        }
-    }
+    if (image == NULL) return; /* no list for this drive */
 
-    /* No disks setup... fail */
-    if (allNull) return;
+    LOG_MSG("Loaded drive %d disk %u of %u from the disk list - \"%s\"", drive, DiskSwap_Position(drive) + 1u, DiskSwap_Count(drive), image->diskname.c_str());
 
-    /* if a specific drive is to be swapped, then adjust to focus on it */
-    if (swapInDisksSpecificDrive >= 0 && swapInDisksSpecificDrive <= 1 && (drive == -1 || drive == swapInDisksSpecificDrive)) {
-        diskswapdrive = swapInDisksSpecificDrive;
-        diskswapcount = 1;
-    } else if (swapInDisksSpecificDrive != -1 || drive != -1) /* Swap A: and B: drives */
-        return;
+    image->Addref();
+    if (imageDiskList[drive] != NULL) imageDiskList[drive]->Release();
+    imageDiskList[drive] = image;
 
-    /* If only one disk is loaded, this loop will load the same disk in dive A and drive B */
-    while(diskcount < diskswapcount) {
-        if(diskSwap[swapPos] != NULL) {
-            LOG_MSG("Loaded drive %d disk %d from swaplist position %d - \"%s\"", (int)diskswapdrive, (int)diskcount, (int)swapPos, diskSwap[swapPos]->diskname.c_str());
+    imageDiskChange[drive] = true;
+    FDC_DiskSwapped((unsigned char)drive);
+}
 
-            if (imageDiskList[diskswapdrive] != NULL)
-                imageDiskList[diskswapdrive]->Release();
+/* next or previous disk of the list of one drive, or the disk at a position (from 1) */
+static void stepDiskSwap(int drive, bool rev, unsigned int position=0) {
+    const unsigned int count = DiskSwap_Count(drive);
 
-            imageDiskList[diskswapdrive] = diskSwap[swapPos];
-            imageDiskList[diskswapdrive]->Addref();
-
-            imageDiskChange[diskswapdrive] = true;
-            FDC_DiskSwapped((unsigned char)diskswapdrive);
-
-            diskcount++;
-            diskswapdrive++;
-        }
-
-        swapPos++;
-        if(swapPos>=MAX_SWAPPABLE_DISKS) swapPos=0;
-    }
+    if (count == 0) return;
+    unsigned int &pos = diskSwap[drive].position;
+    if (position > 0) pos = position <= count ? position - 1u : 0u;
+    else if (rev) pos = pos > 0 ? pos - 1u : count - 1u;
+    else pos = (pos + 1u) % count;
+    swapInDisk(drive);
 }
 
 bool getSwapRequest(void) {
@@ -1378,15 +1389,9 @@ bool getSwapRequest(void) {
 }
 
 void swapInDrive(int drive, unsigned int position=0) {
-#if 0  /* FIX_ME: Disabled to swap CD by IMGSWAP command (Issue #4932). Revert this if any regression occurs */
-    //if (drive>1||swapInDisksSpecificDrive!=drive) return;
-#endif
-    if (position<1) swapPosition++;
-    else swapPosition=position-1;
-    if(diskSwap[swapPosition] == NULL) swapPosition = 0;
-    swapInDisks(drive);
+    stepDiskSwap(drive, false, position);
     swapping_requested = true;
-    DriveManager::CycleDisks(drive, true, position);
+    DriveManager::CycleDisks(drive, true, false, position);
     /* Hack/feature: rescan all disks as well */
     LOG_MSG("Diskcaching reset for drive %c.", drive+'A');
     if (Drives[drive] != NULL) {
@@ -1414,11 +1419,16 @@ void swapInNextDisk(bool pressed) {
             Drives[i]->MediaChange();
         }
     }
-    if (swapInDisksSpecificDrive>1) return;
-    swapPosition++;
-    if(diskSwap[swapPosition] == NULL) swapPosition = 0;
-    swapInDisks(-1);
+    for (int i=0;i < 2;i++) stepDiskSwap(i, false);
     swapping_requested = true;
+}
+
+void swapInNextDiskA(bool pressed) {
+    if (pressed) swapInDrive(0);
+}
+
+void swapInNextDiskB(bool pressed) {
+    if (pressed) swapInDrive(1);
 }
 
 void swapInPrevDisk(bool pressed) {
@@ -1434,17 +1444,7 @@ void swapInPrevDisk(bool pressed) {
             Drives[i]->MediaChange();
         }
     }
-    if(swapInDisksSpecificDrive > 1)
-        return;
-
-    swapPosition--;
-    if(swapPosition < 0) {
-        swapPosition = MAX_SWAPPABLE_DISKS - 1;
-        while(diskSwap[swapPosition] == NULL)
-            swapPosition--;
-    }
-
-    swapInDisks(-1);
+    for (int i=0;i < 2;i++) stepDiskSwap(i, true);
     swapping_requested = true;
 }
 
@@ -2050,7 +2050,6 @@ void BIOS_SetupDisks(void) {
     CALLBACK_SetDescription(diskparm0,"BIOS Disk 0 parameter table");
     diskparm1 = CALLBACK_Allocate();
     CALLBACK_SetDescription(diskparm1,"BIOS Disk 1 parameter table");
-    swapPosition = 0;
 
     RealSetVec(0x41,CALLBACK_RealPointer(diskparm0));
     RealSetVec(0x46,CALLBACK_RealPointer(diskparm1));

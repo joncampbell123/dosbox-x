@@ -312,9 +312,10 @@ void PC88_RequestBoot(unsigned int drive) {
 	requested = true;
 	drives[1].number = drive ^ 1u;
 	/* games want their second disk in the other drive: BOOT has all disks in a list for the first one */
-	if (imageDiskList[drive ^ 1u] == NULL && diskSwap[1] != NULL && diskSwap[1] != imageDiskList[drive]) {
-		imageDiskList[drive ^ 1u] = diskSwap[1];
-		diskSwap[1]->Addref();
+	imageDisk *second = DiskSwap_Get((int)drive,1);
+	if (imageDiskList[drive ^ 1u] == NULL && second != NULL && second != imageDiskList[drive]) {
+		imageDiskList[drive ^ 1u] = second;
+		second->Addref();
 	}
 }
 

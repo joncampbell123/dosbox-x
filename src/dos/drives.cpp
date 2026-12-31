@@ -368,8 +368,6 @@ const char * DOS_Drive::GetInfo(void) {
 }
 
 // static members variables
-extern int32_t swapPosition;
-extern int swapInDisksSpecificDrive;
 extern bool dos_kernel_disabled;
 int DriveManager::currentDrive;
 DriveManager::DriveInfo DriveManager::driveInfos[26];
@@ -407,11 +405,7 @@ void DriveManager::ChangeDisk(int drive, DOS_Drive* disk) {
             imageDiskList[drive]->Addref();
             imageDiskChange[drive] = true;
         }
-        if (swapInDisksSpecificDrive == drive && diskSwap[swapPosition]) {
-            diskSwap[swapPosition]->Release();
-            diskSwap[swapPosition] = fdp->loadedDisk;
-            diskSwap[swapPosition]->Addref();
-        }
+        DiskSwap_ReplaceCurrent(drive,fdp->loadedDisk);
         if (!dos_kernel_disabled) {
             char name[DOS_NAMELENGTH_ASCII],lname[LFN_NAMELENGTH+1];
             uint32_t size,hsize;uint16_t date;uint16_t time;uint8_t attr;

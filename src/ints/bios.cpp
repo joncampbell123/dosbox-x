@@ -15618,6 +15618,8 @@ void BIOS_OnPowerOn(Section* sec) {
 
 void swapInNextDisk(bool pressed);
 void swapInPrevDisk(bool pressed);
+void swapInNextDiskA(bool pressed);
+void swapInNextDiskB(bool pressed);
 void swapInCD(bool pressed, bool rev);
 void swapInNextCD(bool pressed);
 void swapInPrevCD(bool pressed);
@@ -15682,6 +15684,13 @@ void BIOS_Init() {
     /* make sure CD swap and floppy swap mapper events are available */
     MAPPER_AddHandler(swapInPrevDisk, MK_o, MMODHOST | MMOD3, "swapimgrev", "Swap floppy drive (prev)", &item); /*  */
     item->set_text("Swap floppy drive (prev)");
+
+    /* the same for one of the drives, for software that has different disks in both */
+    MAPPER_AddHandler(swapInNextDiskA, MK_o, MMODHOST | MMOD1, "swapimga", "Swap disk in drive A", &item);
+    item->set_text("Swap disk in drive A");
+
+    MAPPER_AddHandler(swapInNextDiskB, MK_o, MMODHOST | MMOD2, "swapimgb", "Swap disk in drive B", &item);
+    item->set_text("Swap disk in drive B");
 
     MAPPER_AddHandler(swapInNextCD,MK_d,MMODHOST,"swapcd","Swap CD drive",&item); /* Variant of "Swap Image" for CDs */
     item->set_text("Swap CD drive");

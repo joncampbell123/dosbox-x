@@ -1,4 +1,14 @@
 Next version:
+  - [AI] Each floppy drive has its own list of disk images. "imgmount a
+    1.img 2.img" and "imgmount b 3.img 4.img" work together, also for a
+    booted guest. New hotkeys: Host+Ctrl+O changes the disk in drive A:,
+    Host+Alt+O the one in drive B:, also in the DOS menu. Host+O and
+    Host+Shift+O change it in all drives with a list, as before. "Swap
+    disk" in the Drive menu works for A: and B: in a booted guest too.
+  - [AI] IMGSWAP with a position loads the disk at that position, not
+    another one. Host+Shift+O without a list of floppy images no longer
+    reads outside of the list. Images after one that cannot be read can
+    be reached again.
   - [AI] EXEC: an EXE file compressed with EXEPACK is no longer unpacked
     if a program loads it as an overlay (INT 21h AX=4B03h). The program
     jumps to the EXEPACK code itself. Fixes Test Drive (1987), which

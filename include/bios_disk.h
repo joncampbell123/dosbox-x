@@ -447,13 +447,18 @@ void updateFloppyDPT(void);
 
 extern bool imageDiskChange[MAX_DISK_IMAGES];
 extern imageDisk *imageDiskList[MAX_DISK_IMAGES];
-extern imageDisk *diskSwap[MAX_SWAPPABLE_DISKS];
-extern int32_t swapPosition;
 extern uint16_t imgDTASeg; /* Real memory location of temporary DTA pointer for fat image disk access */
 extern RealPt imgDTAPtr; /* Real memory location of temporary DTA pointer for fat image disk access */
 extern DOS_DTA *imgDTA;
 
-void swapInDisks(int drive);
+/* The disk lists: drive A: (0) and drive B: (1) have one each. It is empty if the drive has only one image. */
+void DiskSwap_Clear(int drive);
+bool DiskSwap_Add(int drive,imageDisk *image);
+void DiskSwap_ReplaceCurrent(int drive,imageDisk *image);
+unsigned int DiskSwap_Count(int drive);
+unsigned int DiskSwap_Position(int drive); /* from 0 */
+imageDisk *DiskSwap_Get(int drive,unsigned int position);
+void swapInDisk(int drive);
 bool getSwapRequest(void);
 imageDisk *GetINT13HardDrive(unsigned char drv);
 imageDisk *GetINT13FloppyDrive(unsigned char drv);

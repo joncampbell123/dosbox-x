@@ -3252,7 +3252,6 @@ bool DOS_SetFileDate(uint16_t entry, uint16_t ntime, uint16_t ndate)
 	return true;
 }
 
-extern int swapInDisksSpecificDrive;
 void DOS_SetupFiles (void) {
 	/* Setup the File Handles */
 	Files = new DOS_File * [DOS_FILES];
@@ -3267,19 +3266,11 @@ void DOS_SetupFiles (void) {
 	}
 	for (int i=0; i<MAX_DISK_IMAGES; i++) {
 		if (imageDiskList[i]) {
-			delete imageDiskList[i];
+			imageDiskList[i]->Release(); /* the disk list may have it too */
 			imageDiskList[i] = NULL;
 		}
 	}
-	if (swapInDisksSpecificDrive != -1) {
-		for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-			if (diskSwap[si] != NULL) {
-				diskSwap[si]->Release();
-				diskSwap[si] = NULL;
-			}
-		}
-		swapInDisksSpecificDrive = -1;
-	}
+	for (int i=0;i < 2;i++) DiskSwap_Clear(i);
 	Drives[25]=new Virtual_Drive();
 }
 
