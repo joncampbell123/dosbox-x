@@ -354,19 +354,18 @@ void OUTPUT_DIRECT3D_EndUpdate(const uint16_t *changedLines)
             Bitu tgtPitch;
             if (d3d->LockTexture(tgtPix, tgtPitch) && tgtPix) // if locking fails, target texture can be nullptr
             {
-                uint32_t* tgtTex = reinterpret_cast<uint32_t*>(tgtPix);
 # if defined(XBRZ_PPL)
                 concurrency::task_group tg;
                 for (int i = 0; i < xbrzHeight; i += sdl_xbrz.task_granularity)
                 {
                     tg.run([=] {
                         const int iLast = min(i + sdl_xbrz.task_granularity, xbrzHeight);
-                        xbrz::pitchChange(&xbrzBuf[0], &tgtTex[0], xbrzWidth, xbrzHeight, (int)(xbrzWidth * sizeof(uint32_t)), (int)tgtPitch, i, iLast, [](uint32_t pix) { return pix; });
+                        xBRZ_CopyWithPitch(reinterpret_cast<uint8_t*>(xbrzBuf), xbrzWidth, (int)(xbrzWidth * sizeof(uint32_t)), xbrzHeight, tgtPix, xbrzWidth, (int)tgtPitch, xbrzHeight, i, iLast);
                     });
                 }
                 tg.wait();
 # else
-                xbrz::pitchChange(&xbrzBuf[0], &tgtTex[0], xbrzWidth, xbrzHeight, xbrzWidth * sizeof(uint32_t), tgtPitch, 0, xbrzHeight, [](uint32_t pix) { return pix; });
+                xBRZ_CopyWithPitch(reinterpret_cast<uint8_t*>(xbrzBuf), xbrzWidth, (int)(xbrzWidth * sizeof(uint32_t)), xbrzHeight, tgtPix, xbrzWidth, (int)tgtPitch, xbrzHeight, 0, xbrzHeight);
 # endif
             }
         }

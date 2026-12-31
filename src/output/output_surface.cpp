@@ -58,7 +58,10 @@ Bitu OUTPUT_SURFACE_SetSize()
     Bitu retFlags = 0;
     (void)bpp;
 
-    SDL_SetWindowMinimumSize(sdl.window, 1, 1); /* NTS: 0 x 0 is not valid */
+    /* SDL2 applies the current window size again in this call. On Wayland that would make a
+     * maximized window's size the size to restore to, so leave maximized windows alone. */
+    if (!(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MAXIMIZED))
+        SDL_SetWindowMinimumSize(sdl.window, 1, 1); /* NTS: 0 x 0 is not valid */
 
     sdl.clip.w = sdl.draw.width;
     sdl.clip.h = sdl.draw.height;
@@ -675,9 +678,9 @@ void OUTPUT_SURFACE_EndUpdate(const uint16_t *changedLines)
             if (mustLock) SDL_LockSurface(sdl.surface);
             if (sdl.surface->pixels) // if locking fails, this can be nullptr, also check if we really need to draw
             {
-                uint32_t* clipTrg = reinterpret_cast<uint32_t*>(static_cast<char*>(sdl.surface->pixels) + clipY * sdl.surface->pitch + (unsigned int)clipX * sizeof(uint32_t));
-                xBRZ_PostScale(&xbrzBuf[0], (int)xbrzWidth, (int)xbrzHeight, (int)(xbrzWidth * sizeof(uint32_t)),
-                    &clipTrg[0], clipWidth, clipHeight, sdl.surface->pitch, 
+                uint8_t* clipTrg = reinterpret_cast<uint8_t*>(static_cast<char*>(sdl.surface->pixels) + clipY * sdl.surface->pitch + (unsigned int)clipX * sizeof(uint32_t));
+                xBRZ_PostScale(reinterpret_cast<uint8_t*>(xbrzBuf), (int)xbrzWidth, (int)xbrzHeight, (int)(xbrzWidth * sizeof(uint32_t)),
+                    clipTrg, clipWidth, clipHeight, sdl.surface->pitch, 
                     sdl_xbrz.postscale_bilinear, sdl_xbrz.task_granularity);
             }
 
@@ -704,9 +707,9 @@ void OUTPUT_SURFACE_EndUpdate(const uint16_t *changedLines)
         if (mustLock) SDL_LockSurface(sdl.surface);
         if (sdl.surface->pixels) // if locking fails, this can be nullptr, also check if we really need to draw
         {
-            uint32_t* clipTrg = reinterpret_cast<uint32_t*>(static_cast<char*>(sdl.surface->pixels) + clipY * sdl.surface->pitch + clipX * sizeof(uint32_t));
-            xBRZ_PostScale(&sdl.aspectbuf[0], sdl.draw.width, sdl.draw.height, sdl.draw.width * sizeof(uint32_t),
-                &clipTrg[0], clipWidth, clipHeight, sdl.surface->pitch,
+            uint8_t* clipTrg = reinterpret_cast<uint8_t*>(static_cast<char*>(sdl.surface->pixels) + clipY * sdl.surface->pitch + clipX * sizeof(uint32_t));
+            xBRZ_PostScale(reinterpret_cast<uint8_t*>(&sdl.aspectbuf[0]), sdl.draw.width, sdl.draw.height, sdl.draw.width * sizeof(uint32_t),
+                clipTrg, clipWidth, clipHeight, sdl.surface->pitch,
                 (render.aspect == ASPECT_BILINEAR), C_SURFACE_POSTRENDER_ASPECT_BATCH_SIZE);
         }
 

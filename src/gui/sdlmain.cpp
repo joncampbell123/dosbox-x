@@ -3029,7 +3029,7 @@ void GFX_SwitchFullScreen(void)
     if (!sdl.desktop.fullscreen) {/*is GOING fullscreen*/
         UpdateWindowDimensions();
 
-        if (screen_size_info.screen_dimensions_pixels.width != 0 && screen_size_info.screen_dimensions_pixels.height != 0) {
+        if (screen_size_info.screen_dimensions_pixels.width > 0 && screen_size_info.screen_dimensions_pixels.height > 0) {
             if (sdl.desktop.full.width_auto)
                 sdl.desktop.full.width = (unsigned int)screen_size_info.screen_dimensions_pixels.width;
             if (sdl.desktop.full.height_auto)
@@ -4591,10 +4591,14 @@ void GFX_HandleVideoResize(int width, int height) {
         sdl.desktop.full.height = height;
     }
 
+    /* Read the maximized state BEFORE deciding whether this size is the user's choice.
+     * Otherwise the size of a just-maximized window is remembered as the preferred
+     * window size, and restoring the window can't get back to the original size. */
+    UpdateWindowDimensions();
+
     /* assume the resize comes from user preference UNLESS the window
-     * is fullscreen or maximized */
+     * is fullscreen or maximized (or is just now being un-maximized) */
     if (!menu.maxwindow && !sdl.desktop.fullscreen && !sdl.init_ignore && NonUserResizeCounter == 0 && !window_was_maximized) {
-        UpdateWindowDimensions();
         UpdateWindowDimensions((unsigned int)width, (unsigned int)height);
 
         /* if the dimensions actually changed from our surface dimensions, then
@@ -4606,16 +4610,9 @@ void GFX_HandleVideoResize(int width, int height) {
             userResizeWindowHeight = (unsigned int)height;
         }
     }
-    else {
-        UpdateWindowDimensions();
-        if (window_was_maximized && !menu.maxwindow) {
-            userResizeWindowWidth = currentWindowWidth == static_cast<Bitu>(sdl.surface->w) ? 0 : static_cast<unsigned int>(currentWindowWidth);
-            userResizeWindowHeight = currentWindowHeight == static_cast<Bitu>(sdl.surface->h) ? 0 : static_cast<unsigned int>(currentWindowHeight);
-        }
-    }
 
     /* TODO: Only if FULLSCREEN_DESKTOP */
-    if (screen_size_info.screen_dimensions_pixels.width != 0 && screen_size_info.screen_dimensions_pixels.height != 0) {
+    if (screen_size_info.screen_dimensions_pixels.width > 0 && screen_size_info.screen_dimensions_pixels.height > 0) {
         sdl.desktop.full.width = (uint16_t)screen_size_info.screen_dimensions_pixels.width;
         sdl.desktop.full.height = (uint16_t)screen_size_info.screen_dimensions_pixels.height;
     }
@@ -6096,6 +6093,9 @@ void GFX_Events() {
 #endif
                 continue;
             case SDL_WINDOWEVENT_RESTORED:
+                /* The window is no longer maximized. Learn that before redrawing, or the redraw
+                 * asks for the old maximized size and overrides the size being restored. */
+                UpdateWindowDimensions();
                 GFX_ResetScreen();
                 eatRestoredWindow = true;
                 continue;
@@ -7828,14 +7828,18 @@ bool DOSBOX_parse_argv() {
         size_t argpos = std::string::npos;
         size_t p = 0;
         while((p = tmp.find('.', p)) != std::string::npos) {
-            size_t end = p + 4;
-            if((end == tmp.size() || tmp[end] == ' ') &&
-                (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
-                argpos = end;
+            if(tmp.size() - p >= 4) {
+                size_t end = p + 4;
+                if((end == tmp.size() || tmp[end] == ' ') &&
+                    (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
+                    argpos = end;
+                }
+                p = end;
             }
-            p = end;
+            else
+                break;
         }
         if(argpos != std::string::npos && argpos < tmp.size()) {
             args = tmp.substr(argpos);
