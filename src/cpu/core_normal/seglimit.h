@@ -57,8 +57,7 @@
 #define CORE_LIMIT_FAULT_VECTOR(s)	(((s) == ss) ? EXCEPTION_SS : EXCEPTION_GP)
 #endif
 
-struct CoreSegLimitFault {
-	unsigned int vector;
+struct CoreSegLimitFault : public CoreAccessFault {	/* sets vector */
 };
 
 #if defined(__GNUC__)

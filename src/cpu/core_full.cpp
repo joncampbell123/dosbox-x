@@ -172,17 +172,16 @@ restartopcode:
 			#include "core_full/op.h"
 			#include "core_full/save.h"
 		}
-		catch (const GuestPageFaultException &pf) {
-			(void)pf;
-			reg_flags = old_flags;
-			lflags = old_lflags;
+		/* One handler for both kinds: with two of them the Visual Studio 2026 compiler crashes here */
+		catch (const CoreAccessFault &f) {
 			reg_esp = old_esp;
-			reg_eip = old_eip;
-			throw;
-		}
-		catch (const CoreSegLimitFault &f) {
+			if (f.vector == 0) { /* guest page fault */
+				reg_flags = old_flags;
+				lflags = old_lflags;
+				reg_eip = old_eip;
+				throw;
+			}
 			/* segment limit violation of a memory operand or the stack, EIP is still at the instruction */
-			reg_esp = old_esp;
 			FillFlags();
 			CPU_Exception(f.vector,0);
 			continue;

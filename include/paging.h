@@ -673,7 +673,13 @@ static INLINE bool mem_writed_checked(const LinearPt address,const uint32_t val)
 
 extern bool dosbox_allow_nonrecursive_page_fault;	/* when set, do nonrecursive mode (when executing instruction) */
 
-class GuestPageFaultException : public std::exception {
+/* What the memory access of an instruction can throw, the base of GuestPageFaultException and of
+ * CoreSegLimitFault (core_normal/seglimit.h): lets one handler catch both */
+struct CoreAccessFault {
+	unsigned int vector = 0;	/* the exception for a segment limit violation, 0 for a guest page fault */
+};
+
+class GuestPageFaultException : public std::exception, public CoreAccessFault {
 public:
 	const char *what() const throw() override {
 		return "Guest page fault exception";

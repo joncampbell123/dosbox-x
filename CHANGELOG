@@ -1,4 +1,6 @@
 Next version:
+  - [AI] Fixed compiling with Visual Studio 2026: its compiler crashed
+    on the full core.
   - [AI] Fixed compiling 64-bit builds with Visual Studio: std::min and
     std::max in the 64-bit (long mode) core and the MMX/SSE code clashed
     with macros of the Windows headers.
