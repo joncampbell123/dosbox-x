@@ -3156,12 +3156,20 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Not emulated: IDE mode of the chip, index/data pair, link power management, port multipliers,
     command completion coalescing, more than one MSI message.
 - [x] SATA: message signaled interrupts, 2026-12-31, 19a2a4562. APIC_MSI() in apic.cpp takes them, for other devices too.
-  - Linux 6.18 (kvm, dynamic_x86) and Windows 10 22H2 Setup (kvm) use them, 64-bit Vista Setup does not. Not tested: a
-    complete Windows installation with them. `ahcitest.py --msi` on normal, both dynamic cores and kvm, save states, also
+  - Linux 6.18 (kvm, dynamic_x86) and Windows 10 22H2 Setup (kvm) use them, 64-bit Vista Setup does not. `ahcitest.py --msi` on normal, both dynamic cores and kvm, save states, also
     one from before.
   - Linux on kvm, reads of 4 KB with `hard disk instant mode=true`: 201 us instead of 226 us, with 16 programs 230 us instead
     of 252 us (3 runs each, in turn). One MMIO exit less for each interrupt. With the simulated seek time (21 ms) there is
     no difference. HD Audio, xHCI and the others have no MSI: worth it only with a similar gain.
+  - Windows 10 22H2 (32-bit) installed on a SATA disk from a SATA DVD, kvm, core_i7, acpi=6.0, 2026-12-31: three times with
+    MSI, twice with the version before, up to the first-use questions (not answered, so no desktop). On three of them 3.5 GB
+    copied from the DVD and again on the disk while 500 MB were read from the DVD: checksums right, nothing from storahci,
+    disk or ntfs in the event log, clean shutdown and file system. One of them started again from the disk.
+- [ ] One of nine runs of that Setup (1 of 6 with MSI, 0 of 3 without) stood still for ten minutes: dism.exe took 640 s, in
+  the others that were looked at 6 s, 501 s of them to load the registry hive COMPONENTS (cbs.log). The CPU was busy (72%),
+  hardly any disk access, no new program started for some minutes; then it went on as usual. Cause not known. It was the
+  only run without mcp_server. Windows takes the RTC as its clock there: 12.3 million writes to port 70h in that run, 7.6 to
+  7.8 million in two others. If it comes back: look at the guest's EIP and the rate of the RTC interrupts.
 - [x] Linux on kvm marks its TSC unstable during these reads (6.18 i386, cputype=pentium_iii, with and without MSI, with
   `hard disk instant mode=true`): looked into on 2026-12-31, left as it is. No wrong data; it reads the slower ACPI timer
   then, and small reads take up to three times as long. Way around it: the kernel option `tsc=reliable`.
