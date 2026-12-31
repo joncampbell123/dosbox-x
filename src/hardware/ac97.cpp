@@ -48,9 +48,11 @@
  * recording. The volumes of the analog inputs are kept, the inputs are not mixed into the output.
  *
  * Playback: the PCM out channel reads its buffers from guest memory as the mixer asks for samples, at the rate of the
- * codec's DAC. While a channel records, the mixer channel runs at 48 kHz and clocks the recording as well; the playback
- * is then interpolated to 48 kHz here. */
+ * codec's DAC. The mixer channel clocks the recording as well: PCM in alone, or with a playback of the same rate, runs at
+ * the rate of the codec's ADC. With two different rates, or with the microphone channel, the mixer channel runs at 48 kHz;
+ * the playback and the recording are then interpolated here. */
 
+#define _USE_MATH_DEFINES /* M_PI with Visual C++ */
 #include <string.h>
 #include <math.h>
 
@@ -66,7 +68,7 @@
 #include "paging.h"
 #include "pci_bus.h"
 #include "logging.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 
 Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
 
@@ -138,8 +140,10 @@ public:
 	/* what the codec's microphone and line inputs record ([ac97] recording source) */
 	enum { REC_SILENCE = 0, REC_HISS, REC_1KHZ_TONE, REC_MICROPHONE };
 	unsigned int	rec_source = REC_SILENCE;
+	MicClient	mic_client;
 	double		rec_tone = 0;		/* 1 kHz tone phase, 0 to 1 */
 	uint32_t	rec_hiss = 1;
+	double		rec_last[2][2] = {};	/* the last frame of the inputs and of the mix */
 
 	MixerObject	mixobj;
 	MixerChannel	*chan = NULL;
@@ -170,6 +174,7 @@ public:
 	uint32_t dac_rate(void) const { return reg[0x2C / 2]; }
 	bool recording(void) const { return ((ch[ICH_PI].cr | ch[ICH_MC].cr) & ICH_CR_RPBM) != 0; }
 	uint32_t adc_rate(void) const { return reg[0x32 / 2]; }
+	uint32_t mixer_rate(void) const;
 	double gain(unsigned int r,unsigned int side,double db0) const;
 
 	/* bus master */
@@ -444,7 +449,7 @@ static uint16_t ac97_s16(double v) {
 	return (uint16_t)(int16_t)std::max(-32768.0,std::min(32767.0,v * 32768.0));
 }
 
-/* the recording channels, for one frame at 48 kHz: in is the input, mix what the codec plays, before the master
+/* the recording channels, for one frame of the mixer channel: in is the input, mix what the codec plays, before the master
  * volume. PCM in records what record select (1Ah) says, with the record gain (1Ch, up to 22.5 dB), at the ADC rate. */
 void AC97::record(const double in[2],const double mix[2]) {
 	AC97_Channel &pi = ch[ICH_PI], &mc = ch[ICH_MC];
@@ -456,12 +461,20 @@ void AC97::record(const double in[2],const double mix[2]) {
 			if (ready(pi)) {
 				const uint16_t sel = reg[0x1A/2], rg = reg[0x1C/2];
 				const bool on = !(rg & 0x8000u) && (reg[0x26/2] & 0x0001u);
+				/* another rate than that of the mixer channel: between this frame and the one before. rec_acc is how
+				 * far the time of the sample is before that of this frame. */
+				const double b = (double)rec_acc / (double)adc_rate();
+				double ip[2],mp[2];
+				for (unsigned int s=0;s < 2;s++) {
+					ip[s] = in[s] + (rec_last[0][s] - in[s]) * b;
+					mp[s] = mix[s] + (rec_last[1][s] - mix[s]) * b;
+				}
 				for (unsigned int s=0;s < 2;s++) {
 					double v;
 					switch ((sel >> (s ? 0u : 8u)) & 7u) {
-						case 0: case 4: v = in[s]; break;			/* microphone, line in */
-						case 5: v = mix[s]; break;				/* stereo mix */
-						case 6: v = (mix[0] + mix[1]) / 2.0; break;		/* mono mix */
+						case 0: case 4: v = ip[s]; break;			/* microphone, line in */
+						case 5: v = mp[s]; break;				/* stereo mix */
+						case 6: v = (mp[0] + mp[1]) / 2.0; break;		/* mono mix */
 						default: v = 0.0; break;				/* CD, video, aux, phone */
 					}
 					if (on) v *= pow(10.0,1.5 * (double)((rg >> (s ? 0u : 8u)) & 0xFu) / 20.0);
@@ -479,6 +492,10 @@ void AC97::record(const double in[2],const double mix[2]) {
 			advance(mc,1);
 		}
 	}
+	for (unsigned int s=0;s < 2;s++) {
+		rec_last[0][s] = in[s];
+		rec_last[1][s] = mix[s];
+	}
 }
 
 /* len sample frames for the mixer */
@@ -492,11 +509,9 @@ void AC97::render(Bitu len) {
 	const double mst[2] = { gain(0x02,0,0.0), gain(0x02,1,0.0) };
 	const bool rec = recording();
 	const uint32_t dac = dac_rate();
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	static int16_t micbuf[MIXER_BUFSIZE / 2];
-	const bool mic = rec && rec_source == REC_MICROPHONE && MIC_IsAvailable();
-	if (mic) MIC_GenerateInput((uint8_t*)micbuf,len * 4u,rate,true,true);
-#endif
+	const bool mic = rec && rec_source == REC_MICROPHONE;
+	if (mic) MIC_GenerateInput(mic_client,(uint8_t*)micbuf,len * 4u,rate,true,true);
 
 	for (Bitu i=0;i < len;i++) {
 		play_acc += dac;
@@ -524,9 +539,7 @@ void AC97::render(Bitu len) {
 		if (rec) {
 			double in[2];
 			record_input(in);
-#if defined(_MSC_VER) || defined(__MINGW64__)
 			if (mic) { in[0] = (double)micbuf[i*2u] / 32768.0; in[1] = (double)micbuf[i*2u+1u] / 32768.0; }
-#endif
 			record(in,mix);
 		}
 	}
@@ -537,8 +550,14 @@ static void AC97_CallBack(Bitu len) {
 	if (ac97 != NULL) ac97->render(len);
 }
 
+uint32_t AC97::mixer_rate(void) const {
+	if (ch[ICH_MC].cr & ICH_CR_RPBM) return 48000u;
+	if (!(ch[ICH_PI].cr & ICH_CR_RPBM)) return dac_rate();
+	return (!(ch[ICH_PO].cr & ICH_CR_RPBM) || dac_rate() == adc_rate()) ? adc_rate() : 48000u;
+}
+
 void AC97::update_rate(void) {
-	const uint32_t r = recording() ? 48000u : dac_rate();
+	const uint32_t r = mixer_rate();
 	if (chan != NULL && rate != r) {
 		chan->FillUp();
 		rate = r;
@@ -675,8 +694,8 @@ public:
 		config[0x3D] = 0x02;			/* INTB# */
 	}
 	bool config_saved_elsewhere() const override { return true; } /* component "AC97" */
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		PCI_Device::config_write(regnum,iolen,value);
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		(void)regnum; (void)iolen;
 		if (ac97 != NULL) config_changed();
 	}
 	void config_changed(void) {
@@ -733,12 +752,7 @@ static void AC97_OnPowerOn(Section *sec) {
 	}
 	ac97_pci = pci;
 	ac97 = new AC97(nam,nabm,irq);
-	{
-		const std::string s = section->Get_string("recording source");
-		if (s == "hiss") ac97->rec_source = AC97::REC_HISS;
-		else if (s == "1khz tone") ac97->rec_source = AC97::REC_1KHZ_TONE;
-		else if (s == "microphone") ac97->rec_source = AC97::REC_MICROPHONE;
-	}
+	ac97->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
 	LOG_MSG("AC'97: Intel 82801AA audio at I/O %04Xh (mixer) and %04Xh (bus master) IRQ %u",nam,nabm,irq);
 }
 
@@ -752,7 +766,13 @@ static void AC97_ShutDown(Section *sec) {
 	AC97_Destroy();
 }
 
+/* the recording source can change at any time, the rest of the settings at power on */
+static void AC97_OnPropChange(Section *sec) {
+	if (ac97 != NULL) ac97->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 void AC97_Init() {
+	control->GetSection("ac97")->onpropchange.push_back(&AC97_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(AC97_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(AC97_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(AC97_OnReset));
@@ -827,7 +847,7 @@ private:
 		state(i);
 		PIC_RestoreIRQLine(ac97->irq,PIC_LINE_AC97,ac97->irq_raised);
 		ac97_pci->config_changed();
-		ac97->rate = ac97->recording() ? 48000u : ac97->dac_rate();
+		ac97->rate = ac97->mixer_rate();
 		ac97->chan->SetFreq(ac97->rate);
 	}
 } dummy_ac97;

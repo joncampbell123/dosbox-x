@@ -442,6 +442,13 @@ The DOSBox-X configure script accepts the following switches, which you can use 
         and when the sdl-window is active press alt-pause to enter the
         debugger.
 
+* --enable-pie
+        
+        Leaves it to the compiler whether DOSBox-X is a position independent
+        executable (PIE). This is the default, except for 32-bit x86 Linux
+        builds, where a PIE is much slower: there --enable-pie keeps it.
+        --disable-pie turns it off.
+
 * --disable-FEATURE
         
         Do not include FEATURE (same as --enable-FEATURE=no)

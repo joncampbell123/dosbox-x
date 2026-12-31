@@ -113,6 +113,15 @@ LISTS = {
         ('0f0f05100000009e', 8, 'pfadd mm0,[00000118]'),
         ('dd0510000000', 6, 'fldq [00000116]'),
     ],
+    'i7-64': [
+        ('480fc70f', 4, 'cmpxchg16b [rdi]'), ('480fc7cf', 1, 'db 48'), ('0fc70f', 3, 'cmpxchg8b qword [rdi]'), ('0f01f9', 3, 'rdtscp'), ('0f01f8', 3, 'swapgs'),
+        ('0f34', 2, 'sysenter'), ('0f35', 2, 'sysexit'), ('480f35', 3, 'sysexitq'), ('9e', 1, 'sahf'), ('9f', 1, 'lahf'),
+        ('f3480fb8c1', 5, 'popcnt rax,rcx'), ('66f30fb8c1', 5, 'popcnt ax,cx'), ('0fb8c1', 1, 'db 0F'),
+        ('f2480f38f1c1', 6, 'crc32 rax,rcx'), ('f2440f38f0c1', 6, 'crc32 r8d,cl'), ('66f20f38f1c1', 6, 'crc32 eax,cx'), ('f20f38f007', 5, 'crc32 eax,byte [rdi]'),
+        ('66450f3800c1', 6, 'pshufb xmm8,xmm9'), ('0f3800c1', 4, 'pshufb mm0,mm1'), ('660f3a0fc105', 6, 'palignr xmm0,xmm1,05'), ('660f382a07', 5, 'movntdqa xmm0,[rdi]'), ('660f382ac1', 1, 'db 66'),
+        ('66480f3a16c801', 7, 'pextrq rax,xmm1,01'), ('660f3a16c801', 6, 'pextrd eax,xmm1,01'), ('660f3a14c801', 6, 'pextrb eax,xmm1,01'), ('66480f3a22c801', 7, 'pinsrq xmm1,rax,01'), ('660f3a17c803', 6, 'extractps eax,xmm1,03'),
+        ('660f3a63c10c', 6, 'pcmpistri xmm0,xmm1,0C'), ('f20ff007', 4, 'lddqu xmm0,[rdi]'), ('f20ff0c1', 1, 'db F2'), ('f20f12c1', 4, 'movddup xmm0,xmm1'), ('f30f16c1', 4, 'movshdup xmm0,xmm1'), ('660fd0c1', 4, 'addsubpd xmm0,xmm1'),
+    ],
 }
 D3 = {0x0c: 'pi2fw', 0x1c: 'pf2iw', 0x8a: 'pfnacc', 0x8e: 'pfpnacc', 0xbb: 'pswapd', 0x0d: 'pi2fd', 0x1d: 'pf2id', 0x90: 'pfcmpge', 0x94: 'pfmin', 0x96: 'pfrcp', 0x97: 'pfrsqrt', 0x9a: 'pfsub', 0x9e: 'pfadd', 0xa0: 'pfcmpgt',
       0xa4: 'pfmax', 0xa6: 'pfrcpit1', 0xa7: 'pfrsqit1', 0xaa: 'pfsubr', 0xae: 'pfacc', 0xb0: 'pfcmpeq', 0xb4: 'pfmul', 0xb6: 'pfrcpit2',
@@ -123,11 +132,12 @@ for op, text in enumerate(T8080):
     LISTS['8080'].append(('%02x3412' % op, size, text.replace('W', '1234').replace('B', '34')))
 for op in range(256):
     LISTS['p4'].append(('0f0fc1%02x' % op, 4 if op in D3 else 1, D3[op] + ' mm0,mm1' if op in D3 else 'db 0F'))
+LISTS['p4'] += [(c, 1, 'db ' + c[:2].upper()) for c in ('0f01f9', 'f30fb8c1', 'f20f38f1c1', '660f3800c1', '660f3a0fc105', 'f20f12c1', 'f30f16c1', '660f7cc1', 'f20ff007')]
 LISTS['p4'] += [('0f0f4005b4', 5, 'pfmul mm0,[bx+si+05]'), ('0f0f0634129e', 6, 'pfadd mm0,[1234]')]
 
 wrong = total = 0
 for cpu, tests in LISTS.items():
-    out = subprocess.run([sys.argv[1]] + (['p4', '64'] if cpu == '64' else [cpu, '16']), input=''.join(t[0] + '\n' for t in tests), stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines()
+    out = subprocess.run([sys.argv[1]] + (['p4', '64'] if cpu == '64' else ['i7', '64'] if cpu == 'i7-64' else [cpu, '16']), input=''.join(t[0] + '\n' for t in tests), stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines()
     for (code, size, text), l in zip(tests, out):
         total += 1
         if l.split() != [str(size)] + text.split():

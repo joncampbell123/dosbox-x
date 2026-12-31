@@ -38,6 +38,7 @@
 #include "callback.h"
 #include "regs.h"
 #include "mem.h"
+#include "control.h"
 #include "cpu.h"
 #include "cpu_state.h"
 #include "debug.h"
@@ -58,11 +59,23 @@ extern bool enable_fpu;
 # define CACHE_TOTAL	(1024*1024*32)
 # define CACHE_PAGES	(2048)
 # define CACHE_BLOCKS	(512*1024)
+/* A larger cache for a guest with a lot of memory (Windows 10), as in core_dyn_x86.cpp. ARM64 branches reach
+ * 128 MB, for the cache and the helper functions together (dynamic_alloc_common.h): not more than 2 there.
+ * PowerPC branches reach 32 MB. */
+# if defined(__x86_64__) || defined(_M_X64)
+#  define CACHE_LARGE_FACTOR	(8)
+# elif defined(__aarch64__) || defined(_M_ARM64)
+#  define CACHE_LARGE_FACTOR	(2)
+# else
+#  define CACHE_LARGE_FACTOR	(1)
+# endif
 #else
 # define CACHE_TOTAL	(1024*1024*8)
 # define CACHE_PAGES	(512)
 # define CACHE_BLOCKS	(128*1024)
+# define CACHE_LARGE_FACTOR	(1)
 #endif
+#define CACHE_LARGE_MEMORY	(256)		/* MB of guest memory above which the cache is larger */
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
 #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)
@@ -285,7 +298,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 #endif
 
     /* A page fault may switch to another task, and the faulting instruction has to be
-     * restarted later. The backends with DRC_PAGING_SAFE (x86-64, ARMv8) leave the block
+     * restarted later. The backends with DRC_PAGING_SAFE (x86, x86-64, ARMv8) leave the block
      * and restart the instruction. The others take the fault in the middle of the block,
      * where a task switch does not return to it: Windows 95 crashes sooner or later. With
      * "use dynamic core with paging on=auto" they use the normal core for a booted guest
@@ -378,6 +391,7 @@ run_block:
 		block_entry=block->cache.xstart;
 run_block_at:
 		cache.block.running=nullptr;
+		cache_cleared=0;
 		// now we're ready to run the dynamic code block
 //		BlockReturnDynRec ret=((BlockReturnDynRec (*)(void))(block->cache.start))();
 		BlockReturnDynRec ret=core_dynrec.runcode(block_entry);
@@ -508,7 +522,8 @@ run_block_at:
 }
 
 Bits CPU_Core_Dynrec_Trap_Run(void) {
-	Bits oldCycles = CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
@@ -520,7 +535,8 @@ Bits CPU_Core_Dynrec_Trap_Run(void) {
 	// (allows hardware interrupts to be served without interaction)
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
 
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	// continue (either the trapflag was clear anyways, or the int1 cleared it)
 	cpudecoder = &CPU_Core_Dynrec_Run;
 

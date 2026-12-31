@@ -900,7 +900,7 @@ unsigned int isoDrive::UDFextent_read(struct UDFextents &ex,unsigned char *buf,s
 #if !defined(OSFREE)
 class isoFile : public DOS_File {
 public:
-    isoFile(isoDrive* drive, const char* name, const FileStat_Block* stat, uint32_t offset);
+    isoFile(isoDrive* drive, const char* name, const FileStat_Block* stat, uint32_t firstSector);
 	bool Read(uint8_t *data, uint16_t *size) override;
 	bool Write(const uint8_t *data, uint16_t *size) override;
 	bool Seek(uint32_t *pos, uint32_t type) override;
@@ -914,20 +914,19 @@ private:
 	isoDrive *drive;
     uint8_t buffer[ISO_FRAMESIZE] = {};
     int cachedSector = -1;
-	uint32_t fileBegin;
-	uint32_t filePos;
-	uint32_t fileEnd;
+	uint32_t firstSector; // not for UDF; a position in bytes on the disc would need more than 32 bits
+	uint32_t filePos = 0; // in the file
+	uint32_t fileSize;
 //	uint16_t info;
 };
 #endif
 
 #if !defined(OSFREE)
-isoFile::isoFile(isoDrive* drive, const char* name, const FileStat_Block* stat, uint32_t offset) : drive(drive), fileBegin(offset) {
+isoFile::isoFile(isoDrive* drive, const char* name, const FileStat_Block* stat, uint32_t firstSector) : drive(drive), firstSector(firstSector) {
 	time = stat->time;
 	date = stat->date;
 	attr = stat->attr;
-	filePos = fileBegin;
-	fileEnd = fileBegin + stat->size;
+	fileSize = stat->size;
 	open = true;
 	this->name = NULL;
 	SetName(name);
@@ -936,17 +935,17 @@ isoFile::isoFile(isoDrive* drive, const char* name, const FileStat_Block* stat, 
 
 #if !defined(OSFREE)
 bool isoFile::Read(uint8_t *data, uint16_t *size) {
+	if (*size > fileSize - filePos)
+		*size = (uint16_t)(fileSize - filePos);
+
 	if (udf) {
 		*size = (uint16_t)(drive->UDFextent_read(udffext,data,*size));
-		filePos = *size;
+		filePos += *size;
 		return true;
 	}
 
-	if (filePos + *size > fileEnd)
-		*size = (uint16_t)(fileEnd - filePos);
-	
 	uint16_t nowSize = 0;
-	int sector = (int)(filePos / ISO_FRAMESIZE);
+	int sector = (int)(firstSector + filePos / ISO_FRAMESIZE);
 	uint16_t sectorPos = (uint16_t)(filePos % ISO_FRAMESIZE);
 	
 	if (sector != cachedSector) {
@@ -989,26 +988,24 @@ bool isoFile::Write(const uint8_t* /*data*/, uint16_t* /*size*/) {
 bool isoFile::Seek(uint32_t *pos, uint32_t type) {
 	switch (type) {
 		case DOS_SEEK_SET:
-			filePos = fileBegin + *pos;
+			filePos = *pos;
 			break;
 		case DOS_SEEK_CUR:
 			filePos += *pos;
 			break;
 		case DOS_SEEK_END:
-			filePos = fileEnd + *pos;
+			filePos = fileSize + *pos;
 			break;
 		default:
 			return false;
 	}
-	if (filePos > fileEnd || filePos < fileBegin)
-		filePos = fileEnd;
-	
-	*pos = filePos - fileBegin;
+	if (filePos > fileSize) // or before the beginning
+		filePos = fileSize;
 
-	if (udf) {
-		*pos = drive->UDFextent_seek(udffext,*pos);
-		filePos = *pos + fileBegin;
-	}
+	if (udf)
+		filePos = (uint32_t)drive->UDFextent_seek(udffext,filePos);
+
+	*pos = filePos;
 
 	return true;
 }
@@ -1029,7 +1026,7 @@ uint16_t isoFile::GetInformation(void) {
 
 #if !defined(OSFREE)
 uint32_t isoFile::GetSeekPos() {
-	return filePos - fileBegin;
+	return filePos;
 }
 #endif
 
@@ -1236,7 +1233,7 @@ bool isoDrive::FileOpen(DOS_File **file, const char *name, uint32_t flags) {
 			file_stat.date = DOS_PackDate(1900 + de.dateYear, de.dateMonth, de.dateDay);
 			file_stat.time = DOS_PackTime(de.timeHour, de.timeMin, de.timeSec);
 			file_stat.attr = CDAttr(false, false);
-			*file = new isoFile(this, name, &file_stat, EXTENT_LOCATION(de) * ISO_FRAMESIZE);
+			*file = new isoFile(this, name, &file_stat, EXTENT_LOCATION(de));
 			(*file)->flags = flags;
 		}
 	}

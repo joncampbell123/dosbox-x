@@ -170,8 +170,8 @@ PacketDriver::PacketDriver(uint8_t _intnum) : intnum(_intnum) {
 	const auto emit = [&p](std::initializer_list<unsigned int> bytes) {
 		for (const unsigned int b : bytes) phys_writeb(p++,(uint8_t)b);
 	};
-	const auto emit_callback = [&emit](unsigned int cb) {
-		emit({0xFE,0x38,cb & 0xFFu,cb >> 8u});
+	const auto emit_callback = [&p](unsigned int cb) {
+		p += (PhysPt)CALLBACK_WriteInstr(p,cb);	/* 4 bytes, or 5 with the INT3 that the KVM core needs */
 	};
 
 	for (unsigned int i=0;i < DRIVER_SIZE;i++) phys_writeb(base+i,0);
@@ -380,7 +380,7 @@ unsigned int PacketDriver::Send(void) {
 	const unsigned int framelen = len < MIN_FRAME ? MIN_FRAME : len;
 
 	/* A card sends one packet after the other. The driver waits until it can give this one to the card. */
-	while (upcall == IDLE && PIC_FullIndex() < tx_busy_until) CALLBACK_Idle();
+	while (upcall == IDLE && CALLBACK_IdleUntil(tx_busy_until));
 
 	if (!NE2K_SendPacket(frame,framelen)) {
 		stats.errors_out++;

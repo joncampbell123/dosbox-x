@@ -3393,12 +3393,15 @@ static const char * const savestate_devices[] = {
 	"PRN",
 	"AUX",
 	"EMMXXXX0", /* raiden needs this */
-	"CLOCK$"
+	"CLOCK$",
+	"MVPROAS", /* the built-in Pro AudioSpectrum driver, pasdrv.cpp */
+	"COM1", "COM2", "COM3", "COM4", "LPT2", "LPT3" /* no room for more: FEh and FFh have other meanings */
 };
 static const uint8_t savestate_device_count = (uint8_t)(sizeof(savestate_devices) / sizeof(savestate_devices[0]));
 static const uint8_t savestate_device_first = 0xf0;
 
 static DOS_File *OpenSaveStateDevice( const char *name ) {
+	DOS_FindDevice( name ); /* a device driver of the guest is only in Devices[] after a program has opened it */
 	for( unsigned int i=0; i<DOS_DEVICES; i++ ) {
 		if( Devices[i] == NULL || !Devices[i]->IsName( name ) ) continue;
 		if( Devices[i]->GetInformation() & DeviceInfoFlags::ExternalDevice )
@@ -3874,6 +3877,8 @@ void POD_Load_DOS_Files( std::istream& stream )
                         mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, mediaid);
                         clist.push_back(lcv);
                     }
+                    else
+                        LOG_MSG("Error: Cannot restore drive %c: from CD image %s\n", 'A'+lcv, dinfo+9);
                 } else if (!strncmp(dinfo,"fatDrive ",9)) {
 #if !defined(OSFREE)
                     fatDrive* newDrive = NULL;
@@ -3908,11 +3913,12 @@ void POD_Load_DOS_Files( std::istream& stream )
                         DOS_EnableDriveMenu('A'+lcv);
                         mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, opts.mediaid);
                     } else if ((!opts.mounttype || opts.mounttype==3) && *(dinfo+9))
-                        LOG_MSG("Error: Cannot restore drive from image file %s\n", dinfo+9);
+                        LOG_MSG("Error: Cannot restore drive %c: from image file %s\n", 'A'+lcv, dinfo+9);
 #endif
                 }
             }
 			if( Drives[lcv] ) Drives[lcv]->LoadState(stream);
+			else DOS_Drive::SkipState(stream); /* its image is gone */
 		}
 
 		//Alien Carnage - game creates and unlinks temp files
@@ -4022,6 +4028,8 @@ void POD_Load_DOS_Files( std::istream& stream )
                     mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, mediaid);
                     clist.push_back(lcv);
                 }
+                else
+                    LOG_MSG("Error: Cannot restore drive %c: from CD image %s\n", 'A'+lcv, dinfo+9);
             }
         }
     }

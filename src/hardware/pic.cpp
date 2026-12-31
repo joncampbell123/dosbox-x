@@ -28,6 +28,7 @@
 #include "pic.h"
 #include "pci_bus.h"
 #include "apic.h"
+#include "hpet.h"
 #include "timer.h"
 #include "setup.h"
 #include "control.h"
@@ -653,6 +654,28 @@ void PIC_runIRQs(void) {
     if (GCC_UNLIKELY(apic_present) && APIC_HasInterrupt()) PIC_IRQCheck = 1;
 }
 
+bool CPU_IsTrapDecoder(void); /* cpu.cpp */
+
+bool PIC_CanDeliverIRQ(const Bitu irq) {
+    if (PIC_IRQ_hax[irq] != 0 || (apic_present && !APIC_PICConnected())) return false;
+    if (CPU_IsTrapDecoder() || !CPU_InterruptFlag()) return false;
+
+    const auto ready = [](const PIC_Controller &pic,const unsigned int n) {
+        return ((pic.irr & pic.imrr & pic.isrr) & (1u << n)) != 0 && (pic.special || n < pic.active_irq);
+    };
+    if (irq < 8) return ready(master,(unsigned int)irq);
+    return enable_slave_pic && ready(slave,(unsigned int)irq - 8u) && ready(master,(unsigned int)master_cascade_irq);
+}
+
+/* A write to this port on a PC/AT lowers IRQ 13, which the FPU raises for an exception without
+ * CR0.NE. The handler does this first, FNCLEX may come much later. */
+static void write_fpu_busy(Bitu port,Bitu val,Bitu iolen) {
+    (void)port;//UNUSED
+    (void)val;//UNUSED
+    (void)iolen;//UNUSED
+    PIC_DeActivateIRQ(13);
+}
+
 void PIC_SetIRQMask(Bitu irq, bool masked) {
     Bitu t = irq>7 ? (irq - 8): irq;
     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
@@ -981,8 +1004,9 @@ void TIMER_AddTick(void) {
     CPU_CycleLeft += CPU_CycleMax + CPU_Cycles;
     CPU_Cycles = 0;
 
-    /* timeout */
-    if (time_limit_ms != 0 && PIC_Ticks >= time_limit_ms)
+    /* timeout (-time-limit), in emulated time. Not PIC_Ticks: a reset of the guest and loading a save state change that. */
+    static uint64_t time_limit_ticks = 0;
+    if (time_limit_ms != 0 && ++time_limit_ticks >= time_limit_ms)
         throw int(1);
 
     /* Go through the list of scheduled events and lower their index with 1000 */
@@ -1011,6 +1035,7 @@ static IO_WriteHandleObject PCXT_NMI_WriteHandler;
 
 static IO_ReadHandleObject ReadHandler[4];
 static IO_WriteHandleObject WriteHandler[4];
+static IO_WriteHandleObject FPUBusy_WriteHandler;
 
 static IO_ReadHandleObject ELCR_ReadHandler[2];
 static IO_WriteHandleObject ELCR_WriteHandler[2];
@@ -1057,6 +1082,7 @@ void PIC_Reset(Section *sec) {
     WriteHandler[2].Uninstall();
     WriteHandler[3].Uninstall();
     PCXT_NMI_WriteHandler.Uninstall();
+    FPUBusy_WriteHandler.Uninstall();
     for (unsigned int i=0;i < 2;i++) {
         ELCR_ReadHandler[i].Uninstall();
         ELCR_WriteHandler[i].Uninstall();
@@ -1110,7 +1136,8 @@ void PIC_Reset(Section *sec) {
     else
         master_cascade_irq = -1;
 
-    APIC_PowerOff(); /* until the BIOS starts */
+    HPET_PowerOff(); /* until the BIOS starts, as the APIC */
+    APIC_PowerOff();
 
     // LOG
     LOG(LOG_MISC,LOG_DEBUG)("PIC_Reset(): reinitializing PIC controller (cascade=%d)",master_cascade_irq);
@@ -1204,6 +1231,9 @@ void PIC_Reset(Section *sec) {
     else if (!IS_PC98_ARCH && enable_pc_xt_nmi_mask) {
         PCXT_NMI_WriteHandler.Install(0xa0,pc_xt_nmi_write,IO_MB);
     }
+
+    if (enable_slave_pic && !IS_PC98_ARCH)
+        FPUBusy_WriteHandler.Install(0xf0,write_fpu_busy,IO_MB);
 
     have_elcr = enable_slave_pic && !IS_PC98_ARCH && pcibus_enable;
     if (have_elcr) {
@@ -1340,6 +1370,10 @@ extern void *USB_Event_PIC_Event;						// usb.cpp
 extern void *RTL8139_TxEvent_PIC_Event;					// rtl8139.cpp
 extern void *RTL8139_RxEvent_PIC_Event;					// rtl8139.cpp
 extern void *RTL8139_TimerEvent_PIC_Event;				// rtl8139.cpp
+extern void *PAS_YM3802TimerEvent_PIC_Event;				// pas.cpp
+extern void *PAS_SampleEvent_PIC_Event;					// pas.cpp
+extern void *HPET_TimerEvent_PIC_Event;					// hpet.cpp
+extern void *SB16_DuplexEvent_PIC_Event;				// sblaster.cpp
 void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
@@ -1397,6 +1431,10 @@ const void *pic_state_event_table[] = {
 	RTL8139_TxEvent_PIC_Event,		// network card (rtl8139.cpp)
 	RTL8139_RxEvent_PIC_Event,
 	RTL8139_TimerEvent_PIC_Event,
+	PAS_YM3802TimerEvent_PIC_Event,	// MIDI chip of the Pro AudioSpectrum (pas.cpp)
+	HPET_TimerEvent_PIC_Event,		// High Precision Event Timer (hpet.cpp)
+	SB16_DuplexEvent_PIC_Event,		// full duplex recording of the Sound Blaster 16 (sblaster.cpp)
+	PAS_SampleEvent_PIC_Event,		// sample interrupt of the Pro AudioSpectrum without DMA (pas.cpp)
 };
 
 

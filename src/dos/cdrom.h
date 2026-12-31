@@ -97,6 +97,11 @@ inline constexpr T1 ceil_udivide(const T1 x, const T2 y) noexcept {
 
 extern int CDROM_GetMountType(const char* path, int forceCD);
 
+//! \brief Make up a whole sector (RAW_SECTOR_SIZE bytes: sync, header, EDC, ECC) from its 2048 bytes of user data (ide.cpp)
+void CDROM_EncodeSector(uint8_t *raw, unsigned long lba, const uint8_t *data, bool mode2);
+//! \brief Make up the 16 bytes of sync and header of a data sector (ide.cpp)
+void CDROM_SectorHeader(uint8_t *raw, unsigned long lba, uint8_t mode);
+
 //! \brief Base CD-ROM interface class
 //!
 //! \brief This provides the base C++ class for a CD-ROM interface in CD-ROM emulation
@@ -308,6 +313,7 @@ private:
 		virtual void setAudioPosition(uint32_t pos) = 0;
 		const uint16_t chunkSize = 0;
 		uint32_t audio_pos = UINT32_MAX; // last position when playing audio
+		uint32_t audio_skip = 0; // subchannel data after each sector when playing audio (binary files)
 	};
 
     //! \brief Binary file reader for the image
@@ -330,6 +336,33 @@ private:
 		void setAudioPosition(uint32_t pos) override { audio_pos = pos; }
 	private:
 		std::ifstream   *file;
+	};
+
+	//! \brief Several files that are one image, one after the other
+	class SplitFile : public TrackFile {
+	public:
+		SplitFile       (const std::vector<std::string> &names, bool &error);
+		~SplitFile      ();
+
+		SplitFile       () = delete;
+		SplitFile       (const SplitFile&) = delete; // prevent copying
+		SplitFile&      operator= (const SplitFile&) = delete; // prevent assignment
+
+		bool            read(uint8_t *buffer,int64_t offset, int count) override;
+		bool            seek(int64_t offset) override { return offset >= 0 && offset <= length; }
+		uint16_t          decode(uint8_t *buffer) override;
+		uint16_t          getEndian() override { return parts[0].file->getEndian(); }
+		uint32_t          getRate() override { return 44100; }
+		uint8_t           getChannels() override { return 2; }
+		int64_t           getLength() override { return length; }
+		void setAudioPosition(uint32_t pos) override { audio_pos = pos; }
+	private:
+		struct Part {
+			BinaryFile *file;
+			int64_t start, length;
+		};
+		std::vector<Part> parts;
+		int64_t length = 0;
 	};
 
 	class AudioFile : public TrackFile {
@@ -385,8 +418,6 @@ private:
               std::thread* hunk_thread       = nullptr; // used for prefetch
               bool         hunk_thread_error = true;
 #endif
-    public:
-              bool         skip_sync         = false;   // this will fail if a CHD contains 2048 and 2352 sector tracks
      };
 
 public:
@@ -397,11 +428,15 @@ public:
         uint32_t start;  // sector number where track starts
         uint32_t length;
         uint32_t skip;
-		int sectorSize;
+		int sectorSize;  // distance from one sector to the next in the file
         uint32_t pregap; // sector number where pregap starts
 		bool mode2;
 		TrackFile *file;
 		int session = 1; // multisession discs: the session the track is in (1-based)
+		int dataSize = 0; // what is stored of a sector, if it is not sectorSize (CHD, subchannel data)
+		bool swapped = false; // big endian audio samples (CHD)
+		uint32_t generated = 0; // how many sectors from pregap on are not in the file
+		int Stored(void) const { return dataSize != 0 ? dataSize : (sectorSize == 2448 ? 2352 : sectorSize); }
 	};
     //! \brief Constructor, with parameter for subunit
 	CDROM_Interface_Image           (uint8_t subUnit);
@@ -472,6 +507,13 @@ private:
 	bool  LoadCueSheet(const char *cuefile);
 	bool  LoadChdFile(const char* chdfile);
 	bool  LoadCloneCDSheet(const char *cuefile);
+	bool  LoadMdsFile(const char *path, bool &refused);
+	static bool FileExists(const std::string &name);
+	static TrackFile* OpenImage(const std::vector<std::string> &names);
+	static std::vector<std::vector<std::string>> FindMdfParts(const std::string &name);
+	bool  DetectSectorType(Track &track) const;
+	void  LogIfPartMissing(const char *path);
+	bool  LoadMdsTracks(const std::vector<uint8_t> &mds, const std::string &mdsname, const std::string &mdfname, bool &refused);
 	bool  GetRealFileName(std::string& filename, std::string& pathname) const;
 	bool  GetCueKeyword(std::string &keyword, std::istream &in) const;
 	bool  GetCueFrame(int &frames, std::istream &in) const;

@@ -53,6 +53,7 @@
 #define CPU_ARCHTYPE_PENTIUMII			0x65
 #define CPU_ARCHTYPE_PENTIUMIII			0x6A
 #define CPU_ARCHTYPE_PENTIUM4			0x6F
+#define CPU_ARCHTYPE_COREI7			0x7D	/* Intel Core i7 (Nehalem): 64-bit mode, SSE up to SSE4.2 */
 #define CPU_ARCHTYPE_OPTERON			0x7F	/* AMD Opteron (K8): SSE2, 3DNow! with its extensions, SYSCALL, NX */
 
 #define FPU_ARCHTYPE_8087			0x00
@@ -134,6 +135,25 @@ static inline bool CPU_IsK6(void) {
 
 static inline bool CPU_IsOpteron(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON;
+}
+
+static inline bool CPU_IsCoreI7(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_COREI7;
+}
+
+/* SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, and LAHF and SAHF in 64-bit mode */
+static inline bool CPU_HasSSE4(void) {
+	return CPU_IsCoreI7();
+}
+
+/* FISTTP came with SSE3 */
+static inline bool CPU_HasFISTTP(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL || CPU_HasSSE4();
+}
+
+/* the types with long mode, NX, a local APIC and the MSRs of SYSCALL and SWAPGS */
+static inline bool CPU_Is64BitType(void) {
+	return CPU_IsOpteron() || CPU_IsCoreI7();
 }
 
 /* 3DNow!, FEMMS, PREFETCH and PREFETCHW */
@@ -226,7 +246,7 @@ bool CPU_RDMSR(void);
 bool CPU_WRMSR(void);
 bool CPU_RDPMC(void);
 uint32_t CPU_GetCR4Mask(void);				/* the bits of CR4 that this CPU type has */
-uint64_t *CPU_K8_MSRPointer(const uint32_t index);	/* cputype=opteron, NULL: not one of the MSRs that are just stored */
+uint64_t *CPU_K8_MSRPointer(const uint32_t index);	/* cputype=opteron and core_i7, NULL: not one of the MSRs that are just stored */
 bool CPU_IsTrapDecoder(void);
 bool CPU_HasSYSCALL(void);
 bool CPU_SYSCALL(const uint32_t next_eip);
@@ -234,8 +254,8 @@ int CPU_SYSRET(void);
 uint64_t CPU_GetPAT(void);
 void CPU_SetPAT(const uint64_t pat);
 bool CPU_P4_OwnsMSR(const uint32_t index);
-bool CPU_K8_GetState(uint64_t (&v)[5],uint32_t &efer);
-void CPU_K8_SetState(const uint64_t (&v)[5],const uint32_t efer);
+bool CPU_K8_GetState(uint64_t (&v)[6],uint32_t &efer);
+void CPU_K8_SetState(const uint64_t (&v)[6],const uint32_t efer);
 bool CPU_K6_OwnsMSR(const uint32_t index);
 
 void CPU_Enable_SkipAutoAdjust(void);
@@ -296,6 +316,7 @@ bool CPU_STI_SliceEnd(bool if_before);
 bool CPU_IsHLTed(void);
 
 bool CPU_IO_Exception(Bitu port,Bitu size);
+bool CPU_IO_IsTrapped(Bitu port,Bitu size);
 
 void CPU_ENTER(bool use32,Bitu bytes,Bitu level);
 void init_vm86_fake_io();
@@ -369,6 +390,9 @@ bool MMX_CoprocessorException(void);
 #define EXCEPTION_PF			14u
 #define EXCEPTION_MF			16u
 #define EXCEPTION_XM			19u
+/* No exception of the CPU: an x87 instruction waits for IRQ 13 (FPU_NumericException()), and
+ * CPU_Exception() delivers the interrupt instead. The instruction runs again after it */
+#define EXCEPTION_FPU_IRQ		0x20u
 
 /* MXCSR bits that LDMXCSR and FXRSTOR accept (no DAZ, as on the Pentium III), others #GP.
  * With the KVM core, which runs the guest on an emulated core now and then, the host CPU's
@@ -790,12 +814,12 @@ static INLINE bool CPU_SSE(void) {
 
 // SSE2 instructions: SSE plus the "enable sse2" option, or a Pentium 4
 static INLINE bool CPU_SSE2(void) {
-	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsOpteron()) && CPU_SSE();
+	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_Is64BitType()) && CPU_SSE();
 }
 
 // the CPU has SSE2, whether CR4 enables it or not (for the debugger's disassembler)
 static INLINE bool CPU_HasSSE2(void) {
-	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsOpteron() || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_Is64BitType() || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
 }
 
 // SSE exceptions enabled by bit 10
@@ -849,6 +873,7 @@ extern dyncore_flags_t      dyncore_flags;
 extern dyncore_method_t     dyncore_method;
 
 int64_t CPU_RDTSC();
+uint32_t CPU_TSC_AUX(void); /* what RDTSCP has in ECX */
 void RDTSC_rebase();
 void EnterMMX(void);
 

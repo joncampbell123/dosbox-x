@@ -323,6 +323,7 @@ static const char *def_menu_cpu_type[] =
     "cputype_pentium_iii",
     "cputype_pentium_4",
     "cputype_opteron",
+    "cputype_core_i7",
     "--",
     "cputype_experimental",
     NULL
@@ -720,8 +721,21 @@ static const char *def_menu_sound[] =
     "sb_info",
     "midi_info",
     "--",
+    "rec_microphone",
+    "RecordingSourceMenu",
+    "--",
     "mixer_mute",
     "mixer_swapstereo",
+    NULL
+};
+
+/* recording source menu ("RecordingSourceMenu") */
+static const char *def_menu_recording_source[] =
+{
+    "rec_source_silence",
+    "rec_source_hiss",
+    "rec_source_1khz",
+    "rec_source_microphone",
     NULL
 };
 
@@ -1899,6 +1913,9 @@ void ConstructMenu(void) {
     /* sound menu */
     ConstructSubMenu(mainMenu.get_item("SoundMenu").get_master_id(), def_menu_sound);
 
+    /* recording source menu */
+    ConstructSubMenu(mainMenu.get_item("RecordingSourceMenu").get_master_id(), def_menu_recording_source);
+
     /* DOS menu */
     ConstructSubMenu(mainMenu.get_item("DOSMenu").get_master_id(), def_menu_dos);
 
@@ -1953,26 +1970,19 @@ void ConstructMenu(void) {
 
     {
         const DOSBoxMenu::item_handle_t drvMenuID = mainMenu.get_item("DriveMenu").get_master_id();
-        char name[128];
 
-        /* Additional menus for IDE-only device mounts */
-        for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++) {
-            for (unsigned int ms=0;ms < 2;ms++) {
-                sprintf(name,"IDEDrive%u%c",ide+1,ms?'s':'m');
-                const DOSBoxMenu::item &nitem = mainMenu.get_item(name);
+        /* CD-ROM drives without a drive letter */
+        for (const auto &place : IDE_MenuPlaces()) {
+            const DOSBoxMenu::item_handle_t id = mainMenu.get_item(place.name).get_master_id();
 
-                for (size_t i=0;drive_opts[i][0] != NULL;i++) {
-                    const std::string sname = std::string(name) + "_" + drive_opts[i][0];
+            for (size_t i=0;drive_opts[i][0] != NULL;i++) {
+                const std::string sname = place.name + "_" + drive_opts[i][0];
 
-                    if (mainMenu.item_exists(sname)) {
-                        mainMenu.displaylist_append(
-                            nitem.get_master_id(),
-                            mainMenu.get_item_id_by_name(sname));
-                    }
-                }
-
-                mainMenu.displaylist_append(drvMenuID,nitem.get_master_id());
+                if (mainMenu.item_exists(sname))
+                    mainMenu.displaylist_append(id,mainMenu.get_item_id_by_name(sname));
             }
+
+            mainMenu.displaylist_append(drvMenuID,id);
         }
     }
 

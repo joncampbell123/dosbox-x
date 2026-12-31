@@ -23,7 +23,7 @@ void FlatCode(const uint16_t sel,const unsigned int cpl,const bool l) {
 	c.s = c.present = c.g = 1; c.l = l; c.db = !l;
 }
 void Syscall() {
-	if (!(*msr.efer & EFER_SCE)) Fault(EXCEPTION_UD);
+	if (!(*msr.efer & EFER_SCE) || (CPU_IsCoreI7() && !m.l64)) Fault(EXCEPTION_UD);
 	const uint64_t f = Flags();
 	R()[RCX] = NextIP();
 	R()[11] = f & ~(uint64_t)FLAG_RF;
@@ -39,7 +39,7 @@ void Syscall() {
 	SetFlags(f & ~(*msr.sfmask & 0xFFFFFFFFu) & ~(uint64_t)FLAG_RF);
 }
 void Sysret() {
-	if (!(*msr.efer & EFER_SCE)) Fault(EXCEPTION_UD);
+	if (!(*msr.efer & EFER_SCE) || (CPU_IsCoreI7() && !m.l64)) Fault(EXCEPTION_UD);
 	Ring0();
 	const uint16_t sel = (uint16_t)(*msr.star >> 48u);
 	const bool to64 = m.pre.os == 8;
@@ -51,6 +51,42 @@ void Sysret() {
 	SetFlags(R()[11] & ~(uint64_t)(FLAG_RF | FLAG_VM));
 	CheckIRQ();
 	if (cpu_long.rflags & FLAG_TF) RaiseDebug(0x4000); /* directly after it, not after the next instruction */
+}
+
+/* SYSENTER and SYSEXIT: only Intel's CPUs have them in long mode */
+void FlatStack(const uint16_t sel,const unsigned int cpl) {
+	CPU_LongSegment &s = cpu_long.seg[ss];
+	memset(&s,0,sizeof(s));
+	s.selector = sel; s.limit = 0xFFFFFFFFu; s.type = 3; s.dpl = (uint8_t)cpl; s.s = s.present = s.g = s.db = 1;
+}
+void Sysenter() {
+	if (!CPU_IsCoreI7() || !enable_syscall) Fault(EXCEPTION_UD);
+	if ((cpu_sep_cs & 0xFFFCu) == 0) Fault(EXCEPTION_GP);
+	const uint16_t sel = cpu_sep_cs & 0xFFFCu;
+	const uint64_t f = Flags() & ~(uint64_t)(FLAG_VM | FLAG_IF | FLAG_RF);
+	FlatCode(sel,0,true);
+	FlatStack((uint16_t)(sel + 8u),0);
+	SetCPL(0);
+	UpdateMode();
+	R()[RSP] = cpu_long.sysenter_esp;
+	cpu_long.rip = cpu_long.sysenter_eip;
+	SetFlags(f);
+}
+void Sysexit() {
+	if (!CPU_IsCoreI7() || !enable_syscall) Fault(EXCEPTION_UD);
+	Ring0();
+	if ((cpu_sep_cs & 0xFFFCu) == 0) Fault(EXCEPTION_GP);
+	const bool to64 = m.pre.os == 8;
+	const uint64_t ip = to64 ? R()[RDX] : (uint32_t)R()[RDX],sp = to64 ? R()[RCX] : (uint32_t)R()[RCX];
+	if (!Canonical(ip) || !Canonical(sp)) Fault(EXCEPTION_GP);
+	const uint16_t sel = (uint16_t)(((cpu_sep_cs & 0xFFFCu) + (to64 ? 32u : 16u)) | 3u);
+	FlatCode(sel,3,to64);
+	FlatStack((uint16_t)(sel + 8u),3);
+	SetCPL(3);
+	UpdateMode();
+	R()[RSP] = sp;
+	cpu_long.rip = ip;
+	CheckIRQ();
 }
 
 /* the target of a far JMP, CALL or RET */
@@ -378,7 +414,10 @@ void WriteMSR() {
 	if ((index >= 0xC0000100u && index <= 0xC0000102u) || index == 0xC0000082u || index == 0xC0000083u) {
 		if (!Canonical(v)) Fault(EXCEPTION_GP);
 	}
-	if (index == 0x175 || index == 0x176) v = (uint32_t)v; /* AMD's CPUs have only these bits, SYSENTER is not for long mode */
+	if (index == 0x175 || index == 0x176) {
+		if (!CPU_IsCoreI7()) v = (uint32_t)v; /* AMD's CPUs have only these bits, SYSENTER is not for long mode */
+		else if (!Canonical(v)) Fault(EXCEPTION_GP);
+	}
 	if (uint64_t *p = LongMSR(index)) {
 		*p = v;
 		UpdateMode();
@@ -432,6 +471,12 @@ void Group7() { /* 0F 01 */
 			Ring0();
 			std::swap(cpu_long.seg[gs].base,*msr.kernel_gs);
 			m.base[gs] = cpu_long.seg[gs].base;
+			return;
+		}
+		if (m.modrm == 0xF9 && CPU_HasSSE4()) { /* RDTSCP */
+			if ((cpu_long.cr4 & 4u) && m.cpl != 0) Fault(EXCEPTION_GP);
+			const uint64_t t = (uint64_t)CPU_RDTSC();
+			SetReg(RAX,(uint32_t)t); SetReg(RDX,(uint32_t)(t >> 32u)); SetReg(RCX,CPU_TSC_AUX());
 			return;
 		}
 		Fault(EXCEPTION_UD);

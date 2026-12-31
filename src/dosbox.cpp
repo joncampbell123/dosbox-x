@@ -437,6 +437,50 @@ static Uint32 SDL_ticks_last = 0,SDL_ticks_next = 0;
 extern bool pc88_running;	/* pc88_dosbox.cpp */
 Bits PC88_Run(void);
 
+/* see dosbox.h: how many DOSBOX_RunMachine() are on the host's stack, and how many of them are no nested calls */
+static unsigned int run_depth = 0, run_program_depth = 1;
+static std::vector<void (*)(void)> settle_calls;
+static uint32_t settle_since = 0;
+
+bool DOSBOX_InNestedCall(void) {
+    return run_depth > run_program_depth;
+}
+
+unsigned int DOSBOX_NestedCalls(void) {
+    return DOSBOX_InNestedCall() ? run_depth - run_program_depth : 0;
+}
+
+bool DOSBOX_ProgramRuns(void) {
+    return run_program_depth > 1;
+}
+
+DOSBOX_ProgramLevel::DOSBOX_ProgramLevel() : before(run_program_depth) { run_program_depth = run_depth + 1; }
+DOSBOX_ProgramLevel::~DOSBOX_ProgramLevel() { run_program_depth = before; }
+
+bool DOSBOX_CanSaveState(void) {
+    bool DOS_InputCallWaits(void);
+    return !DOSBOX_InNestedCall() || DOS_InputCallWaits();
+}
+
+struct LeaveNestedCalls {}; /* the exception */
+static bool leave_nested_calls = false;
+
+bool DOSBOX_LeaveNestedCalls(void) {
+    if (!DOSBOX_InNestedCall()) return true;
+    if (cpu_generated_nested != 0) return false; /* no exception can pass generated code */
+    leave_nested_calls = true;
+    return true;
+}
+
+/* false if there is nothing to do yet */
+static bool DOSBOX_RunSettled(void) {
+    if (!DOSBOX_CanSaveState() && GetTicks() - settle_since < 1000) return false;
+    std::vector<void (*)(void)> calls;
+    calls.swap(settle_calls);
+    for (auto fn : calls) (*fn)();
+    return true;
+}
+
 static Bitu Normal_Loop(void) {
     bool saved_allow = dosbox_allow_nonrecursive_page_fault;
     const bool nested_fault = PAGING_NestedFaults() != 0; /* this loop runs a page fault handler */
@@ -514,6 +558,10 @@ static Bitu Normal_Loop(void) {
 
                     last_callback = p_last_callback;
 
+                    /* returning 0: the loop function may be another one now */
+                    if (GCC_UNLIKELY(!settle_calls.empty()) && blah == 0 && DOSBOX_RunSettled())
+                        return 0;
+
 #ifdef DEBUG_CYCLE_OVERRUN_CALLBACK
                     {
                         extern char* CallBack_Description[CB_MAX];
@@ -535,6 +583,8 @@ static Bitu Normal_Loop(void) {
 #endif
             } else {
                 GFX_Events();
+                if (GCC_UNLIKELY(!settle_calls.empty()) && DOSBOX_RunSettled())
+                    return 0;
                 if (DOSBox_Paused() == false && ticksRemain > 0) {
                     TIMER_AddTick();
                     ticksRemain--;
@@ -761,8 +811,25 @@ void DOSBOX_SetNormalLoop() {
 volatile int runmachine_recursion = 0;
 #endif
 
+void DOSBOX_QueueSettled(void (*fn)(void)) {
+    if (settle_calls.empty()) settle_since = GetTicks();
+    settle_calls.push_back(fn);
+}
+
+void DOSBOX_WhenSettled(void (*fn)(void)) {
+    if (loop != Normal_Loop || DOSBOX_CanSaveState() || DOSBox_Paused()) {
+        (*fn)();
+        return;
+    }
+    DOSBOX_QueueSettled(fn);
+}
+
 void DOSBOX_RunMachine(void){
     Bitu ret;
+    struct Depth { /* also when an exception leaves the loop */
+        Depth() { run_depth++; }
+        ~Depth() { run_depth--; }
+    } depth;
 #if defined(C_DEBUG) && defined(C_DOSBOX_AGENT)
     dosbox_agent::AGENT_BridgeAttachToCurrentThread();
 #endif
@@ -775,8 +842,22 @@ void DOSBOX_RunMachine(void){
         LOG_MSG("RunMachine recursion");
 #endif
 
+    const bool allow = dosbox_allow_nonrecursive_page_fault;
     do {
-        ret=(*loop)();
+        try {
+            if (GCC_UNLIKELY(leave_nested_calls)) {
+                if (DOSBOX_InNestedCall()) throw LeaveNestedCalls();
+                leave_nested_calls = false;
+            }
+            ret=(*loop)();
+        }
+        catch (const LeaveNestedCalls&) {
+            if (DOSBOX_InNestedCall()) throw;
+            leave_nested_calls = false;
+            dosbox_allow_nonrecursive_page_fault = allow;
+            last_callback = 0;
+            ret = 0;
+        }
     } while (!ret);
 
 #ifdef DEBUG_RECURSION
@@ -1553,7 +1634,7 @@ void DOSBOX_SetupConfigSections(void) {
     const char* controllertypes[] = { "auto", "at", "xt", "pcjr", "pc98", nullptr }; // Future work: Tandy(?) and USB
     const char* auxdevices[] = {"none","2button","3button","intellimouse","intellimouse45",nullptr};
     const char* nxopts[] = { "auto", "true", "false", "1", "0", nullptr };
-    const char* cputype_values[] = {"auto", "8086", "8086_prefetch", "v20", "v30", "80186", "80186_prefetch", "286", "286_prefetch", "386", "386_prefetch", "486old", "486old_prefetch", "486", "486_prefetch", "pentium", "pentium_mmx", "k6", "k6_2", "ppro_slow", "pentium_ii", "pentium_iii", "pentium_4", "opteron", "experimental", nullptr };
+    const char* cputype_values[] = {"auto", "8086", "8086_prefetch", "v20", "v30", "80186", "80186_prefetch", "286", "286_prefetch", "386", "386_prefetch", "486old", "486old_prefetch", "486", "486_prefetch", "pentium", "pentium_mmx", "k6", "k6_2", "ppro_slow", "pentium_ii", "pentium_iii", "pentium_4", "opteron", "core_i7", "experimental", nullptr };
     const char* rates[] = {  "49716", "48000", "44100", "32000","22050", "16000", "11025", "8000", nullptr };
     const char* pcrates[] = {  "65536", "49716", "48000", "44100", "32000","22050", "16000", "11025", "8000", nullptr };
 #if C_FLUIDSYNTH || defined(WIN32) && !defined(HX_DOS)
@@ -1613,6 +1694,8 @@ void DOSBOX_SetupConfigSections(void) {
     const char* irqsgus[] = { "5", "3", "7", "9", "10", "11", "12", nullptr };
     const char* irqssb[] = { "7", "5", "3", "9", "10", "11", "12", "0", "-1", nullptr };
     const char* dmasgus[] = { "3", "0", "1", "5", "6", "7", nullptr };
+    const char* irqspas[] = { "auto", "2", "3", "4", "5", "6", "7", "9", "10", "11", "12", "14", "15", nullptr };
+    const char* dmaspas[] = { "auto", "0", "1", "2", "3", "5", "6", "7", nullptr };
     const char* dmassb[] = { "1", "5", "0", "3", "6", "7", "-1", nullptr };
     const char* oplemus[] = { "default", "compat", "fast", "nuked", "mame", "opl2board", "opl3duoboard", "retrowave_opl3", "esfmu", "cqm", nullptr};
     const char *qualityno[] = { "0", "1", "2", "3", nullptr };
@@ -1628,10 +1711,11 @@ void DOSBOX_SetupConfigSections(void) {
     const char* pc98rs232cboards[] = { "none", "pc-9861k", "pc-9801-101", nullptr };
     const char* aspectmodes[] = { "false", "true", "0", "1", "yes", "no", "nearest", "bilinear", nullptr };
     const char *vga_ac_mapping_settings[] = { "", "auto", "4x4", "4low", "first16", nullptr };
+    const char* fpu_precision_settings[] = { "auto", "double", "extended", nullptr };
     const char* fpu_settings[] = { "true", "false", "1", "0", "auto", "8087", "287", "387", nullptr };
     const char* sb_recording_sources[] = { "silence", "hiss", "1khz tone", "microphone", nullptr };
     const char* int10usevp[] = { "auto", "true", "false", "1", "0", nullptr };
-    const char* irqwss[] = {"5", "7", "9", "10", "11", "12", "14", "15", nullptr};
+    const char* irqwss[] = {"3", "5", "6", "7", "9", "10", "11", "12", "14", "15", nullptr};
     const char* dmawss[] = {"0", "1", "3", nullptr};
 
     const char* hostkeys[] = {
@@ -1910,9 +1994,9 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool = secprop->Add_bool("keyboard hook", Property::Changeable::Always, false);
     Pbool->Set_help("Use keyboard hook (currently only on Windows) to catch special keys and synchronize the keyboard LEDs with the host.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pbool = secprop->Add_bool("weitek",Property::Changeable::WhenIdle,false);
-    Pbool->Set_help("If set, emulate the Weitek coprocessor. This option only has effect if cputype=386 or cputype=486.");
+    Pbool->Set_help("If set, emulate a Weitek Abacus floating point coprocessor at the memory address C0000000h: the WTL 3167 if cputype is a 386,\n"
+                    "the WTL 4167 if it is a 486. This option has no effect with other CPU types. Only programs written for it use it.");
 
     Pbool = secprop->Add_bool("bochs debug port e9",Property::Changeable::WhenIdle,false);
     Pbool->Set_help("If set, emulate Bochs debug port E9h. ASCII text written to this I/O port is assumed to be debug output, and logged.");
@@ -2132,15 +2216,14 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->SetMinMax(-1,100000);
     Pint->Set_help( "I/O delay for 32-bit transfers. -1 to use default, 0 to disable.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pstring = secprop->Add_string("acpi", Property::Changeable::OnlyAtStart,"off");
     Pstring->Set_values(acpisettings);
-    Pstring->Set_help("ACPI emulation, and what version of the specification to follow. Versions after 2.0c are not implemented yet and leave ACPI off.\n"
-            "WARNING: This option is very experimental at this time and should not be enabled unless you're willing to accept the consequences.\n"
-            "         Intended for use with ACPI-aware OSes including Linux and Windows 98/ME/2000/XP. This option will also slightly reduce available\n"
-            "         system memory to make room for the ACPI tables, just as real BIOSes do, and reserve an IRQ for ACPI functions.\n"
-            "         Choose the setting before you install Windows and keep it: Windows 2000/XP may not boot anymore when ACPI is turned on or\n"
-            "         off later. See also the \"bios date\" option.");
+    Pstring->Set_help("ACPI emulation, and what version of the specification to follow. For Linux and Windows 98 or later. Not used for PC-98.\n"
+            "1.0b or 2.0 is a good choice for Windows 98 to XP, 2.0 or later for Windows Vista and later, and Linux.\n"
+            "Choose the setting before you install Windows and keep it: Windows 2000/XP may not boot anymore when ACPI is turned on or\n"
+            "off later. See also the \"bios date\" option.\n"
+            "This option slightly reduces the available system memory to make room for the ACPI tables, just as real BIOSes do, and\n"
+            "reserves an IRQ for ACPI functions (see \"acpi sci irq\").");
 
     Pstring = secprop->Add_string("bios date", Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_help("Date of the system BIOS that the guest sees at F000:FFF5, as MM/DD/YY. Not used for PC-98.\n"
@@ -2149,22 +2232,34 @@ void DOSBOX_SetupConfigSections(void) {
             "Windows XP ignores the PCI bus if the date is 01/01/92. With a later date and acpi=off it needs the \"pci isa bridge\" option\n"
             "to find the disk and the keyboard, unless the PCI bus is disabled.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
+    Pbool = secprop->Add_bool("hpet", Property::Changeable::OnlyAtStart,false);
+    Pbool->Set_help("Emulate a High Precision Event Timer (HPET) at address FED00000h, with three timers. The guest finds it in the ACPI tables, so it\n"
+            "needs ACPI (see \"acpi\"). Windows Vista and later, and Linux, can use it as their clock and for their timer interrupts.\n"
+            "Windows 10 starts faster with it on core=kvm. Reading the time is not faster than with the ACPI timer: the fastest clock of\n"
+            "Windows 10 is the time stamp counter with cputype=core_i7.");
+
+    Pstring = secprop->Add_string("smbios", Property::Changeable::OnlyAtStart,"auto");
+    Pstring->Set_values(truefalseautoopt);
+    Pstring->Set_help("SMBIOS (DMI) tables in the BIOS, which tell the guest about the machine: maker, model, CPU and memory.\n"
+            "auto has them when ACPI is enabled. Windows 10 cannot be installed without them. Not used for PC-98.");
+
     Pstring = secprop->Add_string("acpi rsd ptr location", Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_values(acpi_rsd_ptr_settings);
-    Pstring->Set_help("Where to store the Root System Description Pointer structure. You can have it stored in the ROM BIOS area, or the Extended Bios Data Area.");
+    Pstring->Set_help("Where to store the Root System Description Pointer structure. You can have it stored in the ROM BIOS area (auto), or the Extended Bios Data Area.\n"
+            "The latter takes 1KB of conventional memory.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pint = secprop->Add_int("acpi sci irq", Property::Changeable::WhenIdle,-1);
-    Pint->Set_help("IRQ to assign as ACPI system control interrupt. set to -1 to automatically assign.");
+    Pint->Set_help("IRQ to assign as ACPI system control interrupt: 9, 10 or 11. set to -1 to automatically assign (9).\n"
+            "PCI devices can share it, but do not use the IRQ of an ISA card. Choose the setting before you install Windows and keep it.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Phex = secprop->Add_hex("acpi iobase",Property::Changeable::WhenIdle,0);
-    Phex->Set_help("I/O port base for the ACPI device Power Management registers. Set to 0 for automatic assignment.");
+    Phex->Set_help("I/O port base for the ACPI device Power Management registers. Set to 0 for automatic assignment (820).\n"
+            "It has to be a multiple of 20h from 800h on, with 0, 4, 8 or C as the third digit from the right (for example 1000, 4000 or B000),\n"
+            "because the other addresses belong to ISA cards. The registers take 30h ports.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pint = secprop->Add_int("acpi reserved size", Property::Changeable::WhenIdle,0);
-    Pint->Set_help("Amount of memory at top to reserve for ACPI structures and tables. Set to 0 for automatic assignment.");
+    Pint->Set_help("Amount of memory in KB to reserve for ACPI structures and tables, just below the end of the 4GB address space. Rounded up to a power of 2\n"
+            "from 64 to 8192. Set to 0 for automatic assignment (256).");
 
     // TODO: At some point we are going to REQUIRE the user to set this option to emulate a memsize option beyond
     //       some threshhold, say, 4GB, or probably less, in order not to grind the system to a halt if insufficient
@@ -2353,6 +2448,10 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pbool = secprop->Add_bool("enable pci bus",Property::Changeable::OnlyAtStart,true);
     Pbool->Set_help("Enable PCI bus emulation");
+
+    Pbool = secprop->Add_bool("pci bios protected mode entry point",Property::Changeable::OnlyAtStart,true);
+    Pbool->Set_help("If set, INT 1Ah AX=B101h returns the address of an entry point for 32-bit programs in EDI, as the PCI BIOS 2.0c of Intel does.\n"
+            "Later versions of the PCI BIOS do not have it. Turn it off if a program crashes when it uses the entry point.");
 
     const char *isabridge_choices[] = { "none", "piix3", "piix4", nullptr };
     Pstring = secprop->Add_string("pci isa bridge",Property::Changeable::OnlyAtStart,"none");
@@ -2567,6 +2666,12 @@ void DOSBOX_SetupConfigSections(void) {
 
     Phex = secprop->Add_hex("pc-98 fm board io port", Property::Changeable::WhenIdle,0);
     Phex->Set_help("If set, helps to determine the base I/O port of the FM board. A setting of zero means to auto-determine the port number.");
+
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->Set_help("Audio source when the guest records with the PCM part of the PC-9801-86 sound board (board86, board86c).\n"
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
+    Pstring->SetBasic(true);
 
     Pbool = secprop->Add_bool("pc-98 time stamp",Property::Changeable::WhenIdle,true);
     Pbool->Set_help("Emulate the time stamp/hardware wait I/O ports at 5Ch and 5Eh. This is recommended.");
@@ -3351,11 +3456,13 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(cores);
     Pstring->Set_help("CPU Core used in emulation. auto will switch to dynamic if available and appropriate.\n"
             "For the dynamic core, both dynamic_x86 and dynamic_rec are supported (dynamic_x86 is preferred).\n"
-            "dynamic_rec runs Windows 95/98 on 64-bit x86 and ARM hosts; on other hosts it switches to the normal core while a\n"
+            "dynamic_rec runs Windows 95/98 on x86 and 64-bit ARM hosts; on other hosts it switches to the normal core while a\n"
             "booted guest OS has paging enabled (see \"use dynamic core with paging on\").\n"
             "kvm runs guest code with hardware virtualization (Linux KVM). It is experimental and only in builds made with --enable-kvm.\n"
             "Windows 95/98 must be patched with patcher9x (https://github.com/JHRobotics/patcher9x) to run with the kvm setting: they have\n"
-            "bugs that show on modern host CPUs (a missing TLB flush, timing loops), and programs or Windows itself crash now and then without it.");
+            "bugs that show on modern host CPUs (a missing TLB flush, timing loops), and programs or Windows itself crash now and then without it.\n"
+            "Windows 95 without the patch stops with \"Windows protection error\" while it starts, unless cycles is low then: use\n"
+            "\"cycles=fixed 30000\" and set cycles to max once the desktop is there.");
     Pstring->SetBasic(true);
 
     Pstring = secprop->Add_string("callback int3 prefix",Property::Changeable::OnlyAtStart,"auto");
@@ -3385,6 +3492,16 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("Enable FPU emulation");
     Pstring->Set_values(fpu_settings);
     Pstring->SetBasic(true);
+
+    Pstring = secprop->Add_string("fpu precision",Property::Changeable::Always,"auto");
+    Pstring->Set_values(fpu_precision_settings);
+    Pstring->Set_help("Only for computers whose own FPU has no 80-bit numbers, such as those with an ARM CPU (Apple Silicon Macs,\n"
+            "Raspberry Pi), and 64-bit builds with Visual Studio: how to calculate for the x87 of the guest. On other x86\n"
+            "computers the x87 of the CPU is used, always with 80 bits, and this setting does nothing.\n"
+            "  double: With the 64-bit numbers of the host CPU. Fast, but the last digits of a result can differ from\n"
+            "    a real FPU, and the precision set by the program is not used. Enough for most games.\n"
+            "  extended: In software with 80 bits, the results of a real FPU, but slower.\n"
+            "  auto: extended on Apple Silicon Macs, where games such as Quake are hardly slower with it, else double.");
 
     Pstring = secprop->Add_string("cpuid string",Property::Changeable::Always,"");
     Pstring->Set_help("If set, changes the string returned by the CPUID instruction. Normally by default the string is 'GenuineIntel'.\n"
@@ -3461,7 +3578,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool = secprop->Add_bool("enable pae",Property::Changeable::Always,true);
     Pbool->Set_help("Emulate PAE (Physical Address Extension: CR4 bit 5, page tables with 64-bit entries and 36-bit\n"
             "physical addresses, 40-bit with opteron) and report it in CPUID, on cputype=ppro_slow, pentium_ii,\n"
-            "pentium_iii, pentium_4, opteron and experimental. Other CPU types do not have it. A guest needs it to use memory above 4GB in pages of\n"
+            "pentium_iii, pentium_4, opteron, core_i7 and experimental. Other CPU types do not have it. A guest needs it to use memory above 4GB in pages of\n"
             "4KB, see also memsize, memory file and memalias. If changed while the guest uses PAE, it goes on until\n"
             "the guest turns it off.");
 
@@ -3469,14 +3586,14 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(nxopts);
     Pstring->Set_help("Emulate the NX (no execute) bit of the page tables with PAE and report it in CPUID (80000001h EDX bit 20),\n"
             "on the CPU types that have PAE. It needs \"enable pae\" and \"enable msr\". The guest enables it with EFER.NXE\n"
-            "(MSR C0000080h). \"auto\" enables it for cputype=opteron, which has it. The real CPUs of the other types do\n"
+            "(MSR C0000080h). \"auto\" enables it for cputype=opteron and core_i7, which have it. The real CPUs of the other types do\n"
             "not, only the last ones of the Pentium 4 family.\n"
             "Windows XP SP2 and later use it for Data Execution Prevention, Windows 8 and later do not start without it.");
 
     Pstring = secprop->Add_string("enable apic",Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_values(nxopts);
     Pstring->Set_help("Emulate the local APIC of the CPU, its timer and an I/O APIC with 24 inputs, and report them in CPUID and, if ACPI\n"
-            "is enabled (see \"acpi\"), in the ACPI tables. \"auto\" enables them for cputype=opteron. \"true\" also enables them for\n"
+            "is enabled (see \"acpi\"), in the ACPI tables. \"auto\" enables them for cputype=opteron and core_i7. \"true\" also enables them for\n"
             "ppro_slow, pentium_ii, pentium_iii, pentium_4 and experimental. They need \"enable msr\" and memalias=32 or more,\n"
             "and PC-98 mode does not have them.\n"
             "64-bit Windows needs them and ACPI. 32-bit Windows 2000 and later installs another kernel or HAL if it finds them:\n"
@@ -3487,7 +3604,7 @@ void DOSBOX_SetupConfigSections(void) {
             "You must enable this option to run Windows ME because portions of the kernel rely on this instruction.");
 
     Pbool = secprop->Add_bool("enable sse2",Property::Changeable::Always,true);
-    Pbool->Set_help("Emulate SSE2 and report it in CPUID on cputype=pentium_iii and experimental. cputype=pentium_4 and opteron always\n"
+    Pbool->Set_help("Emulate SSE2 and report it in CPUID on cputype=pentium_iii and experimental. cputype=pentium_4, opteron and core_i7 always\n"
             "have it, other CPU types never. A real Pentium III does not have SSE2: disable it to emulate one exactly.\n"
             "As for SSE, the guest must set CR4.OSFXSR.");
 
@@ -3529,8 +3646,10 @@ void DOSBOX_SetupConfigSections(void) {
             "of the 8086. In PC-98 mode the BIOS and port 42h report a V30 with either of them.\n"
             "\"k6\" and \"k6_2\" are the AMD K6 and K6-2: a Pentium MMX with SYSCALL, and 3DNow! in the K6-2.\n"
             "\"opteron\" is the first AMD Opteron: SSE2, 3DNow! with its extensions, SYSCALL and NX, and the 64-bit mode.\n"
-            "In 64-bit mode an interpreter of its own runs the guest with any core setting but kvm, which needs a host with\n"
-            "that mode and is much faster.");
+            "\"core_i7\" is the first Intel Core i7, a 64-bit CPU with SSE up to SSE4.2, POPCNT and CMPXCHG16B, which\n"
+            "later 64-bit systems need.\n"
+            "In 64-bit mode core=kvm is the fastest, it needs a host with that mode. On 64-bit x86 hosts the dynamic cores\n"
+            "translate 64-bit code. With other settings, and on other hosts, a slow interpreter runs it.");
     Pstring->SetBasic(true);
 
     Pmulti_remain = secprop->Add_multiremain("cycles",Property::Changeable::Always," ");
@@ -3589,7 +3708,7 @@ void DOSBOX_SetupConfigSections(void) {
                     "If set to true, page faults are handled properly, which Windows 9x/ME needs, but this may somewhat decrease the performance.\n"
                     "If set to false, the dynamic_rec core uses the normal core while 386 paging is enabled.\n"
                     "If set to auto, this option is enabled when 386 paging is used for the first time. On hosts where dynamic_rec cannot handle\n"
-                    "page faults properly (other than x86-64 and 64-bit ARM), it uses the normal core when a guest system with paging is running.");
+                    "page faults properly (other than x86 and 64-bit ARM), it uses the normal core when a guest system with paging is running.");
 
     Pbool = secprop->Add_bool("ignore opcode 63",Property::Changeable::Always,true);
     Pbool->Set_help("When debugging, do not report illegal opcode 0x63.\n"
@@ -4194,7 +4313,7 @@ void DOSBOX_SetupConfigSections(void) {
 					"'pas', 'pasplus' and 'pas16' are the Media Vision Pro AudioSpectrum, Pro AudioSpectrum Plus and\n"
 					"Pro AudioSpectrum 16 (first card only). The original PAS has no Sound Blaster mode; it uses irq= and dma=\n"
 					"for its own PCM. The Plus and 16 start their Sound Blaster 2.0 emulation at sbbase=, irq= and dma=,\n"
-					"and MVSOUND.SYS can move it.");
+					"and MVSOUND.SYS can move it. See also 'pas driver', 'pas irq' and 'pas dma'.");
 			Pstring->SetBasic(true);
 
 			Phex = secprop->Add_hex("sbbase",Property::Changeable::WhenIdle,def_sbbase[ci]);//0x220
@@ -4222,7 +4341,7 @@ void DOSBOX_SetupConfigSections(void) {
 
 			Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
 			Pstring->Set_values(sb_recording_sources);
-			Pstring->Set_help("Audio source to use when guest is recording audio. Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+			Pstring->Set_help("Audio source to use when guest is recording audio. Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 			Pstring->SetBasic(true);
 
             Pbool = secprop->Add_bool("prefer hfp", Property::Changeable::WhenIdle, false);
@@ -4262,6 +4381,28 @@ void DOSBOX_SetupConfigSections(void) {
 			Pint->Set_values(dmassb);
 			Pint->Set_help("The High DMA number of the Sound Blaster. Set to -1 to start DOSBox-X with the High DMA unassigned.");
 			Pint->SetBasic(true);
+
+			if (ci == 0) {
+				Pstring = secprop->Add_string("pas driver",Property::Changeable::OnlyAtStart,"auto");
+				Pstring->Set_values(truefalseautoopt);
+				Pstring->Set_help("Built-in DOS driver for the Pro AudioSpectrum cards, in place of Media Vision's MVSOUND.SYS. Many DOS games only\n"
+						"find the card with it. \"auto\" is \"true\" if sbtype= is 'pas', 'pasplus' or 'pas16'.\n"
+						"If you load MVSOUND.SYS as well, it takes the place of the built-in driver. Volume keys, as with MVSOUND.SYS:\n"
+						"Ctrl+Alt+U louder, Ctrl+Alt+D quieter, Ctrl+Alt+M mute. The driver is not available to a guest operating system.");
+				Pstring->SetBasic(true);
+
+				Pstring = secprop->Add_string("pas irq",Property::Changeable::OnlyAtStart,"auto");
+				Pstring->Set_values(irqspas);
+				Pstring->Set_help("The IRQ of the Pro AudioSpectrum Plus and 16 for their own sound, which is not the one of their Sound Blaster (irq=).\n"
+						"\"auto\" is 5 for 'pasplus' and 10 for 'pas16'. 'pas' uses irq=. MVSOUND.SYS sets its own (option Q:).");
+				Pstring->SetBasic(true);
+
+				Pstring = secprop->Add_string("pas dma",Property::Changeable::OnlyAtStart,"auto");
+				Pstring->Set_values(dmaspas);
+				Pstring->Set_help("The DMA channel of the Pro AudioSpectrum Plus and 16 for their own sound, which is not the one of their Sound Blaster\n"
+						"(dma=). \"auto\" is 3. 'pas' uses dma=. MVSOUND.SYS sets its own (option D:).");
+				Pstring->SetBasic(true);
+			}
 
 			Pbool = secprop->Add_bool("dsp command aliases",Property::Changeable::WhenIdle,true);
 			Pbool->Set_help("If set (on by default), emulation will support known undocumented aliases\n"
@@ -4588,7 +4729,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
     Pstring->Set_values(sb_recording_sources);
-    Pstring->Set_help("Audio source for the GF1 sampling input when the guest records with the Gravis Ultrasound (including SBOS). Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+    Pstring->Set_help("Audio source for the GF1 sampling input when the guest records with the Gravis Ultrasound (including SBOS). Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
     Pstring->SetBasic(true);
 
     Pstring = secprop->Add_string("irq hack",Property::Changeable::WhenIdle,"none");
@@ -4639,18 +4780,20 @@ void DOSBOX_SetupConfigSections(void) {
 
     secprop = control->AddSection_prop("wss",&Null_Init,true);
     Pbool = secprop->Add_bool("wss",Property::Changeable::WhenIdle,false);
-    Pbool->Set_help("Enable Windows Sound System (CS4231) emulation.");
+    Pbool->Set_help("Enable Windows Sound System (CS4231) emulation. In PC-98 mode it is the one of the later PC-9821 models, at port F40h.");
     Pbool->SetBasic(true);
     Phex = secprop->Add_hex("wssbase",Property::Changeable::WhenIdle,0x530);
     Phex->Set_values(wssbaseno);
-    Phex->Set_help("WSS base port. Codec registers are at base+4.");
+    Phex->Set_help("WSS base port. Codec registers are at base+4. Not used in PC-98 mode.");
     Phex->SetBasic(true);
     Pbool = secprop->Add_bool("wssmixer",Property::Changeable::WhenIdle,true);
     Pbool->Set_help("Allow the CS4231 mixer to modify the DOSBox-X mixer.");
     Pbool->SetBasic(true);
     Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,7);
     Pint->Set_values(irqwss);
-    Pint->Set_help("The initial IRQ number of the Windows Sound System interface");
+    Pint->Set_help("The initial IRQ number of the Windows Sound System interface.\n"
+                   "In PC-98 mode it can be 3, 6, 10 or 12 (INT0, INT2, INT41 or INT5), any other number means 12.\n"
+                   "The FM board usually has 12 as well.");
     Pint->SetBasic(true);
     Pint = secprop->Add_int("dma",Property::Changeable::WhenIdle,3);
     Pint->Set_values(dmawss);
@@ -4658,7 +4801,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->SetBasic(true);
     Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
     Pstring->Set_values(sb_recording_sources);
-    Pstring->Set_help("Audio source for the codec's line and microphone inputs when the guest records with the Windows Sound System. Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+    Pstring->Set_help("Audio source for the codec's line and microphone inputs when the guest records with the Windows Sound System. Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
     Pstring->SetBasic(true);
 
     secprop = control->AddSection_prop("audiopci",&Null_Init,true);
@@ -4683,6 +4826,11 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->SetBasic(true);
     }
     Pint->Set_help("IRQ the card's PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->SetBasic(true);
+    Pstring->Set_help("Audio source for the codec's microphone and line inputs when the guest records.\n"
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("sblive",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
@@ -4709,7 +4857,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(sb_recording_sources);
     Pstring->SetBasic(true);
     Pstring->Set_help("Audio source for the card's AC'97 codec input when the guest records (Wave In) or monitors it.\n"
-                      "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("ac97",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
@@ -4737,7 +4885,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(sb_recording_sources);
     Pstring->SetBasic(true);
     Pstring->Set_help("Audio source for the codec's microphone and line inputs when the guest records.\n"
-                      "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("hdaudio",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
@@ -4763,7 +4911,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(sb_recording_sources);
     Pstring->SetBasic(true);
     Pstring->Set_help("Audio source for the line input and the microphone when the guest records.\n"
-                      "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+                      "Options: silence, hiss, 1khz tone, or microphone (that of the host, if the build supports it).");
 
     secprop = control->AddSection_prop("imfc", &Null_Init, Property::Changeable::WhenIdle);
     Pbool = secprop->Add_bool("imfc", Property::Changeable::WhenIdle, false);
@@ -6011,11 +6159,12 @@ void DOSBOX_SetupConfigSections(void) {
                 "you must enable this option (and use -reservecyl 1) if you want 32-bit\n"
                 "disk access to work correctly in DOSBox-X.");
 
-        Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::WhenIdle,false);
+        Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::WhenIdle,true);
         if (i == 0) Pbool->Set_help(
-                "If set, and int13fakeio is set, certain INT 13h commands will cause IDE emulation to\n"
-                "issue fake CPU I/O traps (GPF) in virtual 8086 mode and a fake IRQ signal. You must\n"
-                "enable this option if you want 32-bit disk access in Windows 95 to work with DOSBox-X.");
+                "If set, INT 13h hard disk reads and resets from virtual 8086 mode access the IDE ports in a way\n"
+                "that the guest OS can trap, as a BIOS does. The 32-bit disk driver of Windows 95/98/ME needs this\n"
+                "to find its drives, otherwise the controller has an error (code 10) in the Device Manager and\n"
+                "all disk access goes through the BIOS. If not set, INT 13h is faster in virtual 8086 mode.");
 
         Pbool = secprop->Add_bool("enable pio32",Property::Changeable::WhenIdle,false);
         if (i == 0) Pbool->Set_help(
@@ -6055,7 +6204,10 @@ void DOSBOX_SetupConfigSections(void) {
                     "  piix4: Intel PIIX4 IDE (8086:7111), Ultra DMA mode 2 (33MB/s)\n"
                     "Operating systems with a driver for these load it and may use DMA (Windows 98 and later,\n"
                     "Windows NT, Linux). The \"pnp\" setting does not apply to these channels (the PCI function\n"
-                    "reports them, not ISA PnP). Not available in PC-98 mode.");
+                    "reports them, not ISA PnP). Not available in PC-98 mode.\n"
+                    "32-bit accesses to the data ports always work there, as with \"enable pio32=true\".\n"
+                    "Windows 98 finds the controller as new hardware and may ask for its CD. DMA has to be turned on\n"
+                    "for the disk in the Device Manager. The disk is fastest together with \"hard disk instant mode\".");
         }
 
         Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0/*use IDE or CD-ROM default*/);
@@ -6097,7 +6249,8 @@ void DOSBOX_SetupConfigSections(void) {
                 "sectors have to turn past the heads at the \"hard drive data rate limit\" ([dos] section), and a\n"
                 "disk that was spun down (power management) has to spin up again. Like a real drive it reads ahead\n"
                 "and caches writes. BIOS disk access (INT 13h, PC-98 INT 1Bh) to the disk takes the same time as the\n"
-                "BIOS carrying it out with ATA commands on the same drive would, so both see the same drive state.");
+                "BIOS carrying it out with ATA commands on the same drive would, so both see the same drive state.\n"
+                "Windows 98 copies files much faster with it, most of all with DMA (see \"pci bus master\").");
 
         Pint = secprop->Add_int("hard disk rpm",Property::Changeable::WhenIdle,0/*default*/);
         if (i == 0) Pint->Set_help("Rotational speed of the emulated IDE hard disk. Set to 0 for the default (5400).");
@@ -6112,7 +6265,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
     {
-        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", "am53c974", nullptr };
+        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", "am53c974", "bt948", nullptr };
         Pstring->Set_values(scsitypes);
         Pstring->SetBasic(true);
     }
@@ -6130,7 +6283,20 @@ void DOSBOX_SetupConfigSections(void) {
             "            [cpu] section).\n"
             "  am53c974: AMD PCscsi, a PCI bus master. Windows 98, 2000 and XP detect it by themselves, during their\n"
             "            installation too, and come with a driver, as does Linux. Needs the PCI bus (enable pci bus in the\n"
-            "            [dosbox] section). Not available in PC-98 mode. The card's BIOS is not emulated.");
+            "            [dosbox] section). Not available in PC-98 mode. The card's BIOS is not emulated.\n"
+            "  bt948: BusLogic BT-948, a PCI bus master that carries out whole commands, like the aha1542b but without its limit\n"
+            "            of 16 MB. Windows 98 and 2000 and Linux (BusLogic) come with a driver for it, as does Windows NT 3.1, which\n"
+            "            needs a setting of \"iobase\". The driver for DOS is BTDOSM.SYS. Windows XP has none. Needs the PCI bus. Not\n"
+            "            available in PC-98 mode. The card's BIOS is not emulated.");
+
+    Pstring = secprop->Add_string("aspi",Property::Changeable::OnlyAtStart,"auto");
+    Pstring->Set_values(truefalseautoopt);
+    Pstring->SetBasic(true);
+    Pstring->Set_help("Built-in ASPI manager, with which DOS and Windows 3.1 programs talk to the SCSI devices. It takes the place of\n"
+            "ASPI4DOS.SYS or ASPI2DOS.SYS, do not load these. \"auto\" is \"true\" if there is a host adapter (see \"type\").\n"
+            "It works with every type of host adapter. It is not available to a guest operating system.\n"
+            "Windows programs also need WINASPI.DLL and, in 386 enhanced mode, VASPID.386 in the SYSTEM directory of Windows.\n"
+            "They come with SCSI cards and programs. Windows loads VASPID.386 by itself, as with the DOS drivers.");
 
     Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,0);
     {
@@ -6142,7 +6308,9 @@ void DOSBOX_SetupConfigSections(void) {
             "  aha1542b: 330, 334 (default), 230, 234, 130 or 134. The real card's default is 330, which the MPU-401 MIDI\n"
             "            interface uses too.\n"
             "  aha1520, aha1520pnp: 340 (default) or 140.\n"
-            "  am53c974: always the default, the guest can move the card.");
+            "  am53c974: always the default, the guest can move the card.\n"
+            "  bt948: 0 for the PCI address only, which the guest can move. With one of the addresses of the aha1542b the card\n"
+            "            is there too, for drivers that look for a card on the ISA bus, as Windows NT 3.1 does (330 or 334).");
 
     Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
     {
@@ -6227,6 +6395,7 @@ void DOSBOX_SetupConfigSections(void) {
         }
         Pstring->Set_help("USB host controller to emulate. IMGMOUNT attaches CD-ROM and hard disk images to it as USB storage devices\n"
                 "with -usb, the number of the controller (1 for [usb1], 2 for [usb2]) and that of the port, from 1: -usb 1:2\n"
+                "The Drive menu can unplug them and plug them in again while the guest runs.\n"
                 "  none: no USB controller.\n"
                 "  uhci: USB 1.1, as in the Intel PIIX4, with 2 ports. The guest's driver has more work with it.\n"
                 "  ohci: USB 1.1, NEC uPD9210, with up to 8 ports.\n"

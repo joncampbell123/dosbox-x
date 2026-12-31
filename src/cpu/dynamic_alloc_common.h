@@ -26,7 +26,7 @@
  * __TEXT is packed with dylibs and malloc regions by the time the cache is
  * allocated, and the kernel refuses mappings below __TEXT, so there is
  * nowhere else reliable to put it. */
-#define CACHE_DYNAMIC_NEAR_RESERVE_SIZE (CACHE_TOTAL + CACHE_MAXSIZE + 0x10000)
+#define CACHE_DYNAMIC_NEAR_RESERVE_SIZE (CACHE_TOTAL * CACHE_LARGE_FACTOR + CACHE_MAXSIZE + 0x10000)
 static uint8_t cache_dynamic_near_reserve[CACHE_DYNAMIC_NEAR_RESERVE_SIZE];
 
 /* Map the r/x alias of the code cache over cache_dynamic_near_reserve, if every

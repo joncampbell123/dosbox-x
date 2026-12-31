@@ -77,14 +77,14 @@ struct CPU_FullState {
 	/* model specific registers */
 	uint32_t	sysenter_cs,sysenter_esp,sysenter_eip;
 	bool		nxe;		/* EFER.NXE */
-	uint64_t	pat;		/* page attribute table, only cputype=pentium_4 and opteron can change it */
+	uint64_t	pat;		/* page attribute table, only cputype=pentium_4, opteron and core_i7 can change it */
 
-	/* cputype=opteron only */
+	/* cputype=opteron and core_i7 only */
 	bool		sce,lme;	/* EFER.SCE, EFER.LME */
-	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base;
+	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base,tsc_aux;
 };
 
-/* What the CPU state has in long mode (cputype=opteron) and the rest of DOSBox-X cannot hold. While 'active' is
+/* What the CPU state has in long mode (cputype=opteron, core_i7) and the rest of DOSBox-X cannot hold. While 'active' is
  * set, this is the state that counts: the registers, segments and tables are here in their full size, and the 32-bit ones
  * (CPU_FullState and what it is made from) are the low halves, for reading only. Compatibility mode is long mode too. */
 struct CPU_LongSegment {
@@ -128,6 +128,9 @@ void CPU_LeaveLongMode(void);
 Bits CPU_Core_Long_Run(void);
 void CPU_LongStep(void);			/* one instruction, for the KVM core. The state has to be here (CPU_SyncState()) */
 Bits CPU_LongRun(void);			/* a time slice, for the KVM core while the debugger has to see each instruction */
+void CPU_LongDebugException(uint32_t dr6);	/* #DB, for the KVM core */
+bool CPU_LongUndo3DNow(void);			/* at the guest's #UD handler, for the KVM core: if the instruction is a 3DNow! one, back to
+						 * before it. The state has to be here */
 void CPU_LongInterrupt(uint8_t num);		/* from the PIC, or an NMI */
 CPU_Decoder *CPU_LongOuterCore(void);		/* cpudecoder, or what it is outside of long mode */
 void CPU_LongCheckCore(void);			/* in long mode: make cpudecoder the 64-bit core, if it is not the KVM core */

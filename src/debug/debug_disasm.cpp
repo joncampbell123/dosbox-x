@@ -295,7 +295,7 @@ static char const * op386map1[256] = {
 /* 0Fh without the MMX, SSE and 3DNow! instructions, which are in sse_ops below. %x0 = look there */
 static char const *second[] = {
 /* 0 */
-  "%g5",              "%g6",             "lar %Gv,%Ew",    "lsl %Gv,%Ew",
+  "%g5",              "%xt",             "lar %Gv,%Ew",    "lsl %Gv,%Ew",
   nullptr,            "%xs",             "clts",           "%xr",
   "invd",             "wbinvd",          nullptr,          "ud2",
   nullptr,            "%xp",             "femms",          "%x3",
@@ -312,7 +312,7 @@ static char const *second[] = {
 /* 3 */
   "wrmsr",            "rdtsc",           "rdmsr",          "rdpmc",
   "sysenter",         "sysexit",         nullptr,          nullptr,
-  nullptr,            nullptr,           nullptr,          nullptr,
+  "%x4",              nullptr,           "%x5",            nullptr,
   nullptr,            nullptr,           nullptr,          nullptr,
 /* 4 */
   "cmovo %Gv,%Ev",    "cmovno %Gv,%Ev",  "cmovc %Gv,%Ev",  "cmovnc %Gv,%Ev",
@@ -333,7 +333,7 @@ static char const *second[] = {
   "%x0",              "%x0",             "%x0",            "%x0",
   "%x0",              "%x0",             "%x0",            "%x0",
   nullptr,            nullptr,           nullptr,          nullptr,
-  nullptr,            nullptr,           "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
 /* 8 */
   "jo %Jv",           "jno %Jv",         "jb %Jv",         "jnb %Jv",
   "jz %Jv",           "jnz %Jv",         "jbe %Jv",        "ja %Jv",
@@ -352,7 +352,7 @@ static char const *second[] = {
 /* b */
   "cmpxchg %Eb,%Gb",  "cmpxchg %Ev,%Gv", "lss %Gv,%Mp",        "btr %Ev,%Gv",
   "lfs %Gv,%Mp",      "lgs %Gv,%Mp",         "movzx %Gv,%Eb",  "movzx %Gv,%Ew",
-  nullptr,            nullptr,           "%g7 %Ev,%Ib",    "btc %Ev,%Gv",
+  "%x6",              nullptr,           "%g7 %Ev,%Ib",    "btc %Ev,%Gv",
   "bsf %Gv,%Ev",      "bsr %Gv,%Ev",     "movsx %Gv,%Eb",  "movsx %Gv,%Ew",
 /* c */
   "xadd %Eb,%Gb",     "xadd %Ev,%Gv",    "%x0",            "%x0",
@@ -376,7 +376,7 @@ static char const *second[] = {
   "%x0",              "%x0",             "%x0",            "%x0",
 };
 
-/* MMX, SSE and SSE2: the instruction without a prefix, and with the mandatory prefixes 66h, F2h and F3h (MP_NONE,
+/* MMX, SSE, SSE2 and SSE3: the instruction without a prefix, and with the mandatory prefixes 66h, F2h and F3h (MP_NONE,
  * MP_66, MP_F2, MP_F3). '!' in front = registers only, '@' = memory only. */
 struct SSEOp {
 	uint8_t		op;
@@ -385,11 +385,11 @@ struct SSEOp {
 static const SSEOp sse_ops[] = {
   { 0x10, { "movups %GX,%EX", "movupd %GX,%EX", "movsd %GX,%EX", "movss %GX,%EX" } },
   { 0x11, { "movups %EX,%GX", "movupd %EX,%GX", "movsd %EX,%GX", "movss %EX,%GX" } },
-  { 0x12, { "movlps %GX,%EX", "@movlpd %GX,%EX", nullptr, nullptr } },
+  { 0x12, { "movlps %GX,%EX", "@movlpd %GX,%EX", "movddup %GX,%EX", "movsldup %GX,%EX" } },
   { 0x13, { "@movlps %EX,%GX", "@movlpd %EX,%GX", nullptr, nullptr } },
   { 0x14, { "unpcklps %GX,%EX", "unpcklpd %GX,%EX", nullptr, nullptr } },
   { 0x15, { "unpckhps %GX,%EX", "unpckhpd %GX,%EX", nullptr, nullptr } },
-  { 0x16, { "movhps %GX,%EX", "@movhpd %GX,%EX", nullptr, nullptr } },
+  { 0x16, { "movhps %GX,%EX", "@movhpd %GX,%EX", nullptr, "movshdup %GX,%EX" } },
   { 0x17, { "@movhps %EX,%GX", "@movhpd %EX,%GX", nullptr, nullptr } },
   { 0x28, { "movaps %GX,%EX", "movapd %GX,%EX", nullptr, nullptr } },
   { 0x29, { "movaps %EX,%GX", "movapd %EX,%GX", nullptr, nullptr } },
@@ -439,6 +439,8 @@ static const SSEOp sse_ops[] = {
   { 0x75, { "pcmpeqw %GM,%EM", "pcmpeqw %GX,%EX", nullptr, nullptr } },
   { 0x76, { "pcmpeqd %GM,%EM", "pcmpeqd %GX,%EX", nullptr, nullptr } },
   { 0x77, { "emms", nullptr, nullptr, nullptr } },
+  { 0x7c, { nullptr, "haddpd %GX,%EX", "haddps %GX,%EX", nullptr } },
+  { 0x7d, { nullptr, "hsubpd %GX,%EX", "hsubps %GX,%EX", nullptr } },
   { 0x7e, { "movd %Ed,%GM", "movd %Ed,%GX", nullptr, "movq %GX,%EX" } },
   { 0x7f, { "movq %EM,%GM", "movdqa %EX,%GX", nullptr, "movdqu %EX,%GX" } },
   { 0xc2, { "ps", "pd", "sd", "ss" } },
@@ -446,6 +448,7 @@ static const SSEOp sse_ops[] = {
   { 0xc4, { "pinsrw %GM,%El,%Ib", "pinsrw %GX,%El,%Ib", nullptr, nullptr } },
   { 0xc5, { "!pextrw %Gl,%RM,%Ib", "!pextrw %Gl,%RX,%Ib", nullptr, nullptr } },
   { 0xc6, { "shufps %GX,%EX,%Ib", "shufpd %GX,%EX,%Ib", nullptr, nullptr } },
+  { 0xd0, { nullptr, "addsubpd %GX,%EX", "addsubps %GX,%EX", nullptr } },
   { 0xd1, { "psrlw %GM,%EM", "psrlw %GX,%EX", nullptr, nullptr } },
   { 0xd2, { "psrld %GM,%EM", "psrld %GX,%EX", nullptr, nullptr } },
   { 0xd3, { "psrlq %GM,%EM", "psrlq %GX,%EX", nullptr, nullptr } },
@@ -477,6 +480,7 @@ static const SSEOp sse_ops[] = {
   { 0xed, { "paddsw %GM,%EM", "paddsw %GX,%EX", nullptr, nullptr } },
   { 0xee, { "pmaxsw %GM,%EM", "pmaxsw %GX,%EX", nullptr, nullptr } },
   { 0xef, { "pxor %GM,%EM", "pxor %GX,%EX", nullptr, nullptr } },
+  { 0xf0, { nullptr, nullptr, "@lddqu %GX,%EX", nullptr } },
   { 0xf1, { "psllw %GM,%EM", "psllw %GX,%EX", nullptr, nullptr } },
   { 0xf2, { "pslld %GM,%EM", "pslld %GX,%EX", nullptr, nullptr } },
   { 0xf3, { "psllq %GM,%EM", "psllq %GX,%EX", nullptr, nullptr } },
@@ -491,6 +495,35 @@ static const SSEOp sse_ops[] = {
   { 0xfc, { "paddb %GM,%EM", "paddb %GX,%EX", nullptr, nullptr } },
   { 0xfd, { "paddw %GM,%EM", "paddw %GX,%EX", nullptr, nullptr } },
   { 0xfe, { "paddd %GM,%EM", "paddd %GX,%EX", nullptr, nullptr } },
+};
+
+/* 0F 38 and 0F 3A: SSSE3, SSE4.1 and SSE4.2. All of them have a form with 66h and XMM registers, true = also one for MMX */
+struct SSE4Op {
+	uint8_t		op;
+	bool		mmx;
+	char const*	name;
+};
+static const SSE4Op sse38_ops[] = {
+  { 0x00, true, "pshufb" }, { 0x01, true, "phaddw" }, { 0x02, true, "phaddd" }, { 0x03, true, "phaddsw" },
+  { 0x04, true, "pmaddubsw" }, { 0x05, true, "phsubw" }, { 0x06, true, "phsubd" }, { 0x07, true, "phsubsw" },
+  { 0x08, true, "psignb" }, { 0x09, true, "psignw" }, { 0x0a, true, "psignd" }, { 0x0b, true, "pmulhrsw" },
+  { 0x10, false, "pblendvb" }, { 0x14, false, "blendvps" }, { 0x15, false, "blendvpd" }, { 0x17, false, "ptest" },
+  { 0x1c, true, "pabsb" }, { 0x1d, true, "pabsw" }, { 0x1e, true, "pabsd" }, { 0x20, false, "pmovsxbw" },
+  { 0x21, false, "pmovsxbd" }, { 0x22, false, "pmovsxbq" }, { 0x23, false, "pmovsxwd" }, { 0x24, false, "pmovsxwq" },
+  { 0x25, false, "pmovsxdq" }, { 0x28, false, "pmuldq" }, { 0x29, false, "pcmpeqq" }, { 0x2a, false, "movntdqa" },
+  { 0x2b, false, "packusdw" }, { 0x30, false, "pmovzxbw" }, { 0x31, false, "pmovzxbd" }, { 0x32, false, "pmovzxbq" },
+  { 0x33, false, "pmovzxwd" }, { 0x34, false, "pmovzxwq" }, { 0x35, false, "pmovzxdq" }, { 0x37, false, "pcmpgtq" },
+  { 0x38, false, "pminsb" }, { 0x39, false, "pminsd" }, { 0x3a, false, "pminuw" }, { 0x3b, false, "pminud" },
+  { 0x3c, false, "pmaxsb" }, { 0x3d, false, "pmaxsd" }, { 0x3e, false, "pmaxuw" }, { 0x3f, false, "pmaxud" },
+  { 0x40, false, "pmulld" }, { 0x41, false, "phminposuw" },
+};
+static const SSE4Op sse3a_ops[] = {
+  { 0x08, false, "roundps" }, { 0x09, false, "roundpd" }, { 0x0a, false, "roundss" }, { 0x0b, false, "roundsd" },
+  { 0x0c, false, "blendps" }, { 0x0d, false, "blendpd" }, { 0x0e, false, "pblendw" }, { 0x0f, true, "palignr" },
+  { 0x14, false, "pextrb" }, { 0x15, false, "pextrw" }, { 0x16, false, "pextrd" }, { 0x17, false, "extractps" },
+  { 0x20, false, "pinsrb" }, { 0x21, false, "insertps" }, { 0x22, false, "pinsrd" }, { 0x40, false, "dpps" },
+  { 0x41, false, "dppd" }, { 0x42, false, "mpsadbw" }, { 0x60, false, "pcmpestrm" }, { 0x61, false, "pcmpestri" },
+  { 0x62, false, "pcmpistrm" }, { 0x63, false, "pcmpistri" },
 };
 
 /* 0F 71, 0F 72 and 0F 73: the shifts by an immediate, by the reg field. Those of whole bytes are only for XMM registers */
@@ -1440,7 +1473,37 @@ static void operands_to(char *out, char const *format)
 	ubufp = old_ubufp;
 }
 
-/* MMX, SSE and SSE2 */
+/* 0F 38 and 0F 3A */
+static void sse4_op(const bool third)
+{
+	if (!CPU_HasSSE4()) { ua_str(nullptr); return; }
+	const UINT8 op = getbyte(),mp = last_prefix;
+	char text[48];
+
+	wordop = op & 1;
+	if (!third && (op == 0xf0 || op == 0xf1) && mp == MP_F2) {
+		ua_backspace_repe();
+		sprintf(text,"crc32 %%Gd,%s%%E%c",MOD(modrm()) == 3 ? "" : op == 0xf0 ? "byte " : opsize == 16 ? "word " : opsize == 64 ? "qword " : "dword ",op == 0xf0 ? 'b' : 'v');
+		ua_str(text);
+		return;
+	}
+	char const *name = nullptr;
+	if (third) { for (const auto &e : sse3a_ops) if (e.op == op && (mp == MP_66 || (mp == MP_NONE && e.mmx))) name = e.name; }
+	else { for (const auto &e : sse38_ops) if (e.op == op && (mp == MP_66 || (mp == MP_NONE && e.mmx))) name = e.name; }
+	const bool memory = name != nullptr && MOD(modrm()) != 3;
+	if (name == nullptr || (!third && op == 0x2a && !memory)) { ua_str(nullptr); return; }
+	is_simd = true;
+	if (third && (op == 0x16 || op == 0x22) && (rex & REX_W)) name = op == 0x16 ? "pextrq" : "pinsrq";
+	if (third && op >= 0x14 && op <= 0x17)
+		sprintf(text,"%s %s,%%GX,%%Ib",name,op == 0x16 ? "%Ed" : !memory || op == 0x17 ? "%El" : op == 0x14 ? "%Eb" : "%Ew");
+	else if (third && (op == 0x20 || op == 0x22))
+		sprintf(text,"%s %%GX,%s,%%Ib",name,op == 0x22 ? "%Ed" : memory ? "%Eb" : "%El");
+	else
+		sprintf(text,mp == MP_66 ? "%s %%GX,%%EX%s" : "%s %%GM,%%EM%s",name,third ? ",%Ib" : "");
+	ua_str(text);
+}
+
+/* MMX, SSE, SSE2 and SSE3 */
 static void sse_op(void)
 {
 	const UINT8 op = last_c;
@@ -1455,6 +1518,7 @@ static void sse_op(void)
 		format = e.name[mp];
 		break;
 	}
+	if (!CPU_HasSSE4() && ((op == 0x12 && mp >= MP_F2) || (op == 0x16 && mp == MP_F3) || op == 0x7c || op == 0x7d || op == 0xd0 || op == 0xf0)) format = nullptr; /* SSE3 */
 	if (format != nullptr && ((*format == '!' && MOD(modrm()) != 3) || (*format == '@' && MOD(modrm()) == 3))) format = nullptr;
 	if (format == nullptr) { ua_str(nullptr); return; }
 	if (*format == '!' || *format == '@') format++;
@@ -1491,6 +1555,19 @@ static void sse_percent(char subtype)
 		else ua_str(sse_shifts[subtype-'a'][reg]);
 		break;
 	}
+	case '4':			/* 0F 38 */
+	case '5':			/* 0F 3A */
+		sse4_op(subtype == '5');
+		break;
+	case '6':			/* 0F B8 */
+		if (!CPU_HasSSE4() || last_prefix != MP_F3) { ua_str(nullptr); break; }
+		ua_backspace_repe();
+		wordop = 1;
+		ua_str("popcnt %Gv,%Ev");
+		break;
+	case 't':			/* 0F 01 */
+		ua_str(modrm() == 0xf9 && CPU_HasSSE4() ? "rdtscp" : groups[6][REG(modrm())]);
+		break;
 	case '3': {			/* 3DNow! */
 		char args[80],text[100];
 		char const *name = nullptr;
@@ -1572,16 +1649,24 @@ static void second64(UINT8 c)
 		ua_str(c == 0x20 ? "mov %Rv,%Cd" : c == 0x21 ? "mov %Rv,%Dd" : c == 0x22 ? "mov %Cd,%Rv" : "mov %Dd,%Rv");
 		return;
 	case 0x24: case 0x26:
-	case 0x34: case 0x35:				/* AMD: no SYSENTER and SYSEXIT in long mode */
 		ua_str(nullptr);
 		return;
+	case 0x34: case 0x35:				/* AMD: no SYSENTER and SYSEXIT in long mode */
+		if (!CPU_IsCoreI7()) { ua_str(nullptr); return; }
+		if (c == 0x35 && (rex & REX_W)) { ua_str("sysexitq"); return; }
+		break;
 	case 0x80: case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
 	case 0x88: case 0x89: case 0x8a: case 0x8b: case 0x8c: case 0x8d: case 0x8e: case 0x8f:
 	case 0xa0: case 0xa1: case 0xa8: case 0xa9:
 		if (opsize == 32) opsize = 64;
 		break;
 	case 0xc7:
-		if (rex & REX_W) { ua_str(nullptr); return; }	/* CMPXCHG16B came later than this CPU */
+		if (rex & REX_W) {				/* CMPXCHG16B came later than the Opteron */
+			const bool valid = CPU_HasSSE4() && REG(modrm()) == 1 && MOD(modrm()) != 3;
+			must_do_size = 0;
+			ua_str(valid ? "cmpxchg16b %M " : nullptr);
+			return;
+		}
 		break;
 	case 0xc8: case 0xc9: case 0xca: case 0xcb: case 0xcc: case 0xcd: case 0xce: case 0xcf:
 		ua_str("bswap %rv");

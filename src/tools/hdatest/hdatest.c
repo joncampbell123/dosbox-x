@@ -8,6 +8,7 @@
  *     right 23 sine cycles per 2048 frames (about 991 and 495 Hz). The link position and the position buffer must move
  *   - at the same time the line input records at 48000 Hz in 24 bits. With [hdaudio] recording source=1khz tone the
  *     recording must be 1 kHz
+ *   - then the line input records alone at 44100 Hz: the tone must be there without noise
  *   - with the DOSBox-X integration device (port 28h) the playback is captured to a WAV file for hdatest.py
  *
  * Writes HDATEST.LOG (PASSED or FAILED on the last line).
@@ -291,6 +292,28 @@ int main(void) {
 	for (i = zc = 0; i + 1 < REC_FRAMES; i++) if ((rec[i * 2u] < 0) != (rec[i * 2u + 2u] < 0)) zc++;
 	fprintf(lg,"recording: %u zero crossings\n",zc);
 	if (zc < 83 || zc > 88) { fprintf(lg,"  WRONG (needs [hdaudio] recording source=1khz tone)\n"); ok = 0; }
+
+	/* the same input alone at 44100 Hz. A card that runs at another rate and takes the nearest sample has noise 28 dB below
+	 * the tone. 1764 frames, the last ones of the ring, are 40 cycles. */
+	R8(IN0) = 1; R8(IN0) = 0;
+	ring(3,0x24031);
+	R16(IN0 + 0x12) = 0x4031; R32(IN0 + 0x18) = (u32)bdi; R32(IN0 + 0x1C) = 0; R32(IN0 + 8) = REC_FRAMES * 8u; R16(IN0 + 0xC) = 3;
+	R8(IN0 + 2) = 0x20;
+	R8(IN0) = 2;
+	wait_ticks(3);
+	R8(IN0) = 0;
+	{
+		const unsigned end = (unsigned)(R32(IN0 + 4) / 8u) + REC_FRAMES;
+		double re = 0,im = 0,all = 0,tone,noise;
+		for (i = 0; i < 1764; i++) {
+			const double x = rec[((end - 1764u + i) % REC_FRAMES) * 2u] / 2147483648.0,a = 2.0 * 3.14159265358979 * 1000.0 * i / 44100.0;
+			re += x * cos(a); im += x * sin(a); all += x * x;
+		}
+		tone = 2.0 * (re * re + im * im) / (1764.0 * 1764.0);	/* the power of the tone, and of everything else */
+		noise = all / 1764.0 - tone;
+		fprintf(lg,"recording at 44100 Hz: amplitude %.3f, noise %.6f of it\n",sqrt(2.0 * tone),tone > 0 && noise > 0 ? sqrt(noise / tone) : 0.0);
+		if (tone < 0.12 || tone > 0.13 || noise > tone * 1e-6) { fprintf(lg,"  WRONG\n"); ok = 0; }
+	}
 
 	R32(0x08) = 0;
 	check("reset: stream registers",R32(OUT0 + 8),0);

@@ -205,30 +205,28 @@ template <typename T> static INLINE SegNames Core_FPUEASeg(const uint8_t rm,cons
 
 #define FPU_ESC(code) {														\
 	uint8_t rm=Fetchb();														\
+	if (rm >= 0xc0 && CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(code,rm)) goto illegal_opcode; \
+	if (FPU_Waits(code,rm) && FPU_NumericException()) RUNEXCEPTION();	\
 	if (rm >= 0xc0) {															\
-		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(code,rm)) goto illegal_opcode; \
 		FPU_ESC ## code ## _Normal(rm);										\
 		FPU_ESC_RECORD(code,rm);												\
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	} else {																\
 		const auto next=core.cseip;(void)next;								\
 		GetEAa;FPU_EA_LIMIT(code,rm,eaa,true);FPU_ESC ## code ## _EA(rm,eaa);								\
 		FPU_ESC_RECORD_EA(code,rm,eaa,next);									\
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	}																		\
 }
 
 #define FPU_ESC_SIZE(code, op16) {														\
 	uint8_t rm=Fetchb();														\
+	if (FPU_Waits(code,rm) && FPU_NumericException()) RUNEXCEPTION();	\
 	if (rm >= 0xc0) {															\
 		FPU_ESC ## code ## _Normal(rm);										\
 		FPU_ESC_RECORD(code,rm);												\
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	} else {																\
 		const auto next=core.cseip;(void)next;								\
 		GetEAa;FPU_EA_LIMIT(code,rm,eaa,op16);FPU_ESC ## code ## _EA(rm,eaa,op16);								\
 		FPU_ESC_RECORD_EA(code,rm,eaa,next);									\
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	}																		\
 }
 

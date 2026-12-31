@@ -66,8 +66,12 @@ static struct {
 	CodePageHandler * free_pages;
 	CodePageHandler * used_pages;
 	CodePageHandler * last_page;
-	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES
+	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES*cache_factor
 } cache;
+
+// set when a block is thrown away, 0 when the translated code is entered: a store that finds it set
+// may have changed the block it is in, and leaves the block
+static uint32_t cache_cleared=0;
 
 static CacheBlock link_blocks[2];
 
@@ -404,6 +408,7 @@ static inline void dyn_codepage_layout_init(void) {
 
 
 static CacheBlock * cache_blocks=NULL;
+static Bitu cache_factor=1;		// CACHE_TOTAL, CACHE_PAGES and CACHE_BLOCKS times this, set once by cache_init()
 
 static INLINE void cache_addunsedblock(CacheBlock * block) {
 	block->cache.next=cache.block.free;
@@ -416,7 +421,7 @@ static CacheBlock * cache_getblock(void) {
 	CacheBlock * ret=cache.block.free;
 	if (ret) cache.block.free=ret->cache.next;
 	else {
-		if (cache.block.used>=CACHE_BLOCKS) E_Exit("Ran out of CacheBlocks");
+		if (cache.block.used>=CACHE_BLOCKS*cache_factor) E_Exit("Ran out of CacheBlocks");
 		ret=&cache_blocks[cache.block.used++];
 		ret->link[0].to=(CacheBlock *)1;
 		ret->link[1].to=(CacheBlock *)1;
@@ -427,6 +432,7 @@ static CacheBlock * cache_getblock(void) {
 
 void CacheBlock::Clear(void) {
 	Bitu ind;
+	cache_cleared=1;
 	/* Check if this is not a cross page block */
 	if (hash.index) for (ind=0;ind<2;ind++) {
 		CacheBlock * fromlink=link[ind].from;
@@ -576,16 +582,27 @@ static uint8_t * cache_code_start_ptr=NULL;
 static uint8_t * cache_code=NULL;
 static uint8_t * cache_code_link_blocks=NULL;
 
+#if defined(__LP64__) || defined(_WIN64)
+/* room for the shared routines of dyn_codepage_write_shared, a multiple of the page size. They stay
+ * when the cache is reset */
+# define CACHE_SHARED	(65536)
+#else
+# define CACHE_SHARED	(0)
+#endif
+static uint8_t * cache_code_shared=NULL;
+
 static bool cache_initialized = false;
 
 #include "cpu/dynamic_alloc_common.h"
 
 static void cache_ensure_allocation(void) {
 	if (cache_code_start_ptr==NULL) {
-        cache_dynamic_common_alloc(CACHE_TOTAL+CACHE_MAXSIZE); /* sets cache_code_start_ptr/cache_code */
+        cache_dynamic_common_alloc(CACHE_TOTAL*cache_factor+CACHE_MAXSIZE+CACHE_SHARED); /* sets cache_code_start_ptr/cache_code */
  
 		cache_code_link_blocks=cache_code;
 		cache_code+=PAGESIZE_TEMP;
+		cache_code_shared=cache_code;
+		cache_code+=CACHE_SHARED;
 	}
 }
 
@@ -594,8 +611,12 @@ static void cache_init(bool enable) {
 		if (cache_initialized) return;
 		cache_initialized = true;
 		if (cache_blocks == NULL) {
+			// the cache is allocated once, before the RAM: take the size from the settings (see Init_RAM())
+			const Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
+			const int64_t kb=(int64_t)section->Get_int("memsizekb")+(int64_t)section->Get_int("memsize")*1024;
+			if (kb > (int64_t)CACHE_LARGE_MEMORY*1024) cache_factor=CACHE_LARGE_FACTOR;
 			// zeroed, and not touched by the host until used
-			cache_blocks=(CacheBlock*)calloc(CACHE_BLOCKS,sizeof(CacheBlock));
+			cache_blocks=(CacheBlock*)calloc(CACHE_BLOCKS*cache_factor,sizeof(CacheBlock));
 			if (!cache_blocks) E_Exit("Allocating cache_blocks has failed");
 			cache.block.free=nullptr;
 			cache.block.used=0;
@@ -608,7 +629,7 @@ static void cache_init(bool enable) {
 			cache.block.active=block;
 			block->cache.start=&cache_code[0];
 			block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);
-			block->cache.size=CACHE_TOTAL;
+			block->cache.size=CACHE_TOTAL*cache_factor;
 			block->cache.next=nullptr;								//Last block in the list
 		}
 		/* Setup the default blocks for block linkage returns */
@@ -670,7 +691,7 @@ static void cache_reset(void) {
 		cache.block.active=block;
 		block->cache.start=&cache_code[0];
 		block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);
-		block->cache.size=CACHE_TOTAL;
+		block->cache.size=CACHE_TOTAL*cache_factor;
 		block->cache.next=nullptr;								//Last block in the list
 
 		/* Setup the default blocks for block linkage returns */

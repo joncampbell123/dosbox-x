@@ -449,8 +449,8 @@ static void dyn_fpu_esc3(){
 			{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_I32_V,FC_OP1); }
 			break;
 		case 0x01:	/* FISTTP */
-			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
-				dyn_fill_ea(FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			if (CPU_HasFISTTP()) {
 				dyn_fpu_ea_limit_check(3);
 				{ gen_call_function_R(dyn_pf(FPU_FISTTP_I32),FC_ADDR); dyn_check_pagefault(); }
 			} else {
@@ -573,8 +573,8 @@ static void dyn_fpu_esc5(){
 			{ gen_call_function_R(dyn_pf(FPU_FLD_F64),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x01:  /* FISTTP longint*/
-			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
-				dyn_fill_ea(FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			if (CPU_HasFISTTP()) {
 				dyn_fpu_ea_limit_check(5);
 				{ gen_call_function_R(dyn_pf(FPU_FISTTP_I64),FC_ADDR); dyn_check_pagefault(); }
 			} else {
@@ -728,8 +728,8 @@ static void dyn_fpu_esc7(){
 			{ dyn_read_word(FC_ADDR,FC_OP1,false); gen_call_function_R(FPU_FLD_I16_V,FC_OP1); }
 			break;
 		case 0x01:
-			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
-				dyn_fill_ea(FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			if (CPU_HasFISTTP()) {
 				dyn_fpu_ea_limit_check(7);
 				{ gen_call_function_R(dyn_pf(FPU_FISTTP_I16),FC_ADDR); dyn_check_pagefault(); }
 			} else {

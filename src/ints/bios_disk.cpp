@@ -1088,6 +1088,8 @@ bool saveDiskImage(imageDisk *image, const char *name) {
     return image && image->ffdd && image->ffdd->SaveImage(name);
 }
 
+/* type: that of the drive (INT 13h AH=08h, CMOS). All 3.5" drives are 1.44 MB drives (4), also with a 640 or 720 KB disk
+ * in it: Windows takes the type when it starts, and Windows XP cannot read 720 KB disks in a drive of type 3. */
 diskGeo DiskGeometryList[] = {
     /* KB   S  H  C type SS  root clus ID  fatsz */
     { 160,  8, 1, 40, 0, 512,  64, 1, 0xFE, 1},      // IBM PC double density 5.25" single-sided 160KB
@@ -1096,8 +1098,8 @@ diskGeo DiskGeometryList[] = {
     { 320,  8, 2, 40, 1, 512, 112, 2, 0xFF, 1},      // IBM PC double density 5.25" double-sided 320KB
     { 360,  9, 2, 40, 1, 512, 112, 2, 0xFD, 2},      // IBM PC double density 5.25" double-sided 360KB
     { 400, 10, 2, 40, 1, 512, 112, 2, 0xFD, 2},      // DEC Rainbow double density 5.25" double-sided 400KB (I think...)
-    { 640,  8, 2, 80, 3, 512, 112, 2, 0xFB, 2},      // IBM PC double density 3.5" double-sided 640KB
-    { 720,  9, 2, 80, 3, 512, 112, 2, 0xF9, 3},      // IBM PC double density 3.5" double-sided 720KB
+    { 640,  8, 2, 80, 4, 512, 112, 2, 0xFB, 2},      // IBM PC double density 3.5" double-sided 640KB
+    { 720,  9, 2, 80, 4, 512, 112, 2, 0xF9, 3},      // IBM PC double density 3.5" double-sided 720KB
     {1200, 15, 2, 80, 2, 512, 224, 1, 0xF9, 7},      // IBM PC double density 5.25" double-sided 1.2MB
     {1440, 18, 2, 80, 4, 512, 224, 1, 0xF0, 9},      // IBM PC high density 3.5" double-sided 1.44MB
     {1680, 21, 2, 80, 4, 512,  16, 4, 0xF0, 3},      // IBM PC high density 3.5" double-sided 1.68MB (DMF)
@@ -1229,6 +1231,10 @@ void updateFloppyDPT(void) {
                 uint32_t tmpheads, tmpcyl, tmpsect, tmpsize;
                 imageDiskList[fi]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
 
+                /* The table describes the drive, not the disk in it. Windows 2000/XP takes the sectors per track
+                 * of a 1.44 MB disk from here (INT 13h AH=08h) when it starts, also with a 720 KB disk in the drive. */
+                if (imageDiskList[fi]->GetBiosType() == 4 && tmpsize == 512 && tmpsect < 18) tmpsect = 18;
+
                 /* taken from a QEMU VM */
                 phys_writeb(tp+0,0xAF);
                 phys_writeb(tp+1,0x02);
@@ -1285,7 +1291,7 @@ void updateFloppyDPT(void) {
                 phys_writeb(tp+7,0x6C);/*Gap length for format operation*/
                 phys_writeb(tp+8,0xF6);/*Fill char for format operation*/
                 phys_writeb(tp+9,0x0F);/*Head settle time in millseconds*/
-                phys_writeb(tp+10,0x88);/*Motor on startup time in 1/8 second units*/
+                phys_writeb(tp+10,0x08);/*Motor on startup time in 1/8 second units*/
             }
             else {
                 for (unsigned int i=0;i < 11;i++)

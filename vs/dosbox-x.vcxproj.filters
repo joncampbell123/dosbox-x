@@ -300,6 +300,15 @@
     <ClCompile Include="..\src\cpu\sse_fp.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\cpu\weitek.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\cpu\sse4.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\cpu\media_insn.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\cpu\mmx.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
@@ -388,6 +397,9 @@
       <Filter>Sources\fpu</Filter>
     </ClCompile>
     <ClCompile Include="..\src\fpu\fpu_float80.cpp">
+      <Filter>Sources\fpu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\fpu\fpu_soft80.cpp">
       <Filter>Sources\fpu</Filter>
     </ClCompile>
     <ClCompile Include="..\src\fpu\fpu_helpers.cpp">
@@ -621,6 +633,12 @@
     <ClCompile Include="..\src\hardware\hdaudio.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\pasdrv.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\aspi.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\scsi.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -628,6 +646,9 @@
       <Filter>Sources\hardware</Filter>
     </ClCompile>
     <ClCompile Include="..\src\hardware\apic.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\hpet.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
     <ClCompile Include="..\src\hardware\usb.cpp">
@@ -1842,6 +1863,15 @@
     <ClCompile Include="..\src\builtin\ipsmake.cpp">
       <Filter>Sources\builtin</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\mic_input.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\mic_input_alsa.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\mic_input_coreaudio.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\mic_input_win32.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -1954,6 +1984,12 @@
       <Filter>Sources\dos</Filter>
     </ClInclude>
     <ClInclude Include="..\src\fpu\fpu_float80.h">
+      <Filter>Sources\fpu</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\fpu\fpu_soft80.h">
+      <Filter>Sources\fpu</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\fpu\fpu_soft80_tables.h">
       <Filter>Sources\fpu</Filter>
     </ClInclude>
     <ClInclude Include="..\src\fpu\fpu_helpers.h">
@@ -2409,6 +2445,9 @@
     <ClInclude Include="..\include\ide.h">
       <Filter>Includes</Filter>
     </ClInclude>
+    <ClInclude Include="..\include\pas.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
     <ClInclude Include="..\include\scsi.h">
       <Filter>Includes</Filter>
     </ClInclude>
@@ -2416,6 +2455,9 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\apic.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\hpet.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\pc88.h">
@@ -2754,6 +2796,9 @@
     <ClInclude Include="..\src\cpu\core_dynrec\dyn_fpu.h">
       <Filter>Sources\cpu\core_dynrec</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\cpu\core_dynrec\dyn_media_neon.h">
+      <Filter>Sources\cpu\core_dynrec</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\cpu\core_dynrec\operators.h">
       <Filter>Sources\cpu\core_dynrec</Filter>
     </ClInclude>
@@ -2812,6 +2857,15 @@
       <Filter>Sources\cpu\core_full</Filter>
     </ClInclude>
     <ClInclude Include="..\src\cpu\core_long\arith.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\dyn.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\dyn_emit.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\dyn_translate.h">
       <Filter>Sources\cpu\core_long</Filter>
     </ClInclude>
     <ClInclude Include="..\src\cpu\core_long\fpu_sse.h">
@@ -2931,7 +2985,7 @@
     <ClInclude Include="..\src\cpu\dynamic_alloc_common.h">
       <Filter>Sources\cpu</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\hardware\mic_input_win32.h">
+    <ClInclude Include="..\src\hardware\mic_input.h">
       <Filter>Sources\hardware</Filter>
     </ClInclude>
     <ClInclude Include="..\src\output\output_direct3d11.h">

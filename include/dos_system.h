@@ -397,6 +397,7 @@ public:
 	virtual void Activate(void) {};
 	virtual void SaveState( std::ostream& stream );
 	virtual void LoadState( std::istream& stream );
+	static void SkipState( std::istream& stream );
 	virtual void UpdateDPB(unsigned char dos_drive) { (void)dos_drive; };
 
 	// INT 25h/INT 26h

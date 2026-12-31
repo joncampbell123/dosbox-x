@@ -6,7 +6,7 @@
 ; The lines after these are results of ARPL, shifts by a count that is a multiple of 32, and CMPXCHG:
 ; the dword in memory, EAX, and the flags, with all of them set and clear before.
 ; nasm -f bin -o PFERR.COM pferr.asm. Plain DOS (real mode, no EMM386), 4 MB, 486 or later.
-	cpu 586
+	cpu p4
 	org 100h
 PAGE	equ 201000h		; the page that comes and goes
 M	equ PAGE+10h		; the operand
@@ -88,6 +88,27 @@ pm32:	mov	ax,10h			; flat data
 	mov	cr0,eax
 	jmp	$+2
 
+	pushfd				; CPUID (EFLAGS.ID) with SSE: CR4.OSFXSR
+	pop	eax
+	mov	ecx,eax
+	xor	eax,200000h
+	push	eax
+	popfd
+	pushfd
+	pop	eax
+	xor	eax,ecx
+	test	eax,200000h
+	jz	.nosse
+	push	ebx
+	mov	eax,1
+	cpuid
+	pop	ebx
+	test	edx,2000000h
+	jz	.nosse
+	mov	eax,cr4
+	or	eax,200h
+	mov	cr4,eax
+.nosse:
 	fninit
 	lea	edi,[ebx+results]
 	mov	ax,30h			; FS: base 200000h, 64 KB
@@ -203,6 +224,16 @@ pm32:	mov	ax,10h			; flat data
 	T "movzx ecx,byte [ebp]",movzx ecx,byte [ebp]
 	T "bsf ecx,[ebp]",bsf ecx,[ebp]
 	T "imul ecx,[ebp]",imul ecx,[ebp]
+	T "stc; cmovc ecx,[ebp]",call .c58
+	T "clc; cmovc ecx,[ebp]",call .c59
+	jmp	.d58
+.c58:	stc
+	cmovc ecx,[ebp]
+	ret
+.c59:	clc
+	cmovc ecx,[ebp]
+	ret
+.d58:
 	T "lodsd",lodsd
 	T "mov edi,M+20h; movsd",call .c60
 	jmp	.d60
@@ -291,6 +322,32 @@ pm32:	mov	ax,10h			; flat data
 	T "cmp dword [PAGE-2],0",cmp dword [PAGE-2],0
 	T "xchg cx,[PAGE-1]",xchg cx,[PAGE-1]
 	T "add word [PAGE-1],1",add word [PAGE-1],1
+	; MMX and SSE, "U" without them
+	T "movq mm0,[ebp]",movq mm0,[ebp]
+	T "movq [ebp],mm0",movq [ebp],mm0
+	T "movd mm0,[ebp]",movd mm0,[ebp]
+	T "movd [ebp],mm0",movd [ebp],mm0
+	T "paddb mm0,[ebp]",paddb mm0,[ebp]
+	T "psllw mm0,[ebp]",psllw mm0,[ebp]
+	T "movntq [ebp],mm0",movntq [ebp],mm0
+	T "pinsrw mm0,[ebp],1",pinsrw mm0,[ebp],1
+	T "movups xmm0,[ebp]",movups xmm0,[ebp]
+	T "movups [ebp],xmm0",movups [ebp],xmm0
+	T "movaps [ebp],xmm0",movaps [ebp],xmm0
+	T "movss xmm0,[ebp]",movss xmm0,[ebp]
+	T "movss [ebp],xmm0",movss [ebp],xmm0
+	T "movhps [ebp],xmm0",movhps [ebp],xmm0
+	T "addps xmm0,[ebp]",addps xmm0,[ebp]
+	T "cvtpi2ps xmm0,[ebp]",cvtpi2ps xmm0,[ebp]
+	T "ucomiss xmm0,[ebp]",ucomiss xmm0,[ebp]
+	T "stmxcsr [ebp]",stmxcsr [ebp]
+	T "movq [fs:si],mm0",movq [fs:si],mm0
+	T "movq mm0,[PAGE-7]",movq mm0,[PAGE-7]
+	T "movq [PAGE-7],mm0",movq [PAGE-7],mm0
+	T "movq [PAGE-1],mm0",movq [PAGE-1],mm0
+	T "movups xmm0,[PAGE-9]",movups xmm0,[PAGE-9]
+	T "movups [PAGE-9],xmm0",movups [PAGE-9],xmm0
+	T "movups [PAGE-1],xmm0",movups [PAGE-1],xmm0
 	jmp	fetch
 
 ; EAX: name, EDX: code

@@ -34,8 +34,10 @@
 #include "regs.h"
 #include "cpu.h"
 #include "ide.h"
+#include "usb.h"
 #include "../dos/drives.h"
 #include "../ints/int10.h"
+#include "../hardware/mic_input.h"
 #include "paging.h"
 #include "voodoo.h"
 #include "../libs/tinyfiledialogs/tinyfiledialogs.h"
@@ -389,15 +391,11 @@ bool drive_mountimg_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * con
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        const char *e = s; while (isdigit(*e)) e++; if (*e == 'm' || *e == 's') e++;
-        const std::string opts = std::string(s,(size_t)(e-s));
-
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
         GFX_ReleaseMouse();
-        MenuBrowseImageFile(-1, false, false, false, "ide", opts);
+        MenuBrowseImageFile(-1, false, false, false, place->spec, place->opts);
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
 
@@ -428,15 +426,11 @@ bool drive_mountimgs_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * co
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        const char *e = s; while (isdigit(*e)) e++; if (*e == 'm' || *e == 's') e++;
-        const std::string opts = std::string(s,(size_t)(e-s));
-
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
         GFX_ReleaseMouse();
-        MenuBrowseImageFile(-1, false, false, true, "ide", opts);
+        MenuBrowseImageFile(-1, false, false, true, place->spec, place->opts);
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
 
@@ -544,8 +538,6 @@ bool drive_saveimg_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * cons
     return true;
 }
 
-bool IDE_CDROM_Eject(int index,bool slave);
-
 bool drive_unmount_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
     (void)menu;//UNUSED
     (void)menuitem;//UNUSED
@@ -557,21 +549,8 @@ bool drive_unmount_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * cons
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        int idx = (int)strtoul(s,(char**)(&s),10) - 1;
-        bool ms = false;
-
-        if (*s == 'm') {
-                ms = false;
-                s++;
-        }
-        else if (*s == 's') {
-                ms = true;
-                s++;
-        }
-
-        IDE_CDROM_Eject(idx,ms);
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
+        IDE_CDROM_RemoveDisc((signed char)place->index,place->slave);
         return true;
     }
     else {
@@ -596,21 +575,8 @@ bool drive_swap_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        int idx = (int)strtoul(s,(char**)(&s),10) - 1;
-        bool ms = false;
-
-        if (*s == 'm') {
-                ms = false;
-                s++;
-        }
-        else if (*s == 's') {
-                ms = true;
-                s++;
-        }
-
-        IDE_ATAPI_MediaChangeNotify(idx,ms,!dos_kernel_disabled);
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
+        IDE_ATAPI_MediaChangeNotify((signed char)place->index,place->slave,!dos_kernel_disabled);
         return true;
     }
     else {
@@ -694,6 +660,24 @@ bool drive_boot_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
     return true;
 }
 
+/* USB drives: pull the plug, or put it in again. The guest's driver notices it */
+bool drive_usbplug_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
+    (void)menu;//UNUSED
+
+    const IDEMenuPlace *place = IDE_MenuPlaceOf(menuitem->get_name());
+    if (place == NULL || place->spec != "usb") return false;
+
+    const int port = place->index - IDE_USB_FIRST;
+    const bool unplug = !USB_DriveUnplugged(port);
+    if (unplug && USB_DriveInUse(port) &&
+        !systemmessagebox(MSG_Get("WARNING"),formatString(MSG_Get("USB_UNPLUG_CONFIRM"),place->opts.c_str()).c_str(),"yesno","warning",1))
+        return true;
+    USB_UnplugDrive(port,unplug);
+    LOG_MSG("USB: the drive on port %s is %s",place->opts.c_str(),USB_DriveUnplugged(port) ? "unplugged" : "plugged in");
+    DOS_EnableDriveIDEMenu((unsigned int)place->index,0);
+    return true;
+}
+
 const DOSBoxMenu::callback_t drive_callbacks[] = {
 #if defined(WIN32)
     drive_mountauto_menu_callback,
@@ -716,6 +700,8 @@ const DOSBoxMenu::callback_t drive_callbacks[] = {
     drive_boot_menu_callback,
     drive_bootimg_menu_callback,
     drive_saveimg_menu_callback,
+    drive_usbplug_menu_callback,
+    drive_usbplug_menu_callback,
     NULL
 };
 
@@ -837,6 +823,8 @@ const char *drive_opts[][2] = {
     { "boot",                   "Boot from drive" },
     { "bootimg",                "Boot from disk image" },
     { "saveimg",                "Save to disk image" },
+    { "usbunplug",              "Unplug USB drive" },
+    { "usbplug",                "Plug in USB drive" },
     { NULL, NULL }
 };
 
@@ -983,6 +971,29 @@ bool mixer_mute_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
     (void)menu;//UNUSED
     (void)menuitem;//UNUSED
     MENU_mute(!MENU_get_mute());
+    return true;
+}
+
+/* the source all sound cards record from: "recording source" of their sections */
+void update_recording_source_menu(void) {
+    const int source = MIC_GetSourceOfAllCards(); /* -1: they differ */
+    mainMenu.get_item("rec_source_silence").check(source == MIC_SOURCE_SILENCE).refresh_item(mainMenu);
+    mainMenu.get_item("rec_source_hiss").check(source == MIC_SOURCE_HISS).refresh_item(mainMenu);
+    mainMenu.get_item("rec_source_1khz").check(source == MIC_SOURCE_1KHZ_TONE).refresh_item(mainMenu);
+    mainMenu.get_item("rec_source_microphone").check(source == MIC_SOURCE_MICROPHONE).refresh_item(mainMenu);
+    mainMenu.get_item("rec_microphone").check(source == MIC_SOURCE_MICROPHONE).refresh_item(mainMenu);
+}
+
+bool recording_source_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
+    (void)menu;//UNUSED
+    const std::string &name = menuitem->get_name();
+    unsigned int source = MIC_SOURCE_SILENCE;
+    if (name == "rec_source_hiss") source = MIC_SOURCE_HISS;
+    else if (name == "rec_source_1khz") source = MIC_SOURCE_1KHZ_TONE;
+    else if (name == "rec_source_microphone") source = MIC_SOURCE_MICROPHONE;
+    else if (name == "rec_microphone" && MIC_GetSourceOfAllCards() != MIC_SOURCE_MICROPHONE) source = MIC_SOURCE_MICROPHONE;
+    MIC_SetSourceOfAllCards(source);
+    update_recording_source_menu();
     return true;
 }
 
@@ -3649,6 +3660,22 @@ void AllocCallback1() {
                     set_callback_function(mixer_swapstereo_menu_callback);
                 mainMenu.alloc_item(DOSBoxMenu::item_type_id,"mixer_mute").set_text("Mute").
                     set_callback_function(mixer_mute_menu_callback);
+#if defined(C_HOST_MICROPHONE)
+                const bool have_microphone = true;
+#else
+                const bool have_microphone = false;
+#endif
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_microphone").set_text("Record from the microphone").
+                    set_callback_function(recording_source_menu_callback).enable(have_microphone);
+                mainMenu.alloc_item(DOSBoxMenu::submenu_type_id,"RecordingSourceMenu").set_text("Recording source");
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_silence").set_text("Silence").
+                    set_callback_function(recording_source_menu_callback);
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_hiss").set_text("Hiss").
+                    set_callback_function(recording_source_menu_callback);
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_1khz").set_text("1 kHz tone").
+                    set_callback_function(recording_source_menu_callback);
+                mainMenu.alloc_item(DOSBoxMenu::item_type_id,"rec_source_microphone").set_text("Microphone").
+                    set_callback_function(recording_source_menu_callback).enable(have_microphone);
                 mainMenu.alloc_item(DOSBoxMenu::item_type_id,"mixer_info").set_text("Show sound mixer volumes").
                     set_callback_function(mixer_info_menu_callback);
                 mainMenu.alloc_item(DOSBoxMenu::item_type_id,"sb_info").set_text("Show Sound Blaster configuration").
@@ -3869,6 +3896,8 @@ void AllocCallback1() {
                     const std::string name = std::string("drive_") + c + "_" + drive_opts[i][0];
                     if ((!strcmp(drive_opts[i][0], "boot")||!strcmp(drive_opts[i][0], "bootimg")||!strcmp(drive_opts[i][0], "div3"))&&(c!='A'&&c!='C'&&c!='D'))
                         continue;
+                    if (!strncmp(drive_opts[i][0], "usb", 3)) /* only in the menus of the USB ports */
+                        continue;
                     if (!strcmp(drive_opts[i][1], "--"))
                         mainMenu.alloc_item(DOSBoxMenu::separator_type_id,name);
                     else
@@ -3876,29 +3905,20 @@ void AllocCallback1() {
                 }
             }
 
-	    {
-                char name[128],tmp[128];
+            /* CD-ROM drives without a drive letter, USB drives */
+            for (const auto &place : IDE_MenuPlaces()) {
+                mainMenu.alloc_item(DOSBoxMenu::submenu_type_id,place.name).set_text(place.text);
 
-                /* Additional menus for IDE-only device mounts */
-                for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++) {
-                    for (unsigned int ms=0;ms < 2;ms++) {
-                        sprintf(name,"IDEDrive%u%c",ide+1,ms?'s':'m');
-                        sprintf(tmp,"IDE %u%c",ide+1,ms?'s':'m');
-
-                        DOSBoxMenu::item &ditem = mainMenu.alloc_item(DOSBoxMenu::submenu_type_id,name);
-                        ditem.set_text(tmp);
-
-                        for (size_t i=0;drive_opts[i][0] != NULL;i++) {
-	                    const std::string sname = std::string(name) + "_" + drive_opts[i][0];
-                            if (!strcmp(drive_opts[i][1], "--"))
-                                mainMenu.alloc_item(DOSBoxMenu::separator_type_id,sname);
-                            else
-                                mainMenu.alloc_item(DOSBoxMenu::item_type_id,sname).set_text(drive_opts[i][1]).set_callback_function(drive_callbacks[i]);
-	                }
-	            }
-	        }
-	    }
-
+                for (size_t i=0;drive_opts[i][0] != NULL;i++) {
+                    const std::string sname = place.name + "_" + drive_opts[i][0];
+                    if (!IDE_MenuPlaceHas(place,drive_opts[i][0]))
+                        continue;
+                    if (!strcmp(drive_opts[i][1], "--"))
+                        mainMenu.alloc_item(DOSBoxMenu::separator_type_id,sname);
+                    else
+                        mainMenu.alloc_item(DOSBoxMenu::item_type_id,sname).set_text(drive_opts[i][1]).set_callback_function(drive_callbacks[i]);
+                }
+            }
         }
 
         {

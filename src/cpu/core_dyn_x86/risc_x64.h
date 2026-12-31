@@ -556,6 +556,16 @@ static void gen_load_host(void * data,DynReg * dr1,Bitu size) {
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
+static void gen_dop_word_imm(DualOps op,bool dword,DynReg * dr1,Bits imm);
+/* the arithmetic flags of the guest from data (reg_flags after a call that sets them there), tmp is released */
+static void gen_setflags_host(void * data,DynReg * tmp) {
+	gen_protectflags();
+	gen_load_host(data,tmp,4);
+	gen_dop_word_imm(DOP_AND,true,tmp,FMASK_TEST);
+	opcode(FindDynReg(tmp)->index).setea(4,-1,0,CALLSTACK).Emit8(0x89); // mov [rsp+8/40], tmp
+	gen_releasereg(tmp);
+}
+
 static void gen_mov_host(void * data,DynReg * dr1,Bitu size,Bitu di1=0) {
 	int idx = FindDynReg(dr1,size==4)->index;
 	opcode op;
@@ -981,6 +991,18 @@ static void gen_lea_imm_mem(DynReg * ddr,DynReg * dsr,void* data) {
 static void gen_imul_word(bool dword,DynReg * dr1,DynReg * dr2) {
 	// dr1 = dr1*dr2
 	opcode(FindDynReg(dr1)->index,dword).setrm(FindDynReg(dr2)->index).Emit16(0xAF0F);
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
+/* CMOVcc: dr1=dr2 if the condition holds. The guest flags must be active (gen_needflags) */
+static void gen_cmov_word(BranchTypes type,bool dword,DynReg * dr1,DynReg * dr2) {
+	opcode(FindDynReg(dr1)->index,dword).setrm(FindDynReg(dr2)->index).Emit16((uint16_t)(0x400F+((unsigned int)type<<8)));
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
+/* BSWAP (0F C8+r, which has the form of a ModRM byte with reg=1). Changes no flags */
+static void gen_bswap(DynReg * dr1) {
+	opcode(1).setrm(FindDynReg(dr1)->index).Emit8(0x0F);
 	dr1->flags|=DYNFLG_CHANGED;
 }
 

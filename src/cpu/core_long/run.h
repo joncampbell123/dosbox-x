@@ -34,6 +34,12 @@ inline void Step() {
 	if (!Execute()) cpu_long.rip = NextIP();
 }
 
+#if LONG_DYNAMIC
+}
+#include "dyn.h"
+namespace {
+#endif
+
 /* cpu_long counts, also if something else than this core changed it */
 void Enter_() {
 	FillFlags(); /* no lazy flags of the 32-bit cores */
@@ -50,6 +56,7 @@ void Enter_() {
 		m.new_state = false;
 		FindMSRs();
 		FlushTLB();
+		DynReset(); /* the memory can be another one */
 		UpdateWatch();
 		m.cr3_low = ~(uint64_t)0u;
 	}
@@ -82,6 +89,7 @@ void Leave_() {
 Bits CPU_Core_Long_Run(void) {
 	if (!cpu_long.active) {
 		/* the guest left long mode, or the CPU was reset */
+		DynReset();
 		if (cpudecoder == &CPU_Core_Long_Run) cpudecoder = CPU_LongOuterCore();
 		return CBRET_NONE;
 	}
@@ -111,6 +119,10 @@ Bits CPU_Core_Long_Run(void) {
 	m.debug_stop = false;
 	m.debugger = DEBUG_NeedsEmulatedCore();
 #endif
+#if LONG_DYNAMIC
+	const bool dynamic = cpudecoder == &CPU_Core_Long_Run && DynSelected() && DynInit();
+	if (!dynamic) DynReset();
+#endif
 	for (;;) {
 		try {
 #if C_DEBUG
@@ -123,6 +135,15 @@ Bits CPU_Core_Long_Run(void) {
 					Step();
 					if (m.debug_stop) { Leave_(); return (Bits)debugCallback; }
 				}
+			}
+			else
+#endif
+#if LONG_DYNAMIC
+			if (dynamic) {
+				DynRun();
+#if C_DEBUG && !C_HEAVY_DEBUG
+				if (GCC_UNLIKELY(m.debug_stop)) { Leave_(); return (Bits)debugCallback; }
+#endif
 			}
 			else
 #endif
@@ -174,6 +195,46 @@ void CPU_LongStep(void) {
 	if (cpu_long.active) Leave_();
 	cpu_long.active &= ~(uint64_t)CPU_LONG_HALTED;
 	CPU_Cycles = cycles - 1;
+}
+
+/* #DB of the guest, for the KVM core. dr6: the reason */
+void CPU_LongDebugException(const uint32_t dr6) {
+	m.new_state = true;
+	Enter_();
+	RaiseDebug(dr6);
+	if (cpu_long.active) Leave_();
+}
+
+/* The guest is at the first instruction of its #UD handler, where the KVM core stopped it. If the exception is from a 3DNow!
+ * instruction or FEMMS, return from it, to run the instruction here. Otherwise nothing changes */
+bool CPU_LongUndo3DNow(void) {
+	const CPU_LongState saved = cpu_long;
+	const bool nmi = CPU_NMI_active;
+	bool found = false;
+	m.new_state = true; /* the guest ran under KVM since the last time */
+	Enter_();
+	try {
+		m.pre = m.no_prefix;
+		m.pre.os = 8; /* IRETQ */
+		Iret();
+		FetchStart();
+		uint8_t op = Fetchb();
+		while (IsPrefix(op) && (m.l64 || (op & 0xF0u) != 0x40)) op = Fetchb();
+		if (op == 0x0F) {
+			op = Fetchb();
+			found = op == 0x0E || op == 0x0F;
+		}
+	}
+	catch (const LongFault &) {
+		found = false;
+	}
+	CPU_NMI_active = nmi; /* that was no IRET of the guest */
+	if (!found) {
+		cpu_long = saved;
+		Enter_();
+	}
+	Leave_();
+	return found;
 }
 
 /* an interrupt from the PIC, or an NMI */

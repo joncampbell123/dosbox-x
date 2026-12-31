@@ -198,26 +198,35 @@ float JOYSTICK_GetMove_Y(Bitu which) {
 	return 0.0f;
 }
 
+static Bitu joystick_base = 0x200; /* a Plug & Play sound card can move it */
+
 class JOYSTICK:public Module_base{
 private:
 	IO_ReadHandleObject ReadHandler;
 	IO_WriteHandleObject WriteHandler;
+	bool timed = false;
 public:
+	void InstallPorts(void) {
+		ReadHandler.Uninstall();
+		WriteHandler.Uninstall();
+		ReadHandler.Install(joystick_base+1u,timed ? read_p201_timed : read_p201,IO_MB);
+		WriteHandler.Install(joystick_base+1u,timed ? write_p201_timed : write_p201,IO_MB);
+	}
 	JOYSTICK(Section* configuration):Module_base(configuration){
 		Section_prop * section=static_cast<Section_prop *>(configuration);
 
-		bool timed = section->Get_bool("timed");
-		if(timed) {
-			ReadHandler.Install(0x201,read_p201_timed,IO_MB);
-			WriteHandler.Install(0x201,write_p201_timed,IO_MB);
-		} else {
-			ReadHandler.Install(0x201,read_p201,IO_MB);
-			WriteHandler.Install(0x201,write_p201,IO_MB);
-		}
+		timed = section->Get_bool("timed");
+		InstallPorts();
 	}
 };
 
 static JOYSTICK* test = NULL;
+
+void JOYSTICK_SetBase(Bitu base) {
+	if (joystick_base == base) return;
+	joystick_base = base;
+	if (test != NULL) test->InstallPorts();
+}
 
 void JOYSTICK_Destroy(Section* sec) {
     (void)sec;//UNUSED

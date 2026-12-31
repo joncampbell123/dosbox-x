@@ -72,6 +72,7 @@ MemHandle                   MEM_NextHandle(MemHandle handle);
 MemHandle                   MEM_NextHandleAt(MemHandle handle,Bitu where);
 
 uint32_t                    MEM_HardwareAllocate(const char *name,uint32_t sz);
+uint32_t                    MEM_DeviceBaseOutsideRAM(const char *name,uint32_t base);
 
 static constexpr bool build_memlimit_32bit(void) {
 	return sizeof(void*) < 8;

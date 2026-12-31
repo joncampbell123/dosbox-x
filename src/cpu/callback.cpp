@@ -282,10 +282,10 @@ bool CPU_IsHLTed(void);
 
 static void CALLBACK_IdleUntil_Wake(Bitu val) {
 	(void)val;
-	const uint32_t eip = CB_SOFFSET+call_idle*CB_SIZE;
-	if (CPU_IsHLTed() && cpu.hlt.cs == CB_SEG && cpu.hlt.eip == eip &&
-		SegValue(cs) == CB_SEG && reg_eip == eip)
-		reg_eip = eip + 1;	/* past the first NOP: HLT_Decode resumes, the stub runs to the stop callback */
+	/* the stub of CALLBACK_Idle(), or one of a callback that called CALLBACK_HaltFor() */
+	if (CPU_IsHLTed() && cpu.hlt.cs == CB_SEG && SegValue(cs) == CB_SEG && reg_eip == cpu.hlt.eip &&
+		phys_readb(PhysMake(CB_SEG,(uint16_t)reg_eip)) == 0x90)
+		reg_eip++;	/* past the first NOP: HLT_Decode resumes, the stub runs on */
 }
 
 void *CALLBACK_IdleUntil_Wake_PIC_Event = (void*)((uintptr_t)CALLBACK_IdleUntil_Wake);	/* save state table (pic.cpp) */
@@ -318,6 +318,16 @@ bool CALLBACK_IdleUntil(double endtime) {
 		CPU_Cycles = 0;
 	}
 	return true;
+}
+
+/* For a callback whose stub polls (CB_INT16: NOPs and a jump back to the callback): halt the CPU on the NOP
+ * at CS:IP until an interrupt comes, or for 'ms' of emulated time at the most. Unlike CALLBACK_Idle() no
+ * machine loop runs in here, so a multitasker may switch to another task while this one waits. */
+void CALLBACK_HaltFor(double ms) {
+	if (SegValue(cs) != CB_SEG || !GETFLAG(IF) || CPU_IsHLTed()) return;
+	PIC_RemoveEvents(CALLBACK_IdleUntil_Wake);
+	PIC_AddEvent(CALLBACK_IdleUntil_Wake,ms);
+	CPU_HLT(reg_eip);
 }
 
 void CALLBACK_IdleNoInts(void) {
@@ -359,7 +369,10 @@ static Bitu default_handler(void) {
 	return CBRET_NONE;
 }
 
+bool DOS_FinishLostCall(void);
+
 static Bitu stop_handler(void) {
+	if (DOS_FinishLostCall()) return CBRET_NONE;
 	return CBRET_STOP;
 }
 
@@ -871,6 +884,21 @@ Bitu CALLBACK_SetupExtra(Bitu callback, Bitu type, PhysPt physAddress, bool use_
 		if (use_cb) CALLBACK_WriteInstr(physAddress+0x08,callback);	//Callback instruction
 		phys_writeb(physAddress+0x08+CALLBACK_InstrLength(),(uint8_t)0xCF);	//An IRET Instruction
 		return 0x09+CALLBACK_InstrLength();
+	case CB_IRQ13: {	// FPU exception, int75, without a callback instruction
+		static const uint8_t code[] = {
+			0x50,			// push ax
+			0x30, 0xc0,		// xor al, al
+			0xe6, 0xf0,		// out 0xF0, al		lowers IRQ 13
+			0xb0, 0x20,		// mov al, 0x20
+			0xe6, 0xa0,		// out 0xA0, al
+			0xe6, 0x20,		// out 0x20, al
+			0x58,			// pop ax
+			0xcd, 0x02,		// int 0x02
+			0xcf			// iret
+		};
+		for (const uint8_t b : code) phys_writeb(physAddress++,b);
+		return sizeof(code);
+	}
 	default:
 		E_Exit("CALLBACK:Setup:Illegal type %u",(unsigned int)type);
 	}

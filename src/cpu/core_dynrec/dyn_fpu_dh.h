@@ -124,6 +124,9 @@ static bool dh_fpu_wanted(void) {
 	       (fpu.cw.reg & FPUStatusWord::exceptionMask) == FPUStatusWord::exceptionMask;
 }
 
+// blocks are translated for the host FPU now
+static bool dh_fpu_block(void) { return drc_dh.active; }
+
 /* called with the state in the common FPU code: translate for the mode the control word
  * asks for */
 static void dh_fpu_mode_check(void) {
@@ -141,6 +144,7 @@ static void dh_fpu_fldcw_unmasked(void) {
 	uint16_t cw;
 	memcpy(&cw,drc_dh.temp,2);
 	fpu.cw = cw;
+	fpu_detail::UpdateSummary();
 }
 
 /* load the guest state into the host FPU unless it is there */
@@ -400,6 +404,7 @@ static void dh_fpu_store_pop(unsigned int esc,unsigned int bytes) {
 	else gen_call_function_R(dyn_pf(FPU_FST_I64),FC_ADDR);
 	dyn_check_pagefault();
 	gen_call_function_raw(FPU_FPOP);
+	dyn_fpu_check_code_changed(esc);
 	dyn_fpu_post_instruction(true);
 	gen_im_fill32(done);
 }
@@ -420,6 +425,7 @@ static void dh_fpu_instruction(unsigned int esc,void (*c_esc)(void)) {
 	if (!native) {
 		dh_emit_flush();
 		c_esc();
+		dyn_fpu_check_code_changed(esc);
 		dyn_fpu_post_instruction(true);
 		return;
 	}

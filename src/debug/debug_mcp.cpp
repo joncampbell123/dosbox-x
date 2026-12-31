@@ -7,6 +7,7 @@
          (defined(C_SDL2_NET) && C_SDL2_NET))
 
 #include "debug.h"
+#include "dosbox.h"
 
 #if defined(C_SDL2_NET) && C_SDL2_NET
 #include <SDL2/SDL_net.h>
@@ -542,6 +543,22 @@ void WaitForOutgoingDrain()
     }
 }
 
+/* BREAK waits until no call that DOSBox-X runs is in progress (DOSBOX_WhenSettled()), so that a state saved or loaded
+ * while the debugger is stopped fits. The commands after it wait too, and its response comes when the guest stopped. */
+bool g_break_pending = false;
+std::string g_break_id;
+
+void BreakNow()
+{
+    if (!g_break_pending)
+        return; // the server was stopped meanwhile
+    g_break_pending = false;
+    BeginCapture();
+    DEBUG_EnableDebugger();
+    auto output = EndCapture();
+    SendResponse(g_break_id, true, output);
+}
+
 void ProcessControlCommand(const std::string& line)
 {
     ControlRequest request;
@@ -565,14 +582,16 @@ void ProcessControlCommand(const std::string& line)
         return;
     }
 
+    if (request.command == "BREAK") {
+        g_break_pending = true;
+        g_break_id = request.id;
+        DOSBOX_WhenSettled(BreakNow);
+        return;
+    }
+
     BeginCapture();
 
-    bool ok = true;
-    if (request.command == "BREAK") {
-        DEBUG_EnableDebugger();
-    } else {
-        ok = DEBUG_ExecuteCommand(request.payload.c_str());
-    }
+    const bool ok = DEBUG_ExecuteCommand(request.payload.c_str());
 
     auto output = EndCapture();
     SendResponse(request.id, ok, output);
@@ -622,6 +641,7 @@ void ControlServer_Stop()
         g_thread.join();
 
     g_connected.store(false);
+    g_break_pending = false;
     g_port = 0;
 
     {
@@ -670,7 +690,7 @@ void ControlServer_SendEvent(
 void ControlServer_Poll()
 {
     std::string command;
-    while (PopIncoming(command)) {
+    while (!g_break_pending && PopIncoming(command)) {
         std::fprintf(stderr,
                      "[ControlClient] mcp command %s\n",
                      command.c_str());

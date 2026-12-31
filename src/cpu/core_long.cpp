@@ -16,7 +16,8 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-/* The CPU in long mode (cputype=opteron), interpreted: 64-bit code, and the 16-bit and 32-bit code of compatibility mode.
+/* The CPU in long mode (cputype=opteron): 64-bit code, and the 16-bit and 32-bit code of compatibility mode. This is an
+ * interpreter. With a dynamic core on an x86-64 host core_long/dyn.h translates 64-bit code and uses it for the rest.
  *
  * While the guest is in long mode, cpu_long (cpu_state.h) has the registers, segments and tables, and cpudecoder is
  * CPU_Core_Long_Run() instead of the core that the settings select. That core is back when the guest leaves long mode, so
@@ -31,7 +32,37 @@
  * change a register. The arithmetic flags are lazy: the result, the carries out of each bit, and the auxiliary carry. */
 
 #include <algorithm>
+#include <assert.h>
+#include <errno.h>
 #include <string.h>
+
+#include "config.h"
+
+/* translation instead of interpreting, see core_long/dyn.h */
+#if ((C_DYNAMIC_X86) || (C_DYNREC)) && (defined(__x86_64__) || defined(_M_X64))
+# define LONG_DYNAMIC 1
+#else
+# define LONG_DYNAMIC 0
+#endif
+#if LONG_DYNAMIC
+# include <exception>
+# if defined(_MSC_VER)
+#  include <intrin.h>
+# else
+#  include <cpuid.h>
+# endif
+# include <xmmintrin.h>
+# if defined(WIN32)
+#  include <windows.h>
+# endif
+# if (C_HAVE_MPROTECT)
+#  include <sys/mman.h>
+#  include <limits.h>
+#  ifndef PAGESIZE
+#   define PAGESIZE 4096
+#  endif
+# endif
+#endif
 
 #include "dosbox.h"
 #include "callback.h"
@@ -74,6 +105,8 @@ extern bool mustCompleteInstruction;	/* the debugger steps: a string instruction
 #endif
 extern bool cpu_triple_fault_reset;
 extern bool ignore_opcode_63;
+extern bool enable_syscall;
+extern uint16_t cpu_sep_cs;
 extern uint8_t lastint;
 void On_Software_CPU_Reset();
 int64_t CPU_RDTSC();
@@ -137,6 +170,8 @@ struct {
 	uint8_t		sp_size;
 	uint64_t	base[6];		/* 64-bit code: segment bases */
 	bool		flat[6][2];		/* compatibility mode: no limit or type to check for [write] */
+	bool		flat32;			/* 32-bit code, and CS, DS, ES and SS are all of the 4 GB: it can be translated */
+	int64_t		last[6];		/* there: the last byte that needs no check, or -1 */
 
 	/* the instruction */
 	uint64_t	ip;			/* its RIP */
@@ -170,6 +205,35 @@ struct {
 	XMM_Reg		xmm8[8];		/* XMM8-XMM15 while the core runs */
 	CPU_Decoder	*outer;			/* the core that the settings select */
 } m;
+
+#if LONG_DYNAMIC
+/* the translated code and what calls it, see core_long/dyn.h */
+struct {
+	uint32_t	gen;			/* bits 0 to 4: DynMode(), the others count up when dyn_jump[] is not valid any more */
+	uint8_t		of;			/* OF while translated code runs */
+	bool		changed;		/* blocks were discarded */
+	bool		fault;			/* LongFault */
+	uint8_t		fault_vector;
+	uint32_t	fault_error;
+	uint32_t	host_mxcsr;
+	uint8_t		x87;			/* the host's x87 has the control word of the guest, see Translator::X87State */
+	uint16_t	host_cw;
+	uint8_t		environment[28];	/* for FNSTENV and FLDENV */
+	uint8_t		*pointer;		/* where the operand is, from DynSlow() */
+	uint64_t	temp;
+	uint64_t	link;			/* the DynLink that the block was left by */
+	uint64_t	code;			/* the start of the cache */
+	struct DynBlock *block;			/* that DynFind() found */
+	std::exception_ptr other;		/* any other exception */
+} dyn;
+void DynForgetJumps();
+void DynMapChanged(MEM_MapChangeKind kind,Bitu page,Bitu pages);
+void DynReset();
+#else
+inline void DynForgetJumps() { }
+inline void DynMapChanged(MEM_MapChangeKind,Bitu,Bitu) { }
+inline void DynReset() { }
+#endif
 
 inline uint64_t *R() { return cpu_long.reg; }
 
@@ -274,12 +338,17 @@ void FlushTLB() {
 		tlb.gen = (uint64_t)1u << 52u;
 	}
 	memset(tlb.large,0,sizeof(tlb.large));
+	DynForgetJumps();
 }
-void MapChanged(MEM_MapChangeKind,Bitu,Bitu) { FlushTLB(); }
+void MapChanged(MEM_MapChangeKind kind,Bitu page,Bitu pages) {
+	FlushTLB();
+	DynMapChanged(kind,page,pages);
+}
 
 inline unsigned int LargeHash(const uint64_t la) { return (unsigned int)((la >> 21u) ^ (la >> 33u)) & 0xFFFu; }
 
 void InvalidatePage(const uint64_t la) {
+	DynForgetJumps();
 	const unsigned int h = LargeHash(la);
 	const bool large = (tlb.large[h >> 6u] >> (h & 63u)) & 1u;
 	const uint64_t tag = (la >> 12u) | tlb.gen;
@@ -707,7 +776,10 @@ void UpdateMode() {
 		const bool ok = !s.unusable && s.present && s.limit == 0xFFFFFFFFu && (s.type & 0xCu) != 4u;
 		m.flat[i][0] = ok && (!(s.type & 8u) || (s.type & 2u));
 		m.flat[i][1] = ok && !(s.type & 8u) && (s.type & 2u);
+		m.last[i] = (!s.unusable && s.present && (s.type & 0xEu) == 2u) ? (int64_t)s.limit : -1; /* data, writable */
 	}
+	const auto all = [](const unsigned int i,const bool write) { return m.flat[i][write] && cpu_long.seg[i].base == 0; };
+	m.flat32 = !m.l64 && c.db && cpu_long.seg[ss].db && all(cs,false) && all(ds,true) && all(es,true) && all(ss,true);
 }
 void SetCPL(const unsigned int cpl) {
 	m.cpl = cpl;
@@ -757,7 +829,7 @@ void NullSegment(const uint8_t seg,const uint16_t sel) {
 	memset(&s,0,sizeof(s));
 	s.selector = sel;
 	s.unusable = 1;
-	if (seg == fs || seg == gs) s.base = base; /* AMD's CPUs keep it */
+	if ((seg == fs || seg == gs) && !CPU_IsCoreI7()) s.base = base; /* AMD's CPUs keep it */
 	if (seg == ss) { s.dpl = dpl; s.db = 1; }
 }
 
@@ -849,7 +921,9 @@ void Deliver(const uint8_t vector,const EventKind kind,const uint32_t error,cons
 	sp &= ~(uint64_t)15u;
 
 	const bool has_error = kind == EVENT_FAULT && (vector == 8 || (vector >= 10 && vector <= 14) || vector == 17);
-	const uint64_t frame[6] = { error,ip,cpu_long.seg[cs].selector,(Flags() & ~(uint64_t)FLAG_RF) | (kind == EVENT_FAULT ? (uint64_t)FLAG_RF : 0u),
+	/* RF: the instruction starts again after a fault. An interrupt can come between the IRET that sets RF and the instruction */
+	const uint64_t rf = kind == EVENT_FAULT ? (uint64_t)FLAG_RF : kind == EVENT_EXTERNAL ? (cpu_long.rflags & FLAG_RF) : 0u;
+	const uint64_t frame[6] = { error,ip,cpu_long.seg[cs].selector,(Flags() & ~(uint64_t)FLAG_RF) | rf,
 		R()[RSP],cpu_long.seg[ss].selector };
 	const bool user = cpl == 3;
 	sp -= has_error ? 48u : 40u;

@@ -15,13 +15,9 @@
  *  with this program; if not, write to the Free Software Foundation, Inc.,
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
-/* FIXME: This code... well... it could be done better.
- *        It was written back when all mixer callbacks were potentially done from
- *        the SDL audio thread. DOSBox-X has since moved to a model where within
- *        the timer tick, audio can be rendered up to the "current time" at any
- *        time. So while the event queue idea was appropriate at the time, it's
- *        no longer needed and just like the GUS and SB code could be written to
- *        trigger a mixer render "up-to" for every change instead. --J.C. */
+/* The guest's changes of the output go into a queue with the time of each, in ms as PIC_FullIndex() counts it.
+ * The mixer may render at any time, "up to" now, also many times in a ms: a card does it before a register write.
+ * The callback renders the time that belongs to the samples it is asked for, and leaves later changes in the queue. */
  
 //#define SPKR_DEBUGGING
 #include <math.h>
@@ -70,7 +66,7 @@ typedef struct {
 pic_tickindex_t SPKR_SPEED = 1.0;
 
 struct DelayEntry {
-	pic_tickindex_t index;
+	pic_tickindex_t index; // PIC_FullIndex() of the change
 	bool output_level;
 };
 
@@ -98,13 +94,23 @@ static struct {
 	Bitu used;
 } spkr;
 
+/* The time of the next sample to render. Not in the save state, restarted when it is too far from the present. */
+static pic_tickindex_t spkr_render_time = 0;
+
+static bool previous_output_level = false; // of the last change that went into the queue
+
+/* The time has jumped, the times in the queue mean nothing any more: only the last level counts */
+static void FlushDelayEntries(void) {
+	if (spkr.used != 0) spkr.volwant = spkr.entries[spkr.used-1].output_level ? SPKR_VOLUME : 0;
+	spkr.used = 0;
+}
+
 inline static void AddDelayEntry(pic_tickindex_t index, bool new_output_level) {
 #ifdef SPKR_DEBUGGING
-	if (index < 0 || index > 1) {
-		LOG_MSG("AddDelayEntry: index out of range %f at %f", index, PIC_FullIndex());
+	if (index > PIC_FullIndex()) {
+		LOG_MSG("AddDelayEntry: index out of range %f at %f", (double)index, (double)PIC_FullIndex());
 	}
 #endif
-	static bool previous_output_level = 0;
 	if (new_output_level == previous_output_level) {
 		return;
 	}
@@ -135,8 +141,11 @@ static void CheckPITSynchronization(void) {
         pic_tickindex_t delta = spkr.pit_index - now_rel;
 
         if (spkr.pit_mode == 3) {
+            /* Near an edge, one of the two can be past it and the other not yet */
             if (delta >= (spkr.pit_half/2))
                 delta -=  spkr.pit_half;
+            else if (delta < -(spkr.pit_half/2))
+                delta +=  spkr.pit_half;
         }
         else {
             if (delta >=  spkr.pit_half)
@@ -154,7 +163,10 @@ static void CheckPITSynchronization(void) {
 #if 0//enable this when debugging PC speaker code
             LOG_MSG("PIT speaker synchronization error %.9f",delta);
 #endif
-            spkr.pit_index = now_rel;
+            if (spkr.pit_mode == 3)
+                spkr.pit_index -= delta; /* not now_rel: that would lose an edge or add one */
+            else
+                spkr.pit_index = now_rel;
         }
         else {
             spkr.pit_index -= delta * 0.005;
@@ -163,11 +175,12 @@ static void CheckPITSynchronization(void) {
 }
 
 static void ForwardPIT(pic_tickindex_t newindex) {
-#ifdef SPKR_DEBUGGING
-	if (newindex < 0 || newindex > 1) {
-		LOG_MSG("ForwardPIT: index out of range %f at %f", newindex, PIC_FullIndex());
+	/* The time can jump: a save state was loaded, or the channel was off. CheckPITSynchronization() does the rest. */
+	if (newindex < spkr.last_index - 1.0 || newindex > spkr.last_index + 100.0) {
+		FlushDelayEntries();
+		spkr.last_index = newindex;
 	}
-#endif
+	if (newindex <= spkr.last_index) return;
 	pic_tickindex_t passed=(newindex-spkr.last_index);
 	pic_tickindex_t delay_base=spkr.last_index;
 	spkr.last_index=newindex;
@@ -281,7 +294,7 @@ void PCSPEAKER_SetPITControl(Bitu mode) {
     if (spkr.chan == NULL)
         return;
 
-    pic_tickindex_t newindex = PIC_TickIndex();
+    pic_tickindex_t newindex = PIC_FullIndex();
 	ForwardPIT(newindex);
 #ifdef SPKR_DEBUGGING
 	fprintf(PCSpeakerLog, "%f pit command: %u\n", PIC_FullIndex(), mode);
@@ -322,10 +335,10 @@ void PCSPEAKER_SetCounter_NoNewMode(Bitu cntr) {
 
     if (!spkr.last_ticks) {
 		if(spkr.chan) spkr.chan->Enable(true);
-		spkr.last_index=0;
+		spkr.last_index=PIC_FullIndex();
 	}
 	spkr.last_ticks=PIC_Ticks;
-	pic_tickindex_t newindex=PIC_TickIndex();
+	pic_tickindex_t newindex=PIC_FullIndex();
 	ForwardPIT(newindex);
 	switch (spkr.pit_mode) {
 	case 0:		/* Mode 0 one shot, used with "realsound" (PWM) */
@@ -396,10 +409,10 @@ void PCSPEAKER_SetCounter(Bitu cntr, Bitu mode) {
 #endif
 	if (!spkr.last_ticks) {
 		if(spkr.chan) spkr.chan->Enable(true);
-		spkr.last_index=0;
+		spkr.last_index=PIC_FullIndex();
 	}
 	spkr.last_ticks=PIC_Ticks;
-	pic_tickindex_t newindex=PIC_TickIndex();
+	pic_tickindex_t newindex=PIC_FullIndex();
 	ForwardPIT(newindex);
     spkr.pit_index = 0; // THIS function is always called on the port 43h reset case
     switch (mode) {
@@ -498,10 +511,10 @@ void PCSPEAKER_SetType(bool pit_clock_gate_enabled, bool pit_output_enabled) {
 #endif
 	if (!spkr.last_ticks) {
 		if(spkr.chan) spkr.chan->Enable(true);
-		spkr.last_index=0;
+		spkr.last_index=PIC_FullIndex();
 	}
 	spkr.last_ticks=PIC_Ticks;
-	pic_tickindex_t newindex=PIC_TickIndex();
+	pic_tickindex_t newindex=PIC_FullIndex();
 	ForwardPIT(newindex);
 	// pit clock gate enable rising edge is a trigger
 
@@ -560,27 +573,23 @@ void PCSPEAKER_SetType(bool pit_clock_gate_enabled, bool pit_output_enabled) {
     CheckPITSynchronization();
 }
 
-/* NTS: This code stinks. Sort of. The way it handles the delay entry queue
- *      could have been done better. The event queue idea isn't needed anymore because
- *      DOSBox-X allows any code to render audio "up to" the current time.
- *
- *      Second, looking at this code tells me why it didn't work properly with the
- *      "sample accurate" mixer mode. This code assumes that whatever length of
- *      audio there is to render, that all events within the 1ms tick interval are
- *      to be squashed and stretched to fill it. In the new DOSBox-X model mixer
- *      callback code must not assume the call is for 1ms of audio, because any
- *      code at any time can trigger a mixer render "up to" the current time with
- *      the tick. */
 static void PCSPEAKER_CallBack(Bitu len) {
 	bool ultrasonic = false;
 	int16_t * stream=(int16_t*)MixTemp;
-	ForwardPIT(1.0 + PIC_TickIndex());
-    CheckPITSynchronization();
-	spkr.last_index = PIC_TickIndex();
+	const pic_tickindex_t now = PIC_FullIndex();
+	ForwardPIT(now);
+	CheckPITSynchronization();
 	Bitu count=len;
 	Bitu pos=0;
-	pic_tickindex_t sample_base=0;
-	pic_tickindex_t sample_add=(pic_tickindex_t)(1.0001/len);
+	const pic_tickindex_t sample_add=(pic_tickindex_t)1000.0/spkr.rate;
+
+	/* The samples stay a little behind the present: the mixer asks for up to two more than the time has, and a change
+	 * must not come after the sample that it belongs to. */
+	const pic_tickindex_t spare=sample_add*4;
+	const pic_tickindex_t behind=now-(spkr_render_time+sample_add*len);
+	if (behind < 0 || behind > spare+1.0) spkr_render_time=now-spare-sample_add*len;
+
+	pic_tickindex_t sample_base=spkr_render_time;
 	while (count--) {
 		pic_tickindex_t index=sample_base;
 		sample_base+=sample_add;
@@ -606,9 +615,9 @@ static void PCSPEAKER_CallBack(Bitu len) {
 				fprintf(
 						PCSpeakerOutputLevelLog,
 						"%f %u\n",
-						PIC_Ticks + spkr.entries[pos].index,
+						(double)spkr.entries[pos].index,
 						spkr.entries[pos].output_level);
-				double tempIndex = PIC_Ticks + spkr.entries[pos].index;
+				double tempIndex = (double)spkr.entries[pos].index;
 				unsigned char tempOutputLevel = spkr.entries[pos].output_level;
 				fwrite(&tempIndex, sizeof(double), 1, PCSpeakerOutput);
 				fwrite(&tempOutputLevel, sizeof(unsigned char), 1, PCSpeakerOutput);
@@ -651,6 +660,7 @@ static void PCSPEAKER_CallBack(Bitu len) {
 		}
 		*stream++=(int16_t)(value/sample_add);
 	}
+	spkr_render_time=sample_base;
 	if(spkr.chan) spkr.chan->AddSamples_m16(len,(int16_t*)MixTemp);
 
 	//Turn off speaker after 10 seconds of idle or one second idle when in off mode
@@ -677,28 +687,8 @@ static void PCSPEAKER_CallBack(Bitu len) {
 		
 		}
 	}
-	if (spkr.used != 0) {
-        if (pos != 0) {
-            /* well then roll the queue back */
-            for (Bitu i=0;i < spkr.used;i++)
-                spkr.entries[i] = spkr.entries[pos+i];
-        }
-
-        /* hack: some indexes come out at 1.001, fix that for the next round.
-         *       this is a consequence of DOSBox-X allowing the CPU cycles
-         *       count use to overrun slightly for accuracy. if we DON'T fix
-         *       this the delay queue will get stuck and PC speaker output
-         *       will stop. */
-        for (Bitu i=0;i < spkr.used;i++) {
-            if (spkr.entries[i].index >= 1.000)
-                spkr.entries[i].index -= 1.000;
-            else
-                break;
-        }
-
-        LOG(LOG_MISC,LOG_DEBUG)("PC speaker queue render, %u entries left, %u rendered",(unsigned int)spkr.used,(unsigned int)pos);
-	LOG(LOG_MISC,LOG_DEBUG)("Next entry waits for index %.3Lf, stopped at %.3Lf",spkr.entries[0].index,sample_base);
-	}
+	/* keep the changes that are later than the last sample */
+	if (pos != 0) for (Bitu i=0;i < spkr.used;i++) spkr.entries[i] = spkr.entries[pos+i];
 }
 class PCSPEAKER:public Module_base {
 private:
@@ -847,6 +837,11 @@ void POD_Load_PCSpeaker( std::istream& stream )
 
 	// - restore static ptrs
 	spkr.chan = chan_old;
+
+	/* Older save states have the times within a ms, and the queue holds less than that */
+	if (spkr.used > SPKR_ENTRIES) spkr.used = SPKR_ENTRIES;
+	FlushDelayEntries();
+	previous_output_level = spkr.volwant > 0;
 
 
 	spkr.chan->LoadState(stream);

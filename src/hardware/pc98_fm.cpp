@@ -21,6 +21,7 @@
 #include "regs.h"
 #include "mixer.h"
 #include "callback.h"
+#include "mic_input.h"
 
 #include <assert.h>
 #include <string.h>
@@ -198,6 +199,59 @@ extern "C" void pc98_fm_dosbox_fmtimer_clearevent(unsigned int n) {
     PIC_RemoveEvents(n ? fmport_b_pic_event : fmport_a_pic_event);
 }
 
+// recording with the PCM part of the PC-9801-86: "recording source" of [pc98]
+
+static RecordingInput pc98_rec_in;
+static MixerTap pc98_tap_fm(""), pc98_tap_cd("CDAUDIO"); // FM: the callback puts it there, before the volume of the output
+
+static void PC98_FM_OnPropChange(Section *sec) {
+    pc98_rec_in.source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
+// for the time of s samples of the mixer
+static void pc98_record(unsigned int s) {
+    static double due = 0; // sample frames, the part that is not a whole one stays for the next call
+    int16_t in[512 * 2];
+
+    const double rate = pcm86rec_rate8() / 8.0;
+    due += s * rate / 44100.0;
+    while (due >= 1.0) {
+        const unsigned int n = due < 512.0 ? (unsigned int)due : 512u;
+        REC_GenerateInput(pc98_rec_in, in, n, rate);
+        /* A466h: the volume of the FM sound, and of the line input and the CD together. Linear, like that of the PCM */
+        float fm[512][2], cdda[512][2];
+        const float vfm = pcm86.recvol[0] / 15.0f, vline = pcm86.recvol[1] / 15.0f;
+        const MixerChannel *cd = MIXER_FindChannel("CDAUDIO"); // its scale is the volume of the drive
+        pc98_tap_fm.Read(fm, n, rate);
+        pc98_tap_cd.Read(cdda, n, rate);
+        for (unsigned int i=0;i < n;i++) for (unsigned int c=0;c < 2;c++) {
+            const float v = floorf(((float)in[i*2+c] + (cd ? cdda[i][c] * cd->scale[c] : 0.0f)) * vline + fm[i][c] * vfm + 0.5f);
+            in[i*2+c] = v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : (int16_t)v;
+        }
+        pcm86rec_put(in, n);
+        due -= n;
+    }
+}
+
+/* The volume that the guest has set for the CD at A466h, and the mute, times the one that the channel has from elsewhere (the
+ * user, or a Sound Blaster). The channel comes and goes with the CD. */
+static void pc98_cd_volume(void) {
+    static float base[2] = { 1.0f, 1.0f }, set[2] = { 1.0f, 1.0f }, now = 1.0f;
+    const float want = pcm86.mute ? 0.0f : pcm86.outvol[1] / 15.0f;
+
+    if (want == 1.0f && now == 1.0f) return;
+    MixerChannel *cd = MIXER_FindChannel("CDAUDIO");
+    if (cd == NULL) return;
+    const bool other = now == 1.0f || cd->volmain[0] != set[0] || cd->volmain[1] != set[1];
+    if (want == now && !other) return;
+    for (unsigned int c=0;c < 2;c++) {
+        if (other) base[c] = cd->volmain[c];
+        set[c] = base[c] * want;
+    }
+    cd->SetVolume(set[0], set[1]);
+    now = want;
+}
+
 // mixer callback
 
 static void pc98_mix_CallBack(Bitu len) {
@@ -230,10 +284,22 @@ static void pc98_mix_CallBack(Bitu len) {
 #if !defined(OSFREE)
     SINT32 start = pcm86.realbuf;
 #endif
-    pcm86gen_getpcm(NULL, (SINT32*)MixTemp, s);
+    const bool rec = PCM86_RECORDING && (pcm86.fifo & 0x80);
+    pc98_tap_fm.freq = 44100;
+    pc98_tap_fm.Enable(rec);
+    pc98_tap_cd.Enable(rec);
+    if (rec) pc98_tap_fm.Put((const int32_t*)MixTemp, s, 0);
+    if (pcm86.outvol[0] != 15) {
+        for (unsigned int i=0;i < s * 2;i++) ((int32_t*)MixTemp)[i] = ((int32_t*)MixTemp)[i] * pcm86.outvol[0] / 15;
+    }
+    if (!PCM86_RECORDING) pcm86gen_getpcm(NULL, (SINT32*)MixTemp, s);
+    else if (rec) pc98_record(s);
 #if !defined(OSFREE)
 	avsdrv_check_size(start - pcm86.realbuf);
 #endif
+
+    if (pcm86.mute) memset(MixTemp,0,s * sizeof(int32_t) * 2);
+    pc98_cd_volume();
 
     pc98_mixer->AddSamples_s32(s, (int32_t*)MixTemp);
 }
@@ -464,6 +530,9 @@ void PC98_FM_OnEnterPC98(Section *sec) {
         fmirqidx = fmtimer_irq2index(irq);
 
         pc98fm_init = true;
+
+        PC98_FM_OnPropChange(pc98_section);
+        pc98_section->onpropchange.push_back(&PC98_FM_OnPropChange);
 
         unsigned int rate = 44100;
 

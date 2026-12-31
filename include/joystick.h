@@ -34,6 +34,9 @@ float JOYSTICK_GetMove_X(Bitu which);
 
 float JOYSTICK_GetMove_Y(Bitu which);
 
+/* moves the game port (ISA Plug & Play). Normally 200h, where only 201h is used. */
+void JOYSTICK_SetBase(Bitu base);
+
 enum JoystickType {
 	JOY_NONE,
 	JOY_AUTO,

@@ -1228,6 +1228,9 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\cpu\cpu.cpp" />
     <ClCompile Include="..\src\cpu\flags.cpp" />
     <ClCompile Include="..\src\cpu\sse_fp.cpp" />
+    <ClCompile Include="..\src\cpu\weitek.cpp" />
+    <ClCompile Include="..\src\cpu\sse4.cpp" />
+    <ClCompile Include="..\src\cpu\media_insn.cpp" />
     <ClCompile Include="..\src\cpu\mmx.cpp" />
     <ClCompile Include="..\src\cpu\modrm.cpp" />
     <ClCompile Include="..\src\cpu\paging.cpp" />
@@ -1272,6 +1275,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\dos\eltorito.cpp" />
     <ClCompile Include="..\src\fpu\fpu.cpp" />
     <ClCompile Include="..\src\fpu\fpu_float80.cpp" />
+    <ClCompile Include="..\src\fpu\fpu_soft80.cpp" />
     <ClCompile Include="..\src\fpu\fpu_helpers.cpp" />
     <ClCompile Include="..\src\gamelink\gamelink.cpp" />
     <ClCompile Include="..\src\gamelink\gamelink_term.cpp" />
@@ -1599,6 +1603,9 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\RetroWaveLib\Platform\Win32_SerialPort.c" />
     <ClCompile Include="..\src\hardware\sb16_csp.cpp" />
     <ClCompile Include="..\src\hardware\sblaster.cpp" />
+    <ClCompile Include="..\src\hardware\mic_input.cpp" />
+    <ClCompile Include="..\src\hardware\mic_input_alsa.cpp" />
+    <ClCompile Include="..\src\hardware\mic_input_coreaudio.cpp" />
     <ClCompile Include="..\src\hardware\mic_input_win32.cpp" />
     <ClCompile Include="..\src\hardware\serialport\directserial.cpp" />
     <ClCompile Include="..\src\hardware\serialport\libserial.cpp" />
@@ -1633,9 +1640,12 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\emu10k1.cpp" />
     <ClCompile Include="..\src\hardware\ac97.cpp" />
     <ClCompile Include="..\src\hardware\hdaudio.cpp" />
+    <ClCompile Include="..\src\hardware\pasdrv.cpp" />
+    <ClCompile Include="..\src\hardware\aspi.cpp" />
     <ClCompile Include="..\src\hardware\scsi.cpp" />
     <ClCompile Include="..\src\hardware\ahci.cpp" />
     <ClCompile Include="..\src\hardware\apic.cpp" />
+    <ClCompile Include="..\src\hardware\hpet.cpp" />
     <ClCompile Include="..\src\hardware\usb.cpp" />
     <ClCompile Include="..\src\hardware\usb_ehci.cpp" />
     <ClCompile Include="..\src\hardware\usb_ohci.cpp" />
@@ -1826,9 +1836,11 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\include\gusmax.h" />
     <ClInclude Include="..\include\hardware.h" />
     <ClInclude Include="..\include\ide.h" />
+    <ClInclude Include="..\include\pas.h" />
     <ClInclude Include="..\include\scsi.h" />
     <ClInclude Include="..\include\ahci.h" />
     <ClInclude Include="..\include\apic.h" />
+    <ClInclude Include="..\include\hpet.h" />
     <ClInclude Include="..\include\usb.h" />
     <ClInclude Include="..\include\pc88.h" />
     <ClInclude Include="..\include\pc88_rom.h" />
@@ -1903,6 +1915,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\cpu\core_dynrec\decoder_basic.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\decoder_opcodes.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\dyn_fpu.h" />
+    <ClInclude Include="..\src\cpu\core_dynrec\dyn_media_neon.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\operators.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\risc_armv4le-common.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\risc_armv4le-o3.h" />
@@ -1932,6 +1945,9 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\cpu\core_full\string.h" />
     <ClInclude Include="..\src\cpu\core_full\support.h" />
     <ClInclude Include="..\src\cpu\core_long\arith.h" />
+    <ClInclude Include="..\src\cpu\core_long\dyn.h" />
+    <ClInclude Include="..\src\cpu\core_long\dyn_emit.h" />
+    <ClInclude Include="..\src\cpu\core_long\dyn_translate.h" />
     <ClInclude Include="..\src\cpu\core_long\fpu_sse.h" />
     <ClInclude Include="..\src\cpu\core_long\opcodes.h" />
     <ClInclude Include="..\src\cpu\core_long\run.h" />
@@ -1965,6 +1981,8 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\dos\scsidefs.h" />
     <ClInclude Include="..\src\dos\wnaspi32.h" />
     <ClInclude Include="..\src\fpu\fpu_float80.h" />
+    <ClInclude Include="..\src\fpu\fpu_soft80.h" />
+    <ClInclude Include="..\src\fpu\fpu_soft80_tables.h" />
     <ClInclude Include="..\src\fpu\fpu_helpers.h" />
     <ClInclude Include="..\src\gamelink\gamelink.h" />
     <ClInclude Include="..\src\gamelink\scancodes_windows.h" />
@@ -1993,7 +2011,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\hardware\dbopl.h" />
     <ClInclude Include="..\src\hardware\esfmu\esfm.h" />
     <ClInclude Include="..\src\hardware\hardopl.h" />
-    <ClInclude Include="..\src\hardware\mic_input_win32.h" />
+    <ClInclude Include="..\src\hardware\mic_input.h" />
     <ClInclude Include="..\src\hardware\mame\emu.h" />
     <ClInclude Include="..\src\hardware\mame\fmopl.h" />
     <ClInclude Include="..\src\hardware\mame\saa1099.h" />

@@ -117,7 +117,27 @@
  *
  * Bytes go straight between the target and memory, nothing waits in the FIFOs. The rest as with the AHA-1520: no
  * disconnection, no synchronous transfers, no BIOS. Not emulated: the interrupt after each page, power down, and the
- * EEPROM that some cards have (Tekram DC-390). */
+ * EEPROM that some cards have (Tekram DC-390).
+ *
+ * ---- BusLogic BT-948 (PCI 104B:1040) ----
+ *
+ * A MultiMaster card: the interface of the AHA-1542 with more commands. Windows 98 and 2000 and Linux (BusLogic) come
+ * with a driver for it, for DOS there is BTDOSM.SYS. It has the ports of the AHA-1542 at an address of the PCI bus (4 bytes of I/O space, and the same
+ * registers in memory), and if iobase is set or the command 95h is used, also at an ISA address as the older cards of the
+ * series. What differs:
+ *   - port +3 reads the geometry the BIOS uses: 80h = translation for disks above 1 GB
+ *   - a soft reset runs a short self-test too
+ *   - command 81h sets up mailboxes of 8 bytes with addresses of 4 bytes, the lowest first. Out: address of the CCB, 3
+ *     bytes, code. In: address, host status, target status, a byte, code. The CCB is another one then: 0 to 3 as above but
+ *     without the SCSI ID, 4-7 data length, 8-11 data address, 14 host status, 15 target status, 16 SCSI ID, 17 logical
+ *     unit, 18-29 SCSI command, 36-39 address of the sense data. The entries of a scatter/gather list have a length and an
+ *     address of 4 bytes. After command 01h it works as the AHA-1542 does, with that card's structures
+ *   - command 8Fh: the card only looks at the next mailbox out (strict round robin), not at all of them
+ *   - commands 84h to 8Dh tell the firmware version, model, resources and settings, 90h and 91h access the card's memory
+ *     with the settings of its setup program (AutoSCSI)
+ *
+ * The register interface is the one that the Linux driver uses. Not emulated: the BIOS of the card, target mode, SCAM,
+ * loading of firmware, and commands 03h and 83h, which carry out a SCSI command without a mailbox. */
 
 #include <string.h>
 
@@ -295,7 +315,12 @@ bool SCSIBus::command(unsigned int id,unsigned int lun,const uint8_t *in) {
 	return false;
 }
 
-/* event values 0-7 are the SCSI IDs, the others belong to the card */
+/* Who uses the bus without the registers of the card: the ASPI manager for DOS (aspi.cpp), or NULL. A target that works
+ * on a command of it is in the bit mask. */
+static SCSIDirectUser *direct_user = NULL;
+static uint8_t direct_targets = 0;
+
+/* event values 0-7 are the SCSI IDs, those from 100h on are SCSI IDs of the direct user, the others belong to the card */
 static void AHA_Event(Bitu val);
 
 class SCSIAdapter : public SCSIHost {
@@ -310,10 +335,24 @@ public:
 		PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 	}
 	virtual uint8_t kind(void) const = 0;		/* in the save state */
+	const char *name(void) const {
+		switch (kind()) {
+			case 1: return "AHA-1542";
+			case 2: case 3: return "AHA-1520";
+			case 4: return "Am53C974";
+			case 5: return "BT-948";
+			default: return "SCSI";
+		}
+	}
 	virtual void install(void) = 0;
 	virtual void power_on(void) = 0;
 	virtual bool irq_level(void) const = 0;		/* whether it holds its IRQ line */
 	virtual void event(unsigned int v) = 0;
+	virtual void target_ready(unsigned int id) = 0;	/* TargetReady() for a command of the card */
+	void TargetReady(unsigned int id) final {
+		if (direct_targets & (1u << id)) SCSI_DirectSchedule(id,SCSI_DIRECT_COMMAND_MS);
+		else target_ready(id);
+	}
 	virtual uint8_t read(unsigned int reg) = 0;
 	virtual void write(unsigned int reg,uint8_t v) = 0;
 	virtual void state(SCSIStateOut &s) = 0;
@@ -331,7 +370,10 @@ protected:
 static SCSIAdapter *adapter = NULL;
 
 static void AHA_Event(Bitu val) {
-	if (adapter != NULL) adapter->event((unsigned int)val);
+	if (val >= 0x100u) {
+		if (direct_user != NULL) direct_user->Event((unsigned int)val - 0x100u);
+	}
+	else if (adapter != NULL) adapter->event((unsigned int)val);
 }
 
 static Bitu SCSI_Read(Bitu port,Bitu iolen) {
@@ -433,28 +475,55 @@ public:
 
 	uint8_t kind(void) const override { return 1; }
 	void install(void) override;
-	bool irq_level(void) const override { return intr != 0; }
+	bool irq_level(void) const override { return intr != 0 && irq_on; }
 	void power_on(void) override;
 	void reset(bool hard);
 	void event(unsigned int v) override;
 	uint8_t read(unsigned int reg) override;
 	void write(unsigned int reg,uint8_t v) override;
 
-	void TargetReady(unsigned int id) override { schedule(id,AHA_COMMAND_MS); }
+	void target_ready(unsigned int id) override { schedule(id,AHA_COMMAND_MS); }
 
 	void state(SCSIStateOut &s) override { fields(s); }
 	void state(SCSIStateIn &s) override { fields(s); }
 
-private:
+protected:
+	/* what the BusLogic cards have and the AHA-1542B does not */
+	uint32_t	addr_mask = 0xFFFFFFu;	/* the address lines */
+	uint32_t	max_segments = AHA_MAX_SEGMENTS;
+	double		bytes_per_ms = 5000.0;	/* 5 MB/s, both the SCSI bus and the card's default DMA speed */
+	double		soft_reset_ms = 0;	/* self-test after a soft reset */
+	bool		irq_on = true;
+	bool		mode32 = false;		/* mailboxes and CCBs with 32-bit addresses */
+	bool		strict = false;		/* look at the next mailbox only */
+
+	virtual bool command_start(uint8_t c);
+	virtual void command_run(void);
+	virtual bool command_quiet(void) const { return cmd == 0x05; }	/* no interrupt when it is done */
+	void command_done(void);
+	void command_invalid(void);
+
+	void write_guest(uint32_t a,uint8_t v) const { phys_writeb((PhysPt)(a & addr_mask),v); }
+	uint8_t read_guest(uint32_t a) const { return phys_readb((PhysPt)(a & addr_mask)); }
+	uint32_t read_addr3(uint32_t a) const {
+		return ((uint32_t)read_guest(a) << 16u) | ((uint32_t)read_guest(a + 1u) << 8u) | read_guest(a + 2u);
+	}
+	uint32_t read_addr4(uint32_t a) const {
+		return read_guest(a) | ((uint32_t)read_guest(a + 1u) << 8u) | ((uint32_t)read_guest(a + 2u) << 16u) | ((uint32_t)read_guest(a + 3u) << 24u);
+	}
+	/* a length or an address of a CCB or a scatter/gather list */
+	uint32_t read_value(uint32_t a) const { return mode32 ? read_addr4(a) : read_addr3(a); }
+	unsigned int target_of(uint32_t ccb) const { return mode32 ? read_guest(ccb + 16u) : (read_guest(ccb + 1u) >> 5u); }
+
 	template <class S> void fields(S &s);
+	void update_irq(void) { PIC_SetIRQLine(irq,PIC_LINE_SCSI,irq_level()); }
+
+private:
 	void interrupt(uint8_t reason);
 	void clear_interrupt(void);
 	void forget_commands(void);
 
-	bool command_start(uint8_t c);
-	void command_run(void);
 	void command_end(void);
-	void command_invalid(void);
 
 	void scan_mailboxes(void);
 	void start(uint32_t ccb);
@@ -467,18 +536,6 @@ private:
 	size_t move(AHA_Command &c,uint8_t *p,size_t len,bool to_host);
 };
 
-static uint32_t addr3(PhysPt p) {
-	return ((uint32_t)phys_readb(p) << 16u) | ((uint32_t)phys_readb(p + 1u) << 8u) | phys_readb(p + 2u);
-}
-
-static void write_guest(uint32_t a,uint8_t v) {
-	phys_writeb((PhysPt)(a & 0xFFFFFFu),v);
-}
-
-static uint8_t read_guest(uint32_t a) {
-	return phys_readb((PhysPt)(a & 0xFFFFFFu));
-}
-
 /* ------------------------------------------------------------------------------------------
  * Interrupt, reset
  * ------------------------------------------------------------------------------------------ */
@@ -489,14 +546,14 @@ void AHA1542::interrupt(uint8_t reason) {
 		return;
 	}
 	intr = (uint8_t)(AHA_ANYINTR | reason);
-	PIC_SetIRQLine(irq,PIC_LINE_SCSI,true);
+	update_irq();
 }
 
 void AHA1542::clear_interrupt(void) {
 	status &= (uint8_t)~AHA_INVDCMD;
 	if (intr == 0) return;
 	intr = 0;
-	PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
+	update_irq();
 	if (!intr_wait.empty()) schedule(AHA_EV_INTERRUPT,0.01);
 }
 
@@ -521,13 +578,15 @@ void AHA1542::reset(bool hard) {
 	forget_commands();
 	intr_wait.clear();
 	intr = 0;
-	PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
+	irq_on = true;
+	update_irq();
 	cmd_active = false;
 	cmd_need = 0;
 	param.clear();
 	out.clear();
 	mb_count = mb_addr = mbo_pos = mbi_pos = 0;
 	mbo_interrupt = false;
+	mode32 = strict = false;
 	selto_on = true;
 	selto_ms = 250;
 	bus_on = 11;
@@ -537,6 +596,10 @@ void AHA1542::reset(bool hard) {
 		bus.reset();
 		status = AHA_STST;
 		schedule(AHA_EV_RESET_DONE,AHA_RESET_MS);
+	}
+	else if (soft_reset_ms != 0) {
+		status = AHA_STST;
+		schedule(AHA_EV_RESET_DONE,soft_reset_ms);
 	}
 	else {
 		status = AHA_INIT | AHA_IDLE;
@@ -580,7 +643,7 @@ void AHA1542::command_end(void) {
 	cmd_active = false;
 	status |= AHA_IDLE;
 	status &= (uint8_t)~AHA_DF;
-	if (cmd != 0x05) interrupt(AHA_HACC);
+	if (!command_quiet()) interrupt(AHA_HACC);
 }
 
 /* all the parameters are here */
@@ -593,6 +656,7 @@ void AHA1542::command_run(void) {
 			mb_count = param[0];
 			mb_addr = addr(1);
 			mbo_pos = mbi_pos = 0;
+			mode32 = false;
 			status &= (uint8_t)~AHA_INIT;
 			LOG(LOG_MISC,LOG_DEBUG)("SCSI: %u mailboxes at %06Xh",(unsigned int)mb_count,(unsigned int)mb_addr);
 			break;
@@ -649,6 +713,10 @@ void AHA1542::command_run(void) {
 		default: break;
 	}
 
+	command_done();
+}
+
+void AHA1542::command_done(void) {
 	if (!out.empty()) status |= AHA_DF; /* ends when the guest has read it */
 	else command_end();
 }
@@ -701,7 +769,7 @@ void AHA1542::write(unsigned int reg,uint8_t v) {
 	status &= (uint8_t)~(AHA_IDLE | AHA_INVDCMD | AHA_DF);
 	cmd_active = true;
 	if (!command_start(v)) {
-		LOG(LOG_MISC,LOG_DEBUG)("SCSI: the AHA-1542B does not have adapter command %02Xh",v);
+		LOG(LOG_MISC,LOG_DEBUG)("SCSI: the %s does not have adapter command %02Xh",name(),v);
 		command_invalid();
 	}
 	else if (cmd_need == 0) command_run();
@@ -712,12 +780,17 @@ void AHA1542::write(unsigned int reg,uint8_t v) {
  * ------------------------------------------------------------------------------------------ */
 
 void AHA1542::scan_mailboxes(void) {
+	const uint32_t first = mbo_pos;
+
 	for (uint32_t n=0;n < mb_count;n++) {
-		const uint32_t box = mb_addr + mbo_pos * 4u;
-		const uint8_t code = read_guest(box);
+		const uint32_t pos = (first + n) % mb_count,box = mb_addr + pos * (mode32 ? 8u : 4u);
+		const uint32_t code_at = mode32 ? box + 7u : box;
+		const uint8_t code = read_guest(code_at);
+		if (code == 0 && strict) return;
 		if (code != 0) {
-			const uint32_t ccb = addr3((PhysPt)((box + 1u) & 0xFFFFFFu));
-			write_guest(box,0);
+			const uint32_t ccb = mode32 ? read_addr4(box) : read_addr3(box + 1u);
+			write_guest(code_at,0);
+			mbo_pos = (pos + 1u) % mb_count;	/* the next time it goes on after the last one that it found */
 			if (mbo_interrupt) interrupt(AHA_MBOA);
 			if (code == 1) start(ccb);
 			else if (code == 2) abort(ccb);
@@ -726,7 +799,6 @@ void AHA1542::scan_mailboxes(void) {
 				return_ccb(ccb,4);
 			}
 		}
-		mbo_pos = (mbo_pos + 1u) % mb_count;
 	}
 }
 
@@ -737,26 +809,40 @@ void AHA1542::return_ccb(uint32_t ccb,uint8_t code) {
 
 void AHA1542::flush_answers(void) {
 	while (!answers.empty() && mb_count != 0) {
-		const uint32_t box = mb_addr + (mb_count + mbi_pos) * 4u;
-		if (read_guest(box) != 0) {
+		const uint32_t box = mb_addr + (mb_count + mbi_pos) * (mode32 ? 8u : 4u);
+		const uint32_t code_at = mode32 ? box + 7u : box;
+		if (read_guest(code_at) != 0) {
 			/* the guest has not emptied it yet */
 			schedule(AHA_EV_MAILBOX_IN,1.0);
 			return;
 		}
 		const AHA_Answer a = answers.front();
 		answers.pop_front();
-		write_guest(box + 1u,(uint8_t)(a.ccb >> 16u));
-		write_guest(box + 2u,(uint8_t)(a.ccb >> 8u));
-		write_guest(box + 3u,(uint8_t)a.ccb);
-		write_guest(box,a.code);
+		if (mode32) {
+			for (unsigned int i=0;i < 4;i++) write_guest(box + i,(uint8_t)(a.ccb >> (i * 8u)));
+			write_guest(box + 4u,read_guest(a.ccb + 14u));	/* host status */
+			write_guest(box + 5u,read_guest(a.ccb + 15u));	/* target status */
+		}
+		else {
+			write_guest(box + 1u,(uint8_t)(a.ccb >> 16u));
+			write_guest(box + 2u,(uint8_t)(a.ccb >> 8u));
+			write_guest(box + 3u,(uint8_t)a.ccb);
+		}
+		write_guest(code_at,a.code);
 		mbi_pos = (mbi_pos + 1u) % mb_count;
 		interrupt(AHA_MBIF);
 	}
 }
 
 void AHA1542::start(uint32_t ccb) {
-	const unsigned int id = read_guest(ccb + 1u) >> 5u;
+	const unsigned int id = target_of(ccb);
 
+	if (id >= SCSI_MAX_TARGETS) { /* a wide SCSI ID on a narrow bus */
+		write_guest(ccb + 14u,AHA_HS_SELTO);
+		write_guest(ccb + 15u,SCSI_GOOD);
+		return_ccb(ccb,4);
+		return;
+	}
 	if (active[id].kind != AHA_Command::None) {
 		waiting.push_back(ccb);
 		return;
@@ -772,7 +858,8 @@ void AHA1542::start(uint32_t ccb) {
 	c.senselen = read_guest(ccb + 3u);
 
 	const bool list = c.op == 2 || c.op == 4;
-	const uint32_t len = addr3((PhysPt)((ccb + 4u) & 0xFFFFFFu)),data = addr3((PhysPt)((ccb + 7u) & 0xFFFFFFu));
+	const uint32_t len = read_value(ccb + 4u),data = read_value(ccb + (mode32 ? 8u : 7u));
+	const uint32_t half = mode32 ? 4u : 3u,entry = half * 2u;	/* an entry of the list: length, address */
 
 	if (c.op == 0x81) { /* bus device reset */
 		if (!IDE_SCSI_Present(id)) c.kind = AHA_Command::NoTarget;
@@ -784,17 +871,17 @@ void AHA1542::start(uint32_t ccb) {
 		finish(id,AHA_HS_BADOP,SCSI_GOOD);
 		return;
 	}
-	if (c.cdblen == 0 || c.cdblen > 12 || (list && (len % 6u != 0 || len > AHA_MAX_SEGMENTS * 6u))) {
+	if (c.cdblen == 0 || c.cdblen > 12 || (list && (len % entry != 0 || len > max_segments * entry))) {
 		finish(id,AHA_HS_BADCCB,SCSI_GOOD);
 		return;
 	}
 	/* both direction bits: no data are moved */
 	if ((c.ctrl & 0x18) != 0x18) {
 		if (list) {
-			for (uint32_t i=0;i < len / 6u;i++) {
+			for (uint32_t i=0;i < len / entry;i++) {
 				AHA_Segment s;
-				s.len = addr3((PhysPt)((data + i * 6u) & 0xFFFFFFu));
-				s.addr = addr3((PhysPt)((data + i * 6u + 3u) & 0xFFFFFFu));
+				s.len = read_value(data + i * entry);
+				s.addr = read_value(data + i * entry + half);
 				c.total += s.len;
 				c.seg.push_back(s);
 			}
@@ -818,7 +905,7 @@ void AHA1542::start(uint32_t ccb) {
 	uint8_t cdb[12] = {};
 	for (unsigned int i=0;i < c.cdblen;i++) cdb[i] = read_guest(ccb + 18u + i);
 	c.kind = AHA_Command::Drive;
-	if (bus.command(id,c.ctrl & 7u,cdb)) schedule(id,AHA_COMMAND_MS);
+	if (bus.command(id,mode32 ? (read_guest(ccb + 17u) & 0x1Fu) : (c.ctrl & 7u),cdb)) schedule(id,AHA_COMMAND_MS);
 }
 
 /* move data between the target and the host's buffer, returns how many bytes */
@@ -834,7 +921,7 @@ size_t AHA1542::move(AHA_Command &c,uint8_t *p,size_t len,bool to_host) {
 		const uint32_t a = s.addr + off;
 		if (to_host) {
 			for (size_t i=0;i < k;i++) write_guest(a + (uint32_t)i,p[done + i]);
-			MEM_CodeWritten((PhysPt)(a & 0xFFFFFFu),k); /* code may have been loaded here */
+			MEM_CodeWritten((PhysPt)(a & addr_mask),k); /* code may have been loaded here */
 		}
 		else {
 			for (size_t i=0;i < k;i++) p[done + i] = read_guest(a + (uint32_t)i);
@@ -886,9 +973,9 @@ void AHA1542::go_on(unsigned int id) {
 		return;
 	}
 	if (!c.moving) {
-		/* it takes as long as the bus does: 5 MB/s, both the SCSI bus and the card's default DMA speed */
+		/* it takes as long as the bus does */
 		c.moving = 1;
-		schedule(id,(double)len / 5000.0);
+		schedule(id,(double)len / bytes_per_ms);
 		return;
 	}
 	c.moving = 0;
@@ -906,16 +993,22 @@ void AHA1542::finish(unsigned int id,uint8_t host,uint8_t target) {
 	const uint32_t left = c.total - c.moved;
 
 	if (target == SCSI_CHECK_CONDITION && c.senselen != 1) {
-		/* automatic REQUEST SENSE, to the room after the SCSI command */
+		/* automatic REQUEST SENSE, to the room after the SCSI command or where the CCB says */
 		uint8_t s[256];
 		const size_t n = bus.take_sense(id,s,c.senselen != 0 ? c.senselen : 14u);
-		for (size_t i=0;i < n;i++) write_guest(c.ccb + 18u + c.cdblen + (uint32_t)i,s[i]);
+		const uint32_t to = mode32 ? read_addr4(c.ccb + 36u) : (c.ccb + 18u + c.cdblen);
+		for (size_t i=0;i < n;i++) write_guest(to + (uint32_t)i,s[i]);
 	}
 
 	if (c.op == 3 || c.op == 4) {
-		write_guest(c.ccb + 4u,(uint8_t)(left >> 16u));
-		write_guest(c.ccb + 5u,(uint8_t)(left >> 8u));
-		write_guest(c.ccb + 6u,(uint8_t)left);
+		if (mode32) {
+			for (unsigned int i=0;i < 4;i++) write_guest(c.ccb + 4u + i,(uint8_t)(left >> (i * 8u)));
+		}
+		else {
+			write_guest(c.ccb + 4u,(uint8_t)(left >> 16u));
+			write_guest(c.ccb + 5u,(uint8_t)(left >> 8u));
+			write_guest(c.ccb + 6u,(uint8_t)left);
+		}
 	}
 
 	/* the length is only checked if the CCB has the direction. The residual length tells of too few data */
@@ -933,7 +1026,8 @@ void AHA1542::finish(unsigned int id,uint8_t host,uint8_t target) {
 void AHA1542::start_waiting(void) {
 	for (size_t i=0;i < waiting.size();) {
 		const uint32_t ccb = waiting[i];
-		if (active[read_guest(ccb + 1u) >> 5u].kind != AHA_Command::None) { i++; continue; }
+		const unsigned int id = target_of(ccb);
+		if (id < SCSI_MAX_TARGETS && active[id].kind != AHA_Command::None) { i++; continue; }
 		waiting.erase(waiting.begin() + (std::ptrdiff_t)i);
 		start(ccb);
 		i = 0;
@@ -966,7 +1060,7 @@ void AHA1542::event(unsigned int v) {
 	else if (v == AHA_EV_INTERRUPT && intr == 0 && !intr_wait.empty()) {
 		intr = (uint8_t)(AHA_ANYINTR | intr_wait.front());
 		intr_wait.pop_front();
-		PIC_SetIRQLine(irq,PIC_LINE_SCSI,true);
+		update_irq();
 	}
 }
 
@@ -1006,7 +1100,7 @@ class SCSIPhaseAdapter : public SCSIAdapter {
 public:
 	SCSIPhaseAdapter(uint16_t base_,uint8_t irq_) : SCSIAdapter(base_,irq_) {}
 
-	void TargetReady(unsigned int id) override { schedule(id,0.001); }
+	void target_ready(unsigned int id) override { schedule(id,0.001); }
 
 protected:
 	enum BusState { Free = 0, Arbitration, Selection, Connected };
@@ -2352,15 +2446,8 @@ public:
 		const uint32_t bar = host_readd(config+0x10) & 0xFFFFFF80u;
 		if (card() != NULL) card()->configure((uint16_t)(bar <= 0xFF80u ? bar : 0),(config[0x04] & 1) != 0,(config[0x04] & 4) != 0);
 	}
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		if (iolen != 1) {
-			PCI_Device::config_write(regnum,iolen,value); /* byte by byte */
-			return;
-		}
-		const unsigned char old = config[regnum];
-		PCI_Device::config_write(regnum,iolen,value);
-		/* the base address takes effect with the last byte, not half written */
-		if ((regnum == 0x04 && config[regnum] != old) || regnum == 0x13) Apply();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (config_touches(regnum,iolen,0x04,0x04) || config_touches(regnum,iolen,0x10,0x13)) Apply();
 	}
 	void config_loaded() override {
 		Apply();
@@ -2375,12 +2462,420 @@ PCI_AM53C974_Device::~PCI_AM53C974_Device() {
 }
 
 /* ------------------------------------------------------------------------------------------
+ * BusLogic BT-948
+ * ------------------------------------------------------------------------------------------ */
+
+#define BT_IOBASE		0xD900u
+#define BT_MEMBASE		0xF0300000u
+#define BT_MAX_SEGMENTS		8192u
+#define BT_RESET_MS		2.0	/* self-test after a soft reset */
+#define BT_BYTES_PER_MS		20000.0	/* Ultra SCSI, 8 bits */
+#define BT_SYNC_PERIOD		5u	/* the same in units of 10 ns for each byte */
+#define BT_SYNC_OFFSET		15u
+#define BT_ISA_OFF		6u	/* no ISA address */
+#define BT_AUTOSCSI		64u	/* the settings in the card's memory */
+#define BT_AUTOSCSI_BYTES	64u
+
+class BT948 : public AHA1542 {
+public:
+	BT948(uint8_t irq_,uint8_t isa_) : AHA1542(0,irq_,0),isa_setting(isa_) {
+		addr_mask = 0xFFFFFFFFu;
+		max_segments = BT_MAX_SEGMENTS;
+		bytes_per_ms = BT_BYTES_PER_MS;
+		soft_reset_ms = BT_RESET_MS;
+		BT948::power_on();
+	}
+	~BT948() {
+		if (mem_cb != MEM_Callout_t_none) MEM_FreeCallout(mem_cb);
+	}
+	static BT948 *card(void) {
+		return (adapter != NULL && adapter->kind() == 5) ? static_cast<BT948*>(adapter) : NULL;
+	}
+	/* the ISA address: a number in the card's setup, command 95h and the answer of 86h */
+	static uint16_t isa_base(uint8_t code) {
+		static const uint16_t bases[BT_ISA_OFF] = { 0x330,0x334,0x230,0x234,0x130,0x134 };
+		return code < BT_ISA_OFF ? bases[code] : 0;
+	}
+	static uint8_t isa_code(uint16_t b) {
+		for (uint8_t i=0;i < BT_ISA_OFF;i++) if (isa_base(i) == b) return i;
+		return BT_ISA_OFF;
+	}
+
+	uint8_t kind(void) const override { return 5; }
+	void install(void) override {}		/* its PCI device does */
+	void power_on(void) override;
+	uint8_t read(unsigned int reg) override { return reg == 3 ? 0x80 : AHA1542::read(reg); }
+	void configure(uint16_t newbase,uint32_t newmem);
+
+	void state(SCSIStateOut &s) override { AHA1542::state(s); more(s); }
+	void state(SCSIStateIn &s) override { AHA1542::state(s); more(s); isa_install(); }
+
+protected:
+	bool command_start(uint8_t c) override;
+	void command_run(void) override;
+	bool command_quiet(void) const override { return cmd == 0x05 || cmd == 0x95; }
+
+private:
+	uint8_t		isa_setting;		/* from the configuration */
+	uint8_t		isa = BT_ISA_OFF;	/* now */
+	uint8_t		local_ram[256] = {};
+	uint32_t	membase = 0;
+	MEM_Callout_t	mem_cb = MEM_Callout_t_none;
+
+	void isa_install(void);
+	void setup_ram(void);
+	/* an answer whose length the guest asks for: longer than the data, the rest is 0 */
+	void answer(std::vector<uint8_t> d) {
+		d.resize(param[0] != 0 ? param[0] : 256u,0);
+		out.assign(d.begin(),d.end());
+	}
+	template <class S> void more(S &s) { s(irq_on); s(mode32); s(strict); s(isa); s(local_ram); }
+};
+
+void BT948::power_on(void) {
+	AHA1542::power_on();
+	isa = isa_setting;
+	isa_install();
+	setup_ram();
+}
+
+/* the settings as the setup program of the card (AutoSCSI) stores them */
+void BT948::setup_ram(void) {
+	uint8_t *p = local_ram + BT_AUTOSCSI;
+	memset(local_ram,0,sizeof(local_ram));
+	p[0] = 'F';
+	p[1] = 'A';
+	p[2] = BT_AUTOSCSI_BYTES;
+	memcpy(p + 3,"BT-948",6);
+	p[10] = 0x04;			/* level-triggered interrupt */
+	p[12] = irq;
+	p[14] = HOST_SCSI_ID;
+	p[15] = 0xB7;			/* terminated, parity, negotiates synchronous transfers, resets the bus, active negation */
+	p[16] = 7;			/* bus-on and bus-off time */
+	p[17] = 4;
+	p[18] = 0x04;			/* translation for disks above 1 GB, no BIOS */
+	/* SCSI IDs, 2 bytes each: devices that are used, fast and synchronous transfers, disconnection, START UNIT, Ultra */
+	p[19] = p[23] = p[25] = p[27] = p[29] = p[34] = 0xFF;
+	p[33] = 0x01;			/* INTA# */
+	p[41] = 7;			/* the highest logical unit */
+	uint16_t sum = 0;
+	for (unsigned int i=0;i < BT_AUTOSCSI_BYTES - 2u;i++) sum = (uint16_t)(sum + p[i]);
+	host_writew(p + 62,sum);
+}
+
+bool BT948::command_start(uint8_t c) {
+	switch (c) {
+		case 0x23: cmd_need = 0; break;		/* installed devices, SCSI IDs 8 to 15 */
+		case 0x24: cmd_need = 0; break;		/* target devices, a bit for each */
+		case 0x25: cmd_need = 1; break;		/* interrupt off or on */
+		case 0x81: cmd_need = 5; break;		/* set up 32-bit mailboxes */
+		case 0x84: cmd_need = 0; break;		/* third digit of the firmware version */
+		case 0x85: cmd_need = 0; break;		/* letter of the firmware version */
+		case 0x86: cmd_need = 0; break;		/* PCI card: ISA address, IRQ, termination */
+		case 0x8B: cmd_need = 1; break;		/* model */
+		case 0x8C: cmd_need = 1; break;		/* synchronous periods */
+		case 0x8D: cmd_need = 1; break;		/* extended setup data */
+		case 0x8F: cmd_need = 1; break;		/* strict round robin */
+		case 0x90: cmd_need = 2; break;		/* write the card's memory: position, length, then the bytes */
+		case 0x91: cmd_need = 2; break;		/* read it */
+		case 0x95: cmd_need = 1; break;		/* set the ISA address */
+		case 0x96: cmd_need = 1; break;		/* CCB format: where the logical unit and the tags are */
+		default: return AHA1542::command_start(c);
+	}
+	return true;
+}
+
+void BT948::command_run(void) {
+	switch (cmd) {
+		case 0x04:
+			out = { 'A','A','5','0' };	/* firmware 5.07B */
+			break;
+		case 0x0B:
+			out = { 0,(uint8_t)(1u << (irq - 9u)),HOST_SCSI_ID };	/* no DMA channel */
+			break;
+		case 0x0D: {
+			std::vector<uint8_t> d(34,0);
+			d[0] = 0x03;		/* synchronous transfers, parity */
+			d[1] = speed;
+			d[2] = bus_on;
+			d[3] = bus_off;
+			d[4] = (uint8_t)mb_count;
+			for (unsigned int i=0;i < 3;i++) d[5 + i] = (uint8_t)(mb_addr >> (16u - i * 8u));
+			for (unsigned int i=0;i < SCSI_MAX_TARGETS;i++) if (IDE_SCSI_Present(i)) d[8 + i] = 0x80 | BT_SYNC_OFFSET;
+			d[17] = 'B';
+			d[18] = 'D';
+			d[19] = 'F';		/* PCI */
+			answer(d);
+			break;
+		}
+		case 0x23:
+			out.assign(8,0);
+			break;
+		case 0x24: {
+			uint8_t bits = 0;
+			for (unsigned int i=0;i < SCSI_MAX_TARGETS;i++) if (IDE_SCSI_Present(i)) bits |= (uint8_t)(1u << i);
+			out = { bits,0 };
+			break;
+		}
+		case 0x25:
+			irq_on = param[0] != 0;
+			update_irq();
+			break;
+		case 0x81:
+			if (param[0] == 0) { command_invalid(); return; }
+			mb_count = param[0];
+			mb_addr = param[1] | ((uint32_t)param[2] << 8u) | ((uint32_t)param[3] << 16u) | ((uint32_t)param[4] << 24u);
+			mbo_pos = mbi_pos = 0;
+			mode32 = true;
+			status &= (uint8_t)~AHA_INIT;
+			LOG(LOG_MISC,LOG_DEBUG)("SCSI: %u mailboxes at %08Xh",(unsigned int)mb_count,(unsigned int)mb_addr);
+			break;
+		case 0x84: out = { '7' }; break;
+		case 0x85: out = { 'B' }; break;
+		case 0x86:
+			out = { isa,irq,0x83,0 };	/* both halves of the bus are terminated */
+			break;
+		case 0x8B:
+			answer({ '9','4','8',' ',' ' });
+			break;
+		case 0x8C: {
+			std::vector<uint8_t> d(16,0);
+			for (unsigned int i=0;i < SCSI_MAX_TARGETS;i++) if (IDE_SCSI_Present(i)) d[i] = BT_SYNC_PERIOD;
+			answer(d);
+			break;
+		}
+		case 0x8D: {
+			std::vector<uint8_t> d(14,0);
+			d[0] = 'E';		/* bus master with 32-bit addresses */
+			d[2] = (uint8_t)BT_MAX_SEGMENTS;
+			d[3] = (uint8_t)(BT_MAX_SEGMENTS >> 8u);
+			d[4] = (uint8_t)mb_count;
+			for (unsigned int i=0;i < 4;i++) d[5 + i] = (uint8_t)(mb_addr >> (i * 8u));
+			d[9] = 0x40;		/* level-triggered interrupt */
+			d[10] = '0';
+			d[11] = '7';
+			d[12] = 'B';
+			d[13] = 0x18;		/* Ultra SCSI, automatic termination */
+			answer(d);
+			break;
+		}
+		case 0x8F: strict = param[0] != 0; break;
+		case 0x90:
+			if (param.size() == 2 && param[1] != 0) { cmd_need = param[1]; return; }
+			for (size_t i=2;i < param.size();i++) local_ram[(uint8_t)(param[0] + i - 2u)] = param[i];
+			break;
+		case 0x91:
+			for (unsigned int i=0;i < (param[1] != 0 ? param[1] : 256u);i++) out.push_back(local_ram[(uint8_t)(param[0] + i)]);
+			break;
+		case 0x95:
+			if (param[0] > 7) { command_invalid(); return; }
+			isa = (std::min)(param[0],(uint8_t)BT_ISA_OFF);
+			isa_install();
+			break;
+		case 0x96: break;	/* the logical unit is where it was, and the tags do not matter */
+		default:
+			AHA1542::command_run();
+			return;
+	}
+	command_done();
+}
+
+/* ports: single bytes on the ISA bus, the PCI bus splits larger accesses */
+static Bitu BT948_ReadAt(unsigned int reg,Bitu iolen) {
+	BT948 *c = BT948::card();
+	Bitu v = 0;
+	for (Bitu i=0;i < iolen;i++) v |= (Bitu)((c != NULL && reg + i < 4u) ? c->read((unsigned int)(reg + i)) : 0xFFu) << (i * 8u);
+	return v;
+}
+static void BT948_WriteAt(unsigned int reg,Bitu val,Bitu iolen) {
+	BT948 *c = BT948::card();
+	for (Bitu i=0;i < iolen;i++) if (c != NULL && reg + i < 4u) c->write((unsigned int)(reg + i),(uint8_t)(val >> (i * 8u)));
+}
+static Bitu BT948_Read(Bitu port,Bitu iolen) { return BT948_ReadAt((unsigned int)port & 3u,iolen); }
+static void BT948_Write(Bitu port,Bitu val,Bitu iolen) { BT948_WriteAt((unsigned int)port & 3u,val,iolen); }
+
+class BT948_PageHandler : public PageHandler {
+public:
+	BT948_PageHandler() : PageHandler(PFLAG_NOCODE) {}
+	uint8_t readb(PhysPt addr) override { return (uint8_t)BT948_ReadAt(reg(addr),1); }
+	uint16_t readw(PhysPt addr) override { return (uint16_t)BT948_ReadAt(reg(addr),2); }
+	uint32_t readd(PhysPt addr) override { return (uint32_t)BT948_ReadAt(reg(addr),4); }
+	void writeb(PhysPt addr,uint8_t val) override { BT948_WriteAt(reg(addr),val,1); }
+	void writew(PhysPt addr,uint16_t val) override { BT948_WriteAt(reg(addr),val,2); }
+	void writed(PhysPt addr,uint32_t val) override { BT948_WriteAt(reg(addr),val,4); }
+private:
+	static unsigned int reg(PhysPt addr) { return (unsigned int)PAGING_GetPhysicalAddress(addr) & 4095u; }
+};
+
+static BT948_PageHandler bt948_page_handler;
+
+static PageHandler *BT948_MemCallout(MEM_CalloutObject &co,Bitu phys_page) {
+	(void)co; (void)phys_page;
+	return &bt948_page_handler;
+}
+
+void BT948::isa_install(void) {
+	const uint16_t at = isa_base(isa);
+	rh_data.Uninstall();
+	wh_data.Uninstall();
+	if (at == 0) return;
+	rh_data.Install(at,BT948_Read,IO_MB,4);
+	wh_data.Install(at,BT948_Write,IO_MB,4);
+}
+
+/* from the PCI configuration space, 0 = the card does not answer there */
+void BT948::configure(uint16_t newbase,uint32_t newmem) {
+	if (newbase != base) {
+		rh.Uninstall();
+		wh.Uninstall();
+		base = newbase;
+		if (base != 0) {
+			rh.Install(base,BT948_Read,IO_MA,4);
+			wh.Install(base,BT948_Write,IO_MA,4);
+		}
+	}
+	if (newmem == membase) return;
+	membase = newmem;
+	if (mem_cb == MEM_Callout_t_none) mem_cb = MEM_AllocateCallout(MEM_TYPE_PCI);
+	if (mem_cb == MEM_Callout_t_none) return;
+	MEM_CalloutObject *cb = MEM_GetCallout(mem_cb);
+	if (cb == NULL) return;
+	cb->Uninstall();
+	if (membase != 0) cb->Install(membase >> 12u,MEMMASK_Combine(MEMMASK_FULL,MEMMASK_Range(1)),BT948_MemCallout);
+	MEM_PutCallout(cb);
+	PAGING_ClearTLB();
+}
+
+/* PCI configuration space. Its save state is the one of the PCI bus. */
+class PCI_BT948_Device : public PCI_Device {
+public:
+	PCI_BT948_Device() : PCI_Device(0x104B,0x1040) {
+		host_writew(config+0x06,0x0200);	/* DEVSEL timing 01b */
+		config[0x08] = 0x08;			/* revision */
+		config[0x09] = 0x00;			/* class 010000h: SCSI controller */
+		config[0x0A] = 0x00;
+		config[0x0B] = 0x01;
+		config[0x0E] = 0x00;			/* header type */
+		config_writemask[0x04] = 0x07;		/* I/O, memory, bus master */
+		config_writemask[0x0D] = 0xFF;		/* latency timer */
+		host_writed(config+0x10,0x01u);
+		host_writed(config_writemask+0x10,0xFFFFFFFCu); /* BAR0: 4 bytes of I/O space */
+		host_writed(config_writemask+0x14,0xFFFFF000u); /* BAR1: the same registers in memory */
+		host_writew(config+0x2C,0x104B);	/* subsystem */
+		host_writew(config+0x2E,0x1040);
+		config_writemask[0x3C] = 0xFF;
+		config[0x3D] = 0x01;			/* INTA# */
+	}
+	~PCI_BT948_Device();
+	/* as a BIOS leaves it */
+	void BIOSConfigure(uint8_t irq) {
+		host_writew(config+0x04,0x0007);	/* I/O and memory space and bus master enabled */
+		host_writed(config+0x10,BT_IOBASE | 0x01u);
+		host_writed(config+0x14,MEM_DeviceBaseOutsideRAM("BT-948",BT_MEMBASE));
+		config[0x3C] = irq;			/* interrupt line, as the BIOS routed INTA# */
+		Apply();
+	}
+	void Apply(void) {
+		BT948 *c = BT948::card();
+		if (c == NULL) return;
+		const uint32_t io = host_readd(config+0x10) & 0xFFFFFFFCu;
+		c->configure((uint16_t)(((config[0x04] & 1) != 0 && io <= 0xFFFCu) ? io : 0),
+			(config[0x04] & 2) != 0 ? (host_readd(config+0x14) & 0xFFFFF000u) : 0);
+	}
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (config_touches(regnum,iolen,0x04,0x04) || config_touches(regnum,iolen,0x10,0x17)) Apply();
+	}
+	void config_loaded() override {
+		Apply();
+	}
+};
+
+/* the PCI bus emulation owns it */
+static PCI_BT948_Device *bt_pci = NULL;
+
+PCI_BT948_Device::~PCI_BT948_Device() {
+	bt_pci = NULL;
+}
+
+/* ------------------------------------------------------------------------------------------
  * Configuration
  * ------------------------------------------------------------------------------------------ */
 
 bool SCSI_AdapterPresent(void) {
 	return adapter != NULL;
 }
+
+/* ------------------------------------------------------------------------------------------
+ * The bus for the ASPI manager
+ * ------------------------------------------------------------------------------------------ */
+
+bool SCSI_DirectAttach(SCSIDirectUser *user) {
+	if (adapter == NULL) return false;
+	direct_user = user;
+	direct_targets = 0;
+	return true;
+}
+
+void SCSI_DirectDetach(void) {
+	if (direct_user == NULL) return;
+	for (unsigned int i=0;i <= SCSI_MAX_TARGETS;i++) { /* the last one is not a target */
+		if (i < SCSI_MAX_TARGETS && (direct_targets & (1u << i))) SCSI_DirectAbort(i);
+		PIC_RemoveSpecificEvents(AHA_Event,0x100u + i);
+	}
+	direct_user = NULL;
+}
+
+void SCSI_DirectSchedule(unsigned int id,double ms) {
+	PIC_RemoveSpecificEvents(AHA_Event,0x100u + id);
+	PIC_AddEvent(AHA_Event,ms,0x100u + id);
+}
+
+SCSIDirectCard SCSI_DirectCard(void) {
+	SCSIDirectCard c;
+	if (adapter == NULL) return c;
+	c.base = adapter->base;
+	c.irq = adapter->irq;
+	c.id = HOST_SCSI_ID;
+	c.name = adapter->name();
+	return c;
+}
+
+bool SCSI_DirectCommand(unsigned int id,unsigned int lun,const uint8_t cdb[12]) {
+	if (adapter == NULL) return true;
+	direct_targets |= (uint8_t)(1u << id);
+	return adapter->bus.command(id,lun,cdb);
+}
+
+SCSIPhase SCSI_DirectPhase(unsigned int id,uint8_t *&p,size_t &len) { return adapter->bus.phase(id,p,len); }
+void SCSI_DirectDataDone(unsigned int id) { adapter->bus.data_done(id); }
+
+uint8_t SCSI_DirectEnd(unsigned int id) {
+	direct_targets &= (uint8_t)~(1u << id);
+	return adapter->bus.status(id);
+}
+
+size_t SCSI_DirectSense(unsigned int id,uint8_t *p,size_t len) { return adapter->bus.take_sense(id,p,len); }
+
+void SCSI_DirectAbort(unsigned int id) {
+	direct_targets &= (uint8_t)~(1u << id);
+	if (adapter != NULL) adapter->bus.abort(id);
+}
+
+void SCSI_DirectReset(unsigned int id) {
+	direct_targets &= (uint8_t)~(1u << id);
+	if (adapter != NULL) adapter->bus.reset_drive(id);
+}
+
+void SCSI_DirectIRQ(bool level) {
+	if (adapter != NULL) PIC_SetIRQLine(adapter->irq,PIC_LINE_ASPI,level);
+}
+
+void SCSI_DirectRestore(uint8_t targets,bool level) {
+	direct_targets = targets;
+	if (adapter != NULL) PIC_RestoreIRQLine(adapter->irq,PIC_LINE_ASPI,level);
+}
+
+uint8_t SCSI_DirectTargets(void) { return direct_targets; }
 
 bool SCSI_ValidDriveID(int id) {
 	return id >= 0 && id < SCSI_MAX_TARGETS && id != (int)HOST_SCSI_ID;
@@ -2408,6 +2903,7 @@ static void SCSI_OnReset(Section *sec) {
 		/* the guest may have moved a Plug & Play or PCI card */
 		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) scsi_pnp->BIOSConfigure(base,irq);
 		if (scsi_pci != NULL && PCI_AM53C974_Device::card() != NULL) scsi_pci->BIOSConfigure(base,irq);
+		if (bt_pci != NULL && BT948::card() != NULL) bt_pci->BIOSConfigure(irq);
 		return;
 	}
 	SCSI_Destroy();
@@ -2416,9 +2912,10 @@ static void SCSI_OnReset(Section *sec) {
 	const std::string type = section != NULL ? section->Get_string("type") : "none";
 	const bool pnp = type == "aha1520pnp";
 	const bool small = pnp || type == "aha1520";
-	const bool pci = type == "am53c974";
+	const bool buslogic = type == "bt948";
+	const bool pci = buslogic || type == "am53c974";
 	if (!small && !pci && type != "aha1542b") return;
-	const char *name = pci ? "Am53C974" : pnp ? "AHA-1520 Plug & Play" : (small ? "AHA-1520" : "AHA-1542B");
+	const char *name = buslogic ? "BT-948" : pci ? "Am53C974" : pnp ? "AHA-1520 Plug & Play" : (small ? "AHA-1520" : "AHA-1542B");
 	if (IS_PC98_ARCH) {
 		LOG_MSG("SCSI: the %s is not available in PC-98 mode",name);
 		return;
@@ -2431,6 +2928,24 @@ static void SCSI_OnReset(Section *sec) {
 	irq = (uint8_t)section->Get_int("irq");
 	const uint8_t dma = (uint8_t)section->Get_int("dma");
 
+	if (buslogic) {
+		if (bt_pci == NULL) {
+			PCI_BT948_Device *d = new PCI_BT948_Device();
+			if (RegisterPCIDevice(d,0,11) < 0) {
+				delete d;
+				return;
+			}
+			bt_pci = d;
+		}
+		const uint8_t isa = BT948::isa_code(base);
+		if (base != 0 && isa == BT_ISA_OFF) LOG_MSG("SCSI: the %s cannot be at ISA I/O %03Xh",name,base);
+		adapter = new BT948(irq,isa);
+		bt_pci->BIOSConfigure(irq);
+		IDE_SCSI_CreateBus(section,adapter);
+		if (isa == BT_ISA_OFF) LOG_MSG("SCSI: BusLogic %s (PCI) at I/O %04Xh IRQ %u",name,BT_IOBASE,irq);
+		else LOG_MSG("SCSI: BusLogic %s (PCI) at I/O %04Xh and %03Xh IRQ %u",name,BT_IOBASE,base,irq);
+		return;
+	}
 	if (pci) {
 		if (scsi_pci == NULL) {
 			PCI_AM53C974_Device *d = new PCI_AM53C974_Device();

@@ -273,11 +273,11 @@ void CPU_GetFullState(CPU_FullState &state) {
 	state.sysenter_eip = cpu_sep_eip;
 	state.pat = CPU_GetPAT();
 	state.nxe = do_nxe;
-	uint64_t k8[5];
+	uint64_t k8[6];
 	uint32_t efer;
 	CPU_K8_GetState(k8,efer);
 	state.sce = (efer & 1u) != 0; state.lme = (efer & 0x100u) != 0;
-	state.star = k8[0]; state.lstar = k8[1]; state.cstar = k8[2]; state.sfmask = k8[3]; state.kernel_gs_base = k8[4];
+	state.star = k8[0]; state.lstar = k8[1]; state.cstar = k8[2]; state.sfmask = k8[3]; state.kernel_gs_base = k8[4]; state.tsc_aux = k8[5];
 }
 
 void CPU_SetFullState(const CPU_FullState &state) {
@@ -354,7 +354,7 @@ void CPU_SetFullState(const CPU_FullState &state) {
 	cpu_sep_esp = state.sysenter_esp;
 	cpu_sep_eip = state.sysenter_eip;
 	CPU_SetPAT(state.pat);
-	const uint64_t k8[5] = { state.star,state.lstar,state.cstar,state.sfmask,state.kernel_gs_base };
+	const uint64_t k8[6] = { state.star,state.lstar,state.cstar,state.sfmask,state.kernel_gs_base,state.tsc_aux };
 	CPU_K8_SetState(k8,(state.sce ? 1u : 0u) | (state.lme ? 0x100u : 0u));
 }
 

@@ -128,6 +128,10 @@ void FPU_FLDCW(PhysPt addr);
 void FPU_FLDENV(PhysPt addr, bool op16);
 /* the last instruction and operand pointers (FIP, FCS, FDP, FDS, FOP), addr is the start of the environment */
 void FPU_ClearPointers();
+// "fpu precision" of dosbox.conf: only for hosts whose FPU has no 80-bit numbers
+void FPU_SetPrecision(const char* setting);
+// register reg (not relative to TOP) as an 80-bit number
+void FPU_GetRegister80(int reg, FPU_Reg_80& value);
 void FPU_StorePointers(PhysPt addr, bool op16);
 void FPU_LoadPointers(PhysPt addr, bool op16);
 void FPU_FLDL2E();
@@ -190,6 +194,8 @@ void FPU_LOG_WARN(Bitu tree, bool ea, Bitu group, Bitu sub);
 // #MF on processors configured with CR0.NE.
 bool FPU_NumericExceptionPending();
 bool FPU_UnmaskedExceptionPending();
+bool FPU_IRQWaiting();		/* without CR0.NE, before an instruction that waits: IRQ 13 is raised for an exception and can be delivered now */
+void FPU_RaiseIRQ();		/* the exception that is pending raises IRQ 13 (again) */
 
 /* The last x87 instruction and its memory operand, as the CPU cores record them for every x87
  * instruction except the control ones (FPU_UpdatesPointers()). That must be cheap, so this only holds
@@ -233,6 +239,15 @@ static INLINE bool FPU_UpdatesPointers(const Bitu escape, const Bitu rm)
 	if (escape == 3) return (rm & 0xf8u) != 0xe0u;
 	if (escape == 7) return rm != 0xe0u;
 	return true;
+}
+
+/* false for the instructions that do not wait for an exception that is pending: FNSTENV, FNSTCW, FNSAVE,
+ * FNSTSW, FNCLEX, FNINIT, FNENI, FNDISI, FNSETPM. The others raise it (#MF, with CR0.NE) before they do anything */
+static INLINE bool FPU_Waits(const Bitu escape, const Bitu rm)
+{
+	if (rm < 0xc0) return !((escape == 1 || escape == 5) && (rm & 0x30u) == 0x30u);
+	if (escape == 3) return (rm & 0xf8u) != 0xe0u;
+	return !(escape == 7 && rm == 0xe0u);
 }
 
 /* FLDENV, FNSTENV, FRSTOR, FNSAVE and FNINIT: read or replace the pointers */

@@ -19,6 +19,8 @@
 
 #include <string.h>
 #include <ctype.h>
+#include <sstream>
+#include <string>
 #include <SDL_timer.h>
 
 #include "dosbox.h"
@@ -1732,7 +1734,7 @@ bool CSerial::Getchar(uint8_t* data, uint8_t* lsr, bool wait_dsr, Bitu timeout) 
 	// wait for DSR on
 	if(wait_dsr) {
 		while((!(Read_MSR()&0x20))&&(starttime>PIC_FullIndex()-timeout))
-			CALLBACK_Idle();
+			CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
 		if(!(starttime>PIC_FullIndex()-timeout)) {
 #if SERIAL_DEBUG
 			log_ser(dbg_aux,"Getchar status timeout: MSR 0x%x",Read_MSR());
@@ -1742,7 +1744,7 @@ bool CSerial::Getchar(uint8_t* data, uint8_t* lsr, bool wait_dsr, Bitu timeout) 
 	}
 	// wait for a byte to arrive
 	while((!((*lsr=(uint8_t)Read_LSR())&0x1))&&(starttime>PIC_FullIndex()-timeout))
-		CALLBACK_Idle();
+		CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
 	
 	if(!(starttime>PIC_FullIndex()-timeout)) {
 #if SERIAL_DEBUG
@@ -1764,19 +1766,19 @@ bool CSerial::Putchar(uint8_t data, bool wait_dsr, bool wait_cts, Bitu timeout) 
 	double starttime=PIC_FullIndex();
 	// wait for it to become empty
 	while(!(Read_LSR()&0x20)) {
-		CALLBACK_Idle();
+		CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
 	}
 	// wait for DSR+CTS on
 	if(wait_dsr||wait_cts) {
 		if(wait_dsr&&wait_cts) {
 			while(((Read_MSR()&0x30)!=0x30)&&(starttime>PIC_FullIndex()-timeout))
-				CALLBACK_Idle();
+				CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
 		} else if(wait_dsr) {
 			while(!(Read_MSR()&0x20)&&(starttime>PIC_FullIndex()-timeout))
-				CALLBACK_Idle();
+				CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
 		} else if(wait_cts) {
 			while(!(Read_MSR()&0x10)&&(starttime>PIC_FullIndex()-timeout))
-				CALLBACK_Idle();
+				CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
 		} 
 		if(!(starttime>PIC_FullIndex()-timeout)) {
 #if SERIAL_DEBUG
@@ -2227,3 +2229,95 @@ void SERIAL_Init () {
 
 // save state support
 void *Serial_EventHandler_PIC_Event = (void*)((uintptr_t)Serial_EventHandler);
+
+void CSerial::SaveState(std::ostream& stream) {
+	const uint8_t regs[] = {
+		(uint8_t)baud_divider, (uint8_t)(baud_divider >> 8u), IER, ISR, LCR, LSR, SPR, FCR, waiting_interrupts, loopback_data,
+		(uint8_t)errors_in_fifo, (uint8_t)rx_interrupt_threshold
+	};
+	const bool bits[] = {
+		irq_active, sync_guardtime, dtr, rts, op1, op2, loopback, d_cts, d_dsr, d_ri, d_cd, cts, dsr, ri, cd
+	};
+	stream.write(reinterpret_cast<const char*>(regs),sizeof(regs));
+	for (const bool b : bits) stream.put(b ? 1 : 0);
+	rxfifo->SaveState(stream);
+	txfifo->SaveState(stream);
+	errorfifo->SaveState(stream);
+}
+
+void CSerial::LoadState(std::istream& stream) {
+	/* the lines of the device that is connected now */
+	const bool now_cts = cts, now_dsr = dsr, now_ri = ri, now_cd = cd;
+	uint8_t div[2] = { 0, 0 }, errors = 0, threshold = 0;
+	uint8_t *const regs[] = {
+		&div[0], &div[1], &IER, &ISR, &LCR, &LSR, &SPR, &FCR, &waiting_interrupts, &loopback_data, &errors, &threshold
+	};
+	bool *const bits[] = {
+		&irq_active, &sync_guardtime, &dtr, &rts, &op1, &op2, &loopback, &d_cts, &d_dsr, &d_ri, &d_cd, &cts, &dsr, &ri, &cd
+	};
+	for (uint8_t *r : regs) *r = (uint8_t)stream.get();
+	for (bool *b : bits) *b = stream.get() == 1;
+	baud_divider = (uint16_t)(div[0] | (div[1] << 8u));
+	errors_in_fifo = errors;
+	rx_interrupt_threshold = threshold;
+	rxfifo->LoadState(stream);
+	txfifo->LoadState(stream);
+	errorfifo->LoadState(stream);
+
+	changeLineProperties();
+	setBreak(!loopback && (LCR & LCR_BREAK_MASK) != 0);
+	setRTSDTR(!loopback && rts,!loopback && dtr);
+	/* the guest gets an interrupt for those that are different */
+	setCTS(now_cts);
+	setDSR(now_dsr);
+	setRI(now_ri);
+	setCD(now_cd);
+}
+
+/* The registers of the serial ports, without which a loaded guest has no interrupts from them and the wrong baud rate. The
+ * name puts it after "Pic", which has the events and the interrupt lines. The ports of a PC-98 are in "PC98_RS232C". */
+namespace {
+class SerializeSerial : public SerializeGlobalPOD {
+public:
+	SerializeSerial() : SerializeGlobalPOD("Serial") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+		const uint8_t v = version;
+		WRITE_POD(&v,v);
+		for (CSerial *port : serialports) {
+			std::ostringstream regs;
+			if (!IS_PC98_ARCH && port != NULL) port->SaveState(regs);
+			const std::string b = regs.str();
+			const uint8_t len = (uint8_t)b.size();	/* 0: there is no such port */
+			WRITE_POD(&len,len);
+			stream.write(b.data(),(std::streamsize)b.size());
+		}
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+		uint8_t v = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("Serial: save state version %u not supported, the registers of the ports are not loaded",(unsigned int)v);
+			return;
+		}
+		for (CSerial *port : serialports) {
+			uint8_t len = 0;
+			READ_POD(&len,len);
+			if (len == 0) continue;
+			std::string b(len,'\0');
+			stream.read(&b[0],len);
+			if (!stream) return;
+			std::istringstream regs(b);
+			if (!IS_PC98_ARCH && port != NULL) port->LoadState(regs);
+		}
+	}
+} dummy_serial;
+}

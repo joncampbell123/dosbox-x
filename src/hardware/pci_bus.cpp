@@ -75,6 +75,7 @@ static void write_pci(Bitu port,Bitu val,Bitu iolen) {
 		PCI_Device* dev=pci_devices[busnum][devnum];
 		if (dev == NULL) return;
 		dev->config_write(regnum,iolen,(uint32_t)val);
+		dev->config_written(regnum,iolen);
 	}
 }
 
@@ -108,8 +109,13 @@ static Bitu read_pci(Bitu port,Bitu iolen) {
 }
 
 
+/* Entry point for protected mode, which INT 1Ah AX=B101h returns in EDI. It is called with a far call from 32-bit code, with
+ * the registers of INT 1Ah. There are no flags on the stack as with an interrupt, the carry flag is returned as it is. */
 static Bitu PCI_PM_Handler() {
-	LOG(LOG_PCI,LOG_WARN)("PCI PMode handler, unhandled function %x",reg_ax);
+	bool ok = false;
+	if (reg_ah == 0xB1) ok = PCI_BIOS_Call();
+	else reg_ah = 0x81;	/* function not supported */
+	SETFLAGBIT(CF,!ok);
 	return CBRET_NONE;
 }
 
@@ -408,6 +414,7 @@ static IO_WriteHandleObject PCI_WriteHandler[5];
 static IO_ReadHandleObject PCI_ReadHandler[5];
 
 static CALLBACK_HandlerObject callback_pci;
+static bool pcibios_pm_entry = true;
 
 static PhysPt GetPModeCallbackPointer(void) {
 	return Real2Phys(callback_pci.Get_RealPointer());
@@ -432,7 +439,7 @@ static void InitializePCI(void) {
 		PCI_ReadHandler[1+ct].Install(0xcfc+ct,read_pci,msk);
 	}
 
-	callback_pci.Install(&PCI_PM_Handler,CB_IRETD,"PCI PM");
+	callback_pci.Install(&PCI_PM_Handler,CB_RETF,"PCI PM"); /* RETF is a 32-bit one in 32-bit code */
 
 	initialized=true;
 }
@@ -445,6 +452,29 @@ bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &l
 	pin = dev->config[0x3d];
 	line = dev->config[0x3c];
 	return true;
+}
+
+/* Class and subclass of a device (0300h = VGA), for the SMBIOS tables. -1 if there is no such device. */
+int PCI_GetDeviceClass(unsigned int bus,unsigned int slot) {
+	if (bus >= PCI_MAX_PCIBUSSES || slot >= PCI_MAX_PCIDEVICES || pci_devices[bus][slot] == NULL) return -1;
+	return host_readw(pci_devices[bus][slot]->config + 0x0a);
+}
+
+/* does a PCI device have I/O ports in this range (base address registers)? */
+bool PCI_UsesIO(const uint32_t first,const uint32_t last) {
+	for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++) {
+		for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+			const PCI_Device *dev = pci_devices[bus][slot];
+			if (dev == NULL) continue;
+			for (unsigned int reg=0x10;reg < 0x28;reg += 4) {
+				const uint32_t bar = host_readd(dev->config+reg), mask = host_readd(dev->config_writemask+reg) & 0xFFFCu;
+				if (!(bar & 1u) || mask == 0 || (bar & 0xFFFCu) == 0) continue;
+				const uint32_t base = bar & 0xFFFCu, size = mask & (~mask + 1u);
+				if (base <= last && first < base + size) return true;
+			}
+		}
+	}
+	return false;
 }
 
 bool UnregisterPCIDevice(PCI_Device* device) {
@@ -661,8 +691,9 @@ void PCI_RemoveSST_Device(void) {
 	}
 }
 
+/* physical address of the entry point for protected mode, 0 if there is none */
 PhysPt PCI_GetPModeInterface(void) {
-	if (!pcibus_enable) return 0;
+	if (!pcibus_enable || !pcibios_pm_entry) return 0;
 	return GetPModeCallbackPointer();
 }
 
@@ -678,6 +709,7 @@ void PCI_OnPowerOn(Section *sec) {
 	Deinitialize();
 
 	pcibus_enable = secprop->Get_bool("enable pci bus");
+	pcibios_pm_entry = secprop->Get_bool("pci bios protected mode entry point");
 	if (pcibus_enable) InitializePCI();
 
 	const std::string bridge = secprop->Get_string("pci isa bridge");

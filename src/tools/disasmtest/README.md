@@ -11,8 +11,8 @@ the file needs. It reads lines of hexadecimal bytes and prints the length and te
 
 | Script | Tests | Result |
 |---|---|---|
-| ndisasm.py | 247008 encodings of one byte and 0F opcodes, with and without 66h, F2h and F3h, as 16-bit, 32-bit and 64-bit code, the last also with REX prefixes: length, name and registers against `ndisasm` (NASM), and memory errors with the sanitizers. Names and encodings that ndisasm treats differently are in `KNOWN`, `KNOWN64` and `NAMES` | 0 other differences |
-| opcodes.py | the 256 opcodes of the 8080 mode, NEC's instructions, 3DNow!, what depends on the CPU type, and 64-bit code: the registers that REX selects, addresses relative to RIP, 64-bit constants, the instructions that are not there | 642 tests, 0 wrong |
+| ndisasm.py | 505056 encodings of one byte, 0F, 0F 38 and 0F 3A opcodes, with and without 66h, F2h and F3h, as 16-bit, 32-bit and 64-bit code, the last also with REX prefixes: length, name and registers against `ndisasm` (NASM), and memory errors with the sanitizers. Names and encodings that ndisasm treats differently are in `KNOWN`, `KNOWN64` and `NAMES` | 0 other differences |
+| opcodes.py | the 256 opcodes of the 8080 mode, NEC's instructions, 3DNow!, what depends on the CPU type, what `core_i7` has more than `opteron`, and 64-bit code: the registers that REX selects, addresses relative to RIP, 64-bit constants, the instructions that are not there | 684 tests, 0 wrong |
 
 In DOSBox-X: `cputype=v20` or `v30`, `DEBUGBOX V20DOS.COM` (`../v20test`) and a breakpoint at the label `code80`. The
 register window shows "8080" in place of "Real" and the code window 8080 instructions; step, step over (F10) and

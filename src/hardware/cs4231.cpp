@@ -34,9 +34,7 @@
 #include "pic.h"
 #include "logging.h"
 #include "mixer.h"
-#if defined(_MSC_VER) || defined(__MINGW64__)
-#include "mic_input_win32.h"
-#endif
+#include "mic_input.h"
 
 static int cs4231_vols_7bits[128];
 static bool cs4231_vols_ready = false;
@@ -74,6 +72,13 @@ void CS4231_CaptureTick(Bitu val) {
 }
 
 static const double CS4231_CAPTURE_INTERVAL = 1.0; /* ms */
+
+/* 255: not connected, on the PC-98 */
+static void SetIRQLine(uint8_t irq, bool on) {
+	if (irq > 15) return;
+	if (on) PIC_ActivateIRQ(irq);
+	else PIC_DeActivateIRQ(irq);
+}
 
 /* A codec record in a save state: a tag, then the length of the codec's state and the state, empty if
  * the device has no codec now (so a load with another configuration skips it). Returns false if the
@@ -508,9 +513,9 @@ void CS4231::TimerTick() {
 	regs[CS4231_IRQSTAT] |= CS4231_TI;
 	status |= CS4231_INT;
 	if (regs[CS4231_PINCTRL] & CS4231_IEN)
-		PIC_ActivateIRQ(irq);
+		SetIRQLine(irq, true);
 	else
-		PIC_DeActivateIRQ(irq);
+		SetIRQLine(irq, false);
 	if (regs[CS4231_FEATURE1] & CS4231_TE)
 		ArmTimer();
 }
@@ -630,13 +635,13 @@ void CS4231::RaiseIRQ() {
 		regs[CS4231_IRQSTAT] |= CS4231_PI;
 	}
 	if (regs[CS4231_PINCTRL] & CS4231_IEN)
-		PIC_ActivateIRQ(irq);
+		SetIRQLine(irq, true);
 	else
-		PIC_DeActivateIRQ(irq);
+		SetIRQLine(irq, false);
 }
 
 void CS4231::LowerIRQ() {
-	PIC_DeActivateIRQ(irq);
+	SetIRQLine(irq, false);
 }
 
 unsigned CS4231::DmaBytesLeft() const {
@@ -813,13 +818,12 @@ void CS4231::CaptureInput(int &l, int &r) {
 			v[c] = (int)((cap_hiss_rand >> 16) & 0x3ff) - 0x200;
 		}
 	}
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	else if (rec_source == CS4231_REC_MICROPHONE) {
 		int16_t m[2] = { 0, 0 };
-		MIC_GenerateInput((uint8_t*)m, sizeof(m), (uint32_t)freq, true, true);
+		static MicClient clients[4];
+		MIC_GenerateInput(clients[pic_slot & 3], (uint8_t*)m, sizeof(m), freq, true, true);
 		v[0] = m[0]; v[1] = m[1];
 	}
-#endif
 	int dac[2], aux1[2], aux2[2];
 	LoopRead(CS4231_LOOP_DAC, dac[0], dac[1]);
 	LoopRead(CS4231_LOOP_AUX1, aux1[0], aux1[1]);
@@ -894,7 +898,7 @@ void CS4231::CaptureTick() {
 			regs[CS4231_IRQSTAT] |= CS4231_CI;
 			status |= CS4231_INT;
 			if (regs[CS4231_PINCTRL] & CS4231_IEN)
-				PIC_ActivateIRQ(irq);
+				SetIRQLine(irq, true);
 		}
 	}
 }
@@ -982,9 +986,9 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 				case CS4231_PINCTRL:
 					regs[CS4231_PINCTRL] = val;
 					if ((status & CS4231_INT) && (val & CS4231_IEN))
-						PIC_ActivateIRQ(irq);
+						SetIRQLine(irq, true);
 					else
-						PIC_DeActivateIRQ(irq);
+						SetIRQLine(irq, false);
 					break;
 				case CS4231_TESTINIT:
 				case CS4231_RESERVED2:

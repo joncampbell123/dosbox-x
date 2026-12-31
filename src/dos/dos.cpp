@@ -1595,7 +1595,236 @@ bool DOS_WriteClock(const uint8_t (&record)[6]) {
     return reg_al == 0;
 }
 
+/* The registers a program's INT 21h was called with, if it can read from CON, see DOS_InputCallWaits() */
+static struct {
+    bool valid;
+    bool line;      /* in the loop of AH=0Ah, input_line is up to date */
+    bool query;
+    uint8_t ah;
+    CPU_Regs regs;
+    Segments segs;
+    bool pmode;
+} input_call = {};
+static Bitu DOS_21Callback = 0;
+
+/* INT 21h AH=0Ah: the line so far, whose text is in the program's buffer */
+struct InputLine {
+    std::array<uint8_t, 256> tab_width; /* the columns that each TAB takes */
+    std::array<uint8_t, 256> tmpl;      /* PC-98: the template, its length and position */
+    uint32_t tlen, tpos;
+    uint8_t read;
+    bool insert;                        /* PC-98: INS mode */
+    bool esc;                           /* PC-98: ESC was typed, the rest of the template command comes */
+    uint8_t cmd;                        /* PC-98: ESC T or ESC W was, the character comes */
+};
+static InputLine input_line = {};
+
+/* From a save state: how far the input call was that the program does again now */
+struct InputResume {
+    uint8_t ah = 0;                     /* 0 if there is none */
+    bool has_line = false;
+    InputLine line = {};                /* AH=0Ah */
+    std::vector<uint8_t> con;           /* AH=3Fh */
+};
+static InputResume input_resume;
+
+/* From a save state: calls of a program that nothing on the host's stack continues, see DOS_NestedCallRestarts() */
+struct LostCall {
+    CPU_Regs regs = {};
+    Segments segs = {};
+    bool key = false;                   /* it returns with a key from INT 16h */
+    InputResume resume;
+};
+static std::vector<LostCall> lost_calls;
+
+void DOS_ForgetInputLine(void) {
+    input_resume.ah = 0;
+    input_resume.has_line = false;
+    input_resume.con.clear();
+}
+
+bool DOS_ResumeConRead(uint8_t *data,uint16_t size,uint16_t &count) {
+    if (input_resume.ah != 0x3f || DOSBOX_InNestedCall()) return false;
+    const std::vector<uint8_t> con = input_resume.con;
+    DOS_ForgetInputLine();
+    if (con.empty() || con.size() >= size) return false;
+    memcpy(data,con.data(),con.size());
+    count = (uint16_t)con.size();
+    return true;
+}
+Bitu FillFlags(void);
+
+/* the callback instruction before CS:IP is that of INT 21h, not that of another entry into DOS_21Handler() */
+static bool DOS_CalledByInt21(void) {
+    const Bitu len = CALLBACK_InstrLength();
+    if (reg_eip < len) return false;
+    const PhysPt at = SegPhys(cs) + reg_eip - 4u;
+    return mem_readb(at) == 0xFE && mem_readb(at+1u) == 0x38 && mem_readw(at+2u) == DOS_21Callback;
+}
+
+class InputCall {
+public:
+    InputCall() : mine(!input_call.valid && !DOSBOX_InNestedCall() && (reg_ah == 0x01 || reg_ah == 0x07 || reg_ah == 0x08 ||
+        reg_ah == 0x0a || reg_ah == 0x0c || reg_ah == 0x3f || IsQuery()) && DOS_CalledByInt21()) {
+        if (!mine) return;
+        if (input_resume.ah != reg_ah) DOS_ForgetInputLine();
+        input_call.query = IsQuery();
+        FillFlags();
+        input_call.ah = reg_ah;
+        input_call.line = false;
+        input_call.regs = cpu_regs;
+        input_call.regs.ip.dword[DW_INDEX] -= (uint32_t)CALLBACK_InstrLength();
+        input_call.segs = Segs;
+        input_call.pmode = cpu.pmode;
+        input_call.valid = true;
+    }
+    ~InputCall() { if (mine) input_call.valid = false; }
+private:
+    /* these can be done again at any time */
+    static bool IsQuery(void) { return reg_ah == 0x0b || reg_ah == 0x2a || reg_ah == 0x2c || (reg_ah == 0x06 && reg_dl == 0xff); }
+    const bool mine;
+};
+
+bool DOS_NestedCallRestarts(void) {
+    if (!input_call.valid || dos_kernel_disabled || DOSBOX_NestedCalls() != 1) return false;
+    return input_call.query || (dos_con_wait.active && (dos_con_wait.count == 0 || input_call.ah == 0x3f));
+}
+
+/* At the end of a call that DOSBox-X ran when the state was saved */
+bool DOS_FinishLostCall(void) {
+    void INT16_PutBackKey(uint16_t code);
+    if (lost_calls.empty() || DOSBOX_InNestedCall()) return false;
+    const LostCall &call = lost_calls.back();
+    /* the stack is where it was, except for a few words that DOSBox-X itself had pushed. The end of a program comes here
+     * too, on the stack of the shell */
+    const unsigned int used = (uint16_t)(call.regs.regs[REGI_SP].word[W_INDEX] - reg_sp);
+    if (SegValue(ss) != call.segs.val[ss] || used > 64) return false;
+    if (call.key) INT16_PutBackKey(reg_ax);
+    FillFlags();
+    cpu_regs = call.regs;
+    Segs = call.segs;
+    CPU_SegUpdateFastAll();
+    input_resume = call.resume;
+    lost_calls.pop_back();
+    return true;
+}
+
+bool DOS_PromptWaits(void) {
+    return !input_call.valid && !dos_kernel_disabled && !DOSBOX_ProgramRuns() && DOSBOX_NestedCalls() == 1 && dos_con_wait.active;
+}
+
+bool DOS_InputCallWaits(void) {
+    bool INT16_InStub(bool polled);
+    if (!DOS_NestedCallRestarts() || input_call.query) return false;
+    CPU_SyncState();
+    /* Not in an interrupt handler, nor in a program that one started: they use more of the stack, or another one. 6 bytes
+     * are INT 16h itself, a resident program that hooks INT 16h takes a few more. */
+    const unsigned int used = (uint16_t)(dos_con_wait.sp - reg_sp);
+    return SegValue(ss) == dos_con_wait.ss && used >= 6 && used <= 40 && INT16_InStub(dos_con_wait.polls) &&
+        cpu.pmode == input_call.pmode && ((reg_flags ^ input_call.regs.flags) & FLAG_VM) == 0;
+}
+
+DOS_RestartInputCall::DOS_RestartInputCall() : active(DOSBOX_InNestedCall() && DOS_InputCallWaits()), echo(dos.echo) {
+    if (!active) return;
+    FillFlags();
+    Swap();
+    dos.echo = false;
+}
+
+DOS_RestartInputCall::~DOS_RestartInputCall() {
+    if (!active) return;
+    Swap();
+    dos.echo = echo;
+}
+
+void DOS_RestartInputCall::Swap(void) {
+    std::swap(cpu_regs, input_call.regs);
+    std::swap(Segs, input_call.segs);
+    CPU_SegUpdateFastAll();
+}
+
+/* what is there now of the call that input_call is about */
+static InputResume DOS_InputProgress(void) {
+    InputResume r;
+    r.ah = input_call.ah;
+    r.has_line = input_call.line;
+    if (r.has_line) r.line = input_line;
+    if (r.ah == 0x3f && dos_con_wait.active && dos_con_wait.count != 0)
+        r.con.assign(dos_con_wait.data,dos_con_wait.data + dos_con_wait.count);
+    return r;
+}
+
+static void SaveInputResume(std::ostream &stream,const InputResume &r) {
+    const uint8_t has_line = r.has_line ? 1 : 0;
+    const uint16_t count = (uint16_t)r.con.size();
+    WRITE_POD( &r.ah, r.ah );
+    WRITE_POD( &has_line, has_line );
+    if (has_line) WRITE_POD( &r.line, r.line );
+    WRITE_POD( &count, count );
+    if (count != 0) stream.write((const char*)r.con.data(),count);
+}
+
+static void LoadInputResume(std::istream &stream,InputResume &r) {
+    uint8_t has_line = 0;
+    uint16_t count = 0;
+    READ_POD( &r.ah, r.ah );
+    READ_POD( &has_line, has_line );
+    r.has_line = has_line != 0;
+    if (has_line) READ_POD( &r.line, r.line );
+    READ_POD( &count, count );
+    r.con.resize(count);
+    if (count != 0) stream.read((char*)r.con.data(),count);
+    if (!stream) r = InputResume();
+}
+
+void DOS_SaveInputCall(std::ostream &stream,bool restart,bool lost) {
+    std::vector<LostCall> calls = lost_calls;
+    if (lost) {
+        LostCall call;
+        call.regs = input_call.regs;
+        call.segs = input_call.segs;
+        call.key = !input_call.query && !dos_con_wait.polls;
+        call.resume = DOS_InputProgress();
+        calls.push_back(call);
+    }
+    const uint32_t count = (uint32_t)calls.size();
+    SaveInputResume(stream,restart ? DOS_InputProgress() : input_resume);
+    WRITE_POD( &count, count );
+    for (const LostCall &call : calls) {
+        const uint8_t key = call.key ? 1 : 0;
+        WRITE_POD( &call.regs, call.regs );
+        WRITE_POD( &call.segs, call.segs );
+        WRITE_POD( &key, key );
+        SaveInputResume(stream,call.resume);
+    }
+}
+
+void DOS_ForgetLostCalls(void) {
+    lost_calls.clear();
+}
+
+void DOS_LoadInputCall(std::istream &stream) {
+    uint32_t count = 0;
+    lost_calls.clear();
+    DOS_ForgetInputLine();
+    LoadInputResume(stream,input_resume);
+    READ_POD( &count, count );
+    if (!stream) return;
+    for (uint32_t i=0;i < count;i++) {
+        LostCall call;
+        uint8_t key = 0;
+        READ_POD( &call.regs, call.regs );
+        READ_POD( &call.segs, call.segs );
+        READ_POD( &key, key );
+        call.key = key != 0;
+        LoadInputResume(stream,call.resume);
+        if (!stream) return;
+        lost_calls.push_back(call);
+    }
+}
+
 static Bitu DOS_21Handler(void) {
+    const InputCall input_call_here;
     bool unmask_irq0 = false;
 
     /* the SDA is where programs for the reported DOS version expect it, and so are the SFT entries */
@@ -1838,18 +2067,25 @@ static Bitu DOS_21Handler(void) {
                 //TODO ADD Break checkin in STDIN but can't care that much for it
                 PhysPt data=SegPhys(ds)+reg_dx;
                 uint8_t free=mem_readb(data);
-                uint8_t read=0;uint8_t c;uint16_t n=1;
-                std::array<uint8_t, 256> tab_width = {};
+                uint8_t c;uint16_t n=1;
                 if (!free) break;
+                /* not for a call of an interrupt handler while another call waits */
+                const bool mine = input_call.valid && !DOSBOX_InNestedCall();
+                const bool resume = mine && input_resume.has_line;
+                InputLine line = {};
+                if (resume) line = input_resume.line;
+                if (mine) DOS_ForgetInputLine();
+                uint8_t &read = line.read;
+                auto &tab_width = line.tab_width;
                 free--;
                 /* PC-98: a stored ESC (template command ESC R) is shown as ^[ like the other control codes */
                 auto LineHat = [](uint8_t b) { return CheckHat(b) || (IS_PC98_ARCH && b == 0x1B); };
                 /* PC-98 MS-DOS template editing: the buffer contents are the template when the byte
                  * after them is CR. tpos is the template position, insert is the INS mode. */
-                std::array<uint8_t, 256> tmpl = {};
-                unsigned int tlen = 0, tpos = 0;
-                bool insert = false;
-                if (IS_PC98_ARCH) {
+                auto &tmpl = line.tmpl;
+                uint32_t &tlen = line.tlen, &tpos = line.tpos;
+                bool &insert = line.insert;
+                if (IS_PC98_ARCH && !resume) {
                     tlen = mem_readb(data+1);
                     if (tlen > free || mem_readb(data+2+tlen) != 13) tlen = 0;
                     for (unsigned int i=0;i < tlen;i++) tmpl[i] = mem_readb(data+2+i);
@@ -1870,9 +2106,19 @@ static Bitu DOS_21Handler(void) {
                     mem_writeb(data+read+2,ch);
                     read++;
                 };
+                /* a save state can be one of this wait, with the line as it is now */
+                auto ReadKey = [&](uint8_t &key) {
+                    if (mine) {
+                        input_line = line;
+                        input_call.valid = input_call.line = true;
+                    }
+                    DOS_ReadFile(STDIN,&key,&n);
+                    if (mine) input_call.valid = false; /* the key is not in the line yet */
+                };
                 for(;;) {
                     if (!DOS_BreakTest()) return CBRET_NONE;
-                    DOS_ReadFile(STDIN,&c,&n);
+                    if (line.esc) c = 0x1B; /* only after a save state was loaded */
+                    else ReadKey(c);
                     if (n == 0)				// End of file
                         E_Exit("DOS:0x0a:Redirected input reached EOF");
                     if (c == 10) {			// Line feed: not stored; PC-98 MS-DOS goes to a new line
@@ -1891,7 +2137,15 @@ static Bitu DOS_21Handler(void) {
                         bool new_template = false;
                         if (c == 0x1B) {
                             uint8_t cmd = 0, ch = 0;
-                            DOS_ReadFile(STDIN,&cmd,&n);
+                            line.esc = true;
+                            if (line.cmd != 0) cmd = line.cmd;
+                            else ReadKey(cmd);
+                            if (cmd == 'T' || cmd == 'W') {
+                                line.cmd = cmd;
+                                ReadKey(ch);
+                            }
+                            line.esc = false;
+                            line.cmd = 0;
                             if (cmd == 'S') { /* copy one character */
                                 if (tpos < tlen && read < free) CopyChar(tmpl[tpos++]);
                                 continue;
@@ -1901,7 +2155,6 @@ static Bitu DOS_21Handler(void) {
                                 continue;
                             }
                             else if (cmd == 'T' || cmd == 'W') { /* copy or skip up to a character */
-                                DOS_ReadFile(STDIN,&ch,&n);
                                 unsigned int j = tpos + 1;
                                 while (j < tlen && tmpl[j] != ch) j++;
                                 if (j < tlen) {
@@ -4854,6 +5107,8 @@ static Bitu DOS_29Handler(void)
 void AddBPINT3(void);
 void IPX_Setup(Section*);
 void DOSNET_Setup(void);
+void ASPI_Setup(void);
+void PASDriver_Setup(void);
 void DOS_SetupIHSEG(void);
 void DOS_CreateDummyDeviceMCB(void);
 void DOS_MemStartChange(uint16_t adjto);
@@ -5336,6 +5591,7 @@ public:
 		callback[0].Set_RealVec(0x20);
 
 		callback[1].Install(DOS_21Handler,CB_INT21,"DOS Int 21");
+		DOS_21Callback = callback[1].Get_callback();
 		callback[1].Set_RealVec(0x21);
 		//Pseudo code for int 21
 		// sti
@@ -5544,6 +5800,8 @@ public:
 		IPX_Setup(NULL);
 # endif
 		DOSNET_Setup();
+		ASPI_Setup();
+		PASDriver_Setup();
 #endif
 
 		DOS_SetupPrograms();
@@ -5816,7 +6074,7 @@ void DOS_ShutdownDrives() {
 	}
 }
 
-void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms);
+void DOS_EnableDriveIDEMenuAll(void);
 void update_pc98_function_row(unsigned char setting,bool force_redraw=false);
 void DOS_Casemap_Free();
 
@@ -5896,9 +6154,7 @@ void DOS_DoShutDown() {
 
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 }
 
 void DOS_GetMemory_reinit();
@@ -5928,9 +6184,7 @@ void DOS_Startup(Section* sec) {
 	force_conversion=true;
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 
 	force_conversion=false;
 }
@@ -5971,9 +6225,7 @@ void DOS_Init() {
 	item->set_text("Rescan all drives");
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 }
 
 #if !defined(OSFREE)
@@ -6733,6 +6985,26 @@ extern void POD_Load_DOS_Tables( std::istream& stream );
 
 namespace
 {
+	/* "CPU" is loaded before "Dos", and paging may be on then. What DOS writes to its memory while it is taken away or
+	 * loaded has to go to that memory, not to where the guest's page tables put it, or raise page faults: Linux maps
+	 * nothing there. "Memory" is loaded later and replaces it all, so not PAGING_Enable(), which reads the page tables. */
+	class LoadWithoutPaging
+	{
+		public:
+			LoadWithoutPaging() : enabled(paging.enabled) { set(false); }
+			~LoadWithoutPaging() { set(enabled); }
+			LoadWithoutPaging(const LoadWithoutPaging &) = delete;
+			LoadWithoutPaging &operator=(const LoadWithoutPaging &) = delete;
+
+		private:
+			static void set(const bool on) {
+				if (paging.enabled == on) return;
+				paging.enabled = on;
+				PAGING_ClearTLB();
+			}
+			const bool enabled;
+	};
+
 	class SerializeDos : public SerializeGlobalPOD
 	{
 		public:
@@ -6784,6 +7056,7 @@ namespace
 			void setBytes(std::istream& stream) override
 			{
 				SerializeGlobalPOD::setBytes(stream);
+				const LoadWithoutPaging without_paging;
 
 				//***********************************************
 				//***********************************************

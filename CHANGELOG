@@ -1,4 +1,338 @@
 Next version:
+  - [AI] IDE: with "pci bus master" set to piix3 or piix4, 32-bit
+    accesses to the data port work without "enable pio32=true", as on
+    the real chips. Linux did not recognize the disks.
+  - [AI] PCI: a device that the guest moves to other I/O ports no longer
+    takes the ports of another device away, if that is at the address
+    made of the new low byte and the old high byte (AC'97, AudioPCI,
+    Sound Blaster Live!, USB, bus master IDE). The RTL8139, RTL8029,
+    Am53C974 and BT-948 also move after a 16-bit write.
+  - [AI] Sound Blaster 16 Plug & Play, ViBRA 16, AWE32, SB32 and AWE64:
+    the guest can change the I/O ports of the card, not only its IRQ and
+    DMA channels, and switch it off. Windows found no sound card if it
+    was given another range than sbbase. Moved with it: the FM ports,
+    the MPU-401, the game port and the wavetable.
+  - [AI] ISA Plug & Play: a Sound Blaster is no longer listed one more
+    time after each restart of the guest.
+  - [AI] KVM core: Windows 95 starts reliably again with low fixed
+    cycles (cycles=fixed 30000). Since the change for programs with many
+    port accesses at low cycles about half of the starts ended with
+    "Windows protection error".
+  - [AI] CPU: Windows 98: a program in a DOS box that waits for a key in
+    INT 16h no longer goes on by itself now and then, and DOSBox-X does
+    not end with "PF queue overrun" after a while. A page fault in the
+    BIOS, DOS or other code of DOSBox-X is repeated if the guest returns
+    from its handler with the page still not present.
+  - [AI] BIOS: After the Pause key, any letter, digit or the space bar
+    lets the program go on. Keys that the DOS keyboard layout translates
+    did not (E, U, I, O, A and space with the US layout, more with
+    others).
+  - [AI] BIOS: The first read of a floppy disk image that was mounted
+    when DOS was running already took 17 seconds instead of one, because
+    of a wrong motor start time in the disk parameter table for an empty
+    drive.
+  - [AI] BIOS: DOSBox-X no longer uses a whole host CPU at cycles=max,
+    or with core=kvm at any setting, while a program waits for a key in
+    INT 16h (INT 18h on PC-98), also in a DOS box of Windows, for a time
+    in INT 15h AH=86h, for a serial port in INT 14h or for a floppy
+    disk. The emulated time of these waits stays the same.
+  - [AI] CPU: programs that are single stepped or use the debug
+    registers read the right time from timers, it was up to 1 ms late.
+    The same for an x87 instruction that reads the HPET on the KVM core.
+  - [AI] KVM core: with fewer than 200000 cycles a program always gets
+    something done between two timer interrupts. Cosmo's Cosmic
+    Adventure sometimes hung at its start.
+  - [AI] KVM core: with a low fixed cycle count, programs that access
+    I/O ports or call DOS all the time got only a part of their cycles.
+    They run up to several times faster now.
+  - [AI] Windows: recording from the host's microphone also works in the
+    32-bit MinGW builds, except those for Windows 9x and HX-DOS. It
+    needs Windows Vista or later.
+  - [AI] Pro AudioSpectrum: digital sound without DMA, through the ports
+    F88h and F89h, with the sample interrupt. Leather Goddesses of
+    Phobos 2 and the demo of Star Control II play their digital sound
+    that way, they were silent.
+  - [AI] PC-9801-86: the volumes of FM music and of the CD that the
+    guest sets, and its mute, work. After a reset nothing can be
+    recorded before the guest sets the volumes for it, as on a real
+    PC-98.
+  - [AI] PC-9801-86: report that the FIFO is full during playback.
+    Programs that wait for it overwrote their own sound.
+  - [AI] PC speaker: the sound is right while other sound cards play.
+    AdLib music, for example, made tones too high and digitized sound
+    noisy, also the beep of a PC-98 with an FM board, and "sample
+    accurate=true" made it unrecognizable.
+  - [AI] Pro AudioSpectrum: recording takes the sources that the guest
+    has put on the input mixer, with their levels: FM music, the CD, the
+    PC speaker and, as the line input or microphone, "recording source".
+    Before, only "recording source" was recorded, always at full level.
+  - [AI] PC-98: the PCM part of the PC-9801-86 can record FM music and
+    the CD too, with the volumes that the guest sets for them and for
+    the line input.
+  - [AI] AudioPCI: the guest can record what the card plays, from "Wave"
+    and "Synthesizer" with the ES1370, and from the stereo or mono mix
+    ("Sum" on Windows 2000) with the ES1371 and ES1373. Ensoniq's
+    Windows driver for the ES1370 records the playback together with the
+    microphone unless only the microphone is selected, like on the card.
+  - [AI] AudioPCI ES1371 and ES1373: recording from the microphone input
+    is no longer much too loud on Windows 2000. The microphone boost of
+    the codec works, and "recording source" is taken as a microphone's
+    level at that input.
+  - [AI] AudioPCI: the volumes, mutes and switches of the ES1370's mixer
+    chip (AK4531) work now, for playback and for recording from the
+    microphone and line inputs. Before, the volume control of the guest
+    did nothing. Like on the card, a program that does not set up the
+    mixer is silent.
+  - [AI] Sound Blaster 16: full duplex. A guest can play and record at
+    the same time, one with the 8-bit and the other with the 16-bit DMA
+    channel, as Creative's drivers for Windows 98 do. Before, the second
+    transfer stopped the first. Not in PC-98 mode, where the card has
+    one DMA channel.
+  - [AI] Sound Blaster: a reset of the DSP at the moment a block ended
+    could leave an interrupt without a reason behind.
+  - [AI] Sound Blaster 16: while the guest recorded 16-bit sound over an
+    8-bit DMA channel (always in PC-98 mode), half of the input was
+    heard from the speakers even with "listen to recording source" off.
+  - [AI] Pro AudioSpectrum: recording with the PCM part of the card
+    (PAS, PAS Plus and PAS 16) works, not only with the Sound Blaster
+    part. The sound comes from "recording source" of [sblaster].
+  - [AI] PC-98: the PCM part of the PC-9801-86 sound board can record.
+    The new setting "recording source" in [pc98] selects silence, hiss,
+    a 1 kHz tone or the microphone of the host.
+  - [AI] PC-98: added the Windows Sound System (CS4231) of the later
+    PC-9821 models, for playback and recording. It is off by default,
+    "wss=true" in [wss] enables it.
+  - [AI] Ensoniq AudioPCI: the new setting "recording source" (silence,
+    hiss, 1khz tone, microphone) of [audiopci], for the ES1370, ES1371
+    and ES1373. They recorded silence only. The Sound menu sets it too.
+  - [AI] Linux and macOS: "recording source=microphone" records from the
+    host's microphone too, with SDL1 and SDL2 builds. Linux: the default
+    recording device of ALSA, on a desktop the one chosen in the sound
+    settings. macOS: the default input device; the system asks for
+    permission at the first recording.
+  - [AI] Sound menu: "Record from the microphone" (checkbox) and
+    "Recording source" (silence, hiss, 1 kHz tone, microphone). They set
+    "recording source" of all cards that have it and work while the
+    guest records. The microphone is greyed out in builds without it:
+    HX-DOS, 32-bit MinGW, and Linux without ALSA.
+  - [AI] Recording from the host's microphone: right pitch, no gaps and
+    no old sound at the start, with all cards that have a "recording
+    source" setting. 16-bit and stereo recordings of the Sound Blaster
+    and its direct mode (DSP command 20h) work. The microphone is open
+    only while the guest records from it; it was opened when DOSBox-X
+    started, whatever the settings.
+  - [AI] Sound Blaster: the recording source "1khz tone" is 1 kHz, it
+    was 500 Hz.
+  - [AI] fpu=false with core=full: a 386 or later still had an FPU.
+    (Issue #6988)
+  - [AI] fpu=false with cputype=8086 or 8086_prefetch: the WAIT
+    instruction (FWAIT) now waits for ever, as on a real PC without an
+    8087. A program that needs the 8087 stops there instead of going on
+    with wrong numbers. Programs with a built-in FPU emulation work as
+    before. (Issue #6988)
+  - [AI] HX-DOS version: the last bit of sound no longer repeats for up
+    to a second when DOSBox-X exits.
+  - [AI] Drive Z: is no longer limited to 500 files. With more than
+    about 360 files in the "drivez" folder, AUTOEXEC.BAT was missing on
+    drive Z:, so that DOSBox-X started with 'Bad command or filename -
+    "AUTOEXEC.BAT"' and did not run the [autoexec] section. With more
+    files, INTRO and other built-in programs were missing as well. If
+    the folder has too many files even for the new limit of about 63000,
+    the rest of them is left out with a message in the log, and the
+    built-in files stay. (Issue #6097)
+  - [AI] The files of the "drivez" folder no longer stay in memory a
+    second time after the start, and once more after each RESCAN.
+  - [AI] core=kvm: a program that uses EMS memory and turns paging on
+    and off itself, as a DOS extender does, could read wrong data from
+    the EMS page frame back in real mode, and what it wrote there was
+    lost.
+  - [AI] core=kvm: with many fixed cycles the emulated PC ran in slow
+    motion while a program polled an I/O port or the keyboard, because
+    the time that the host needs for that did not count: with 200000
+    cycles "Starting Windows 95..." stayed for 27 seconds instead of 4.
+    Now the emulated time keeps up with the host as with cycles=max.
+  - [AI] The help text of the "core" option says how Windows 95 starts
+    with core=kvm without patcher9x: with "cycles=fixed 30000" until the
+    desktop is there. With cycles=max it stops with "Windows protection
+    error".
+  - [AI] Save states: a state saved during a beep (character 07h) could
+    often not be loaded again. DOSBox-X now waits up to a second instead
+    of 100 ms for the end of a DOS or BIOS call before it saves or loads
+    a state.
+  - [AI] Save states: with the S3 ViRGE cards, a state saved while a
+    program was sending an image to the card lost the rest of that image
+    after loading, and the missing part stayed wrong on the screen.
+  - [AI] Save states: loading a state crashed DOSBox-X if the image file
+    of a CD-ROM or floppy drive that was mounted when it was saved is
+    gone or has another name. Now only this drive is missing after
+    loading, with a message in the log.
+  - [AI] Save states: loading a state of a booted system such as Linux
+    or Windows 98 at the DOS prompt of a new DOSBox-X ended it with a
+    triple fault, because its DOS wrote to memory through the page
+    tables of the guest. It works now, and the dynamic cores stay in use
+    for it. A state of DOSBox-X's own DOS can be loaded after another
+    system was booted, that crashed: DOSBox-X resets the machine first,
+    which brings its DOS back, and does not run the [autoexec] section
+    then.
+  - [AI] Save states contain the registers and buffers of the serial
+    ports now. Before, a guest that uses a serial port got no interrupts
+    from it after loading its state in a new DOSBox-X, and lost most of
+    its output.
+  - [AI] Save states: with core=kvm the time stamp counter no longer
+    jumps ahead by the time that saving and loading take, up to 2
+    seconds, which a guest such as Linux saw as a jump of its clock.
+  - [AI] Save states: a DOS program that has COM1 to COM4, LPT2 or LPT3
+    open as a file can go on using it after its state was loaded in a
+    new DOSBox-X.
+  - [AI] core=kvm: VMCALL no longer resets the guest on an AMD host. It
+    raises the invalid opcode exception, and so do MONITOR and MWAIT, as
+    on the other cores.
+  - [AI] KVM core (core=kvm): the guest's time stamp counter follows the
+    emulated time. On a busy host it ran ahead: Linux sometimes measured
+    a CPU speed of 9 to 11 GHz instead of 4, and its clock and waits
+    were then up to three times too slow, so that it seemed to hang
+    while starting. Needs Linux 5.16 or later on the host.
+  - [AI] core=kvm: a program could get two timer interrupts without any
+    time to run between them, on a busy host or with low cycles. Cosmo's
+    Cosmic Adventure sometimes hung at its start because of that. Games
+    in 16 colours and mode X that draw few frames per second (Duke
+    Nukem) no longer switch between KVM and the emulated core all the
+    time, and are as fast as on the dynamic core.
+  - [AI] 32-bit builds: above about 700000 cycles the delay of a port
+    write ("iodelay") became negative, so the guest got time instead of
+    losing it, and games ran at the wrong speed. The same for
+    "vmemdelay".
+  - [AI] 32-bit x86 Linux builds are no longer position independent
+    executables (PIE), which made core=dynamic_rec take about 70% more
+    CPU time and core=dynamic_x86 about 10%. --enable-pie brings it
+    back.
+  - [AI] MSCDEX: programs that read sectors of a CD image directly get a
+    read error for bad ones (wrong EDC), which copy protections look
+    for, as with the emulated IDE drive. A failed read returns the error
+    codes of Microsoft's MSCDEX, and no undefined data.
+  - [AI] MSCDEX: READ LONG PREFETCH wrote the sectors to the transfer
+    address, which is 0 there, over the interrupt vector table.
+  - [AI] IDE hard disks now take at most 16 sectors per interrupt
+    (READ/WRITE MULTIPLE), like most real ones, instead of 128. Windows
+    2000 without bus master DMA spent 20 to 35 ms in its interrupt
+    handler for each block, and on the KVM core sound had short gaps
+    while it wrote to the disk.
+  - [AI] IDE CD-ROM: MODE SELECT of the read error recovery page works
+    for the retry count and DCR, which returns bad sectors of raw images
+    without an error.
+  - [AI] IDE CD-ROM: MODE SENSE, READ TOC and others no longer fail with
+    the error of an earlier command if the program did not ask for it
+    with REQUEST SENSE.
+  - [AI] Timer (PIT): a program and an interrupt handler or thread that
+    both read a counter no longer get the low and high byte of the count
+    in the wrong order from then on. The clock of the HX DOS extender
+    was up to 27 ms wrong, and the HX-DOS version of DOSBox-X ran about
+    3% too slow in DOSBox-X, with more breaks in the sound.
+  - [AI] DOSBox-X can be compiled without SDL_net again, as the HX-DOS
+    version is.
+  - [AI] IDE: int13fakev86io is on by default, so that Windows 95/98/ME
+    find their hard disk with their own 32-bit disk driver. Without it
+    the first IDE controller had an error (code 10) in the Device
+    Manager and all disk access went through the BIOS.
+  - [AI] IDE int13fakev86io only acts when the guest OS watches the IDE
+    ports (I/O permission bitmap). Under EMM386, BIOS hard disk reads
+    with the setting are 7 times as fast as before on the KVM core, the
+    same as without it.
+  - [AI] Mounted CD and DVD images: files beyond the first 4 GB of a DVD
+    image had wrong data in DOS, without an error.
+  - [AI] Mounted CD and DVD images with UDF (DOS version 7.10 or higher,
+    or -o udf): seeking relative to the current position in a file went
+    to the wrong place after a read.
+  - [AI] MDS/MDF images of CDs and DVDs that are split into several
+    files (.mdf, .md1, .md2 and so on, or .md0, .md1) can be mounted.
+    Before, they were refused, or only the first file was used and the
+    rest of the disc was missing without a message. If a file of the
+    image is missing, the log says so.
+  - [AI] CHD images: audio tracks played with clicks if the data track
+    has 2048 bytes per sector, and the play position was 4% slow. Tracks
+    after the first one were read up to 3 sectors off for each track
+    (padding), tracks with a pregap that is not in the file had wrong
+    positions, and MODE2 tracks without whole sectors were not readable.
+  - [AI] CHD images and images with 2448 bytes per sector: raw reads
+    work (READ CD, also of audio), and bad sectors give read errors.
+  - [AI] CUE sheets with MODE2/2336 data tracks can be mounted.
+  - [AI] IMGMOUNT: Alcohol 120% images can be mounted with their .mds
+    file, with audio tracks and sessions. Mounting the .mdf file uses
+    the .mds file next to it, too. The .mds files of DAEMON Tools
+    (version 2) are encrypted, for these the .mdf file is mounted as a
+    plain image as before.
+  - [AI] CD images: a pregap that is not in the image file reads as
+    silence, not as the end of the track before it. Audio tracks with
+    subchannel data in the file play without noise. Images of more than
+    4 GB no longer wrap around on Windows.
+  - [AI] ACPI: the options "acpi sci irq", "acpi iobase", "acpi rsd ptr
+    location" and "acpi reserved size" work, they had no effect before.
+    The interrupt can be 9, 10 or 11. With "acpi rsd ptr location=ebda"
+    there is an Extended BIOS Data Area at the top of conventional
+    memory (INT 15h AH=C1h). The defaults are the same as before. The
+    debug port of the DSDT (I/O base + 20h) writes to the log.
+  - [AI] Drive menu: every drive on a USB port has an entry ("USB 1:2")
+    with "Unplug USB drive" and "Plug in USB drive", also hard disks and
+    drives with a drive letter. They work while a guest system runs,
+    which notices it as with a real drive. The image stays mounted.
+    DOSBox-X asks first if the guest uses the drive, because data that
+    it has not written yet are lost. Save states keep that a drive is
+    unplugged.
+  - [AI] Drive menu: CD-ROM drives without a drive letter on SCSI, SATA
+    and USB have an entry too, like those on IDE, to mount another
+    image, swap or unmount it. The guest system is told that the disc
+    changed if another image is mounted in such a drive or it is
+    unmounted, from the menu or with IMGMOUNT -replace. Before, it could
+    go on with the contents of the old disc.
+  - [AI] CD-ROM drives: if the disc is changed ("Swap disk", another
+    image) while Windows has the tray locked, the new disc stays in the
+    drive. Before, Windows ejected it at once, and the drive was empty.
+  - [AI] IPX emulation works again after a booted guest system restarted
+    the PC with a jump to the reset vector. The interrupt handler for
+    its event service routines was missing then, so a program was not
+    told about packets.
+  - [AI] Weitek coprocessor emulation: "weitek=true" in the [dosbox]
+    section was a stub that ignored all accesses. It is a working WTL
+    3167 now if cputype is a 386, or a WTL 4167 if it is a 486, at the
+    memory address C0000000h: all instructions in single and double
+    precision, rounding modes, exceptions with IRQ 13, and save states.
+    Weitek's own test and diagnostic programs accept both. The setting
+    and cputype can be changed at run time. It works on all cores, but
+    is slow with core=kvm.
+  - [AI] CUE sheets: the files that a sheet names are looked for in the
+    folder of the sheet first, then in the working directory. Another
+    disc's file with the same name could be mounted without a message.
+  - [AI] The beep of the BIOS and DOS (character 07h) and slow scrolling
+    on PC-98 no longer use a whole host CPU while they wait.
+  - [AI] CD images: a message in the log if the end of an image seems to
+    be missing (its file system is more than 150 sectors longer), for
+    all image formats. It was only there for MDF files without an MDS
+    file.
+  - [AI] CD images with 2336 bytes a sector (CUE, CHD, MDS): raw reads
+    return the sub-header, data and EDC of the image. They were made up,
+    so sectors with 2324 bytes of data (Video CD) were wrong.
+  - [AI] MSCDEX: a read of data that goes past the end of the disc fails
+    as a whole, as with Microsoft's MSCDEX. The sectors in front of the
+    end were transferred before the error.
+  - [AI] MSCDEX: raw reads (2352 bytes a sector) of ISO files and other
+    images that have only the user data of a sector work. The rest of
+    the sector is made up, as the emulated ATAPI drive does.
+  - [AI] MSCDEX: a DOS program that reads sectors of an audio track as
+    data gets an error, as with Microsoft's MSCDEX, instead of the
+    audio. If a sector cannot be read, those in front of it are
+    transferred.
+  - [AI] ATAPI and SCSI CD-ROM drives: a read that runs from a data
+    track into an audio track no longer returns the audio as data. The
+    sectors in front of the first one that cannot be read are
+    transferred, then the command fails with the number of that sector,
+    also for a bad sector. READ(10) between two sessions fails with
+    "address out of range" instead of a medium error.
+  - [AI] SCSI host adapter emulation: type=bt948 is a BusLogic BT-948
+    (MultiMaster) on the PCI bus. It works like the aha1542b, but
+    reaches all of the memory instead of the first 16 MB. Windows 98 and
+    2000 and Linux (BusLogic) come with a driver for it, the driver for
+    DOS is BTDOSM.SYS. It needs the PCI bus emulation (enable pci
+    bus=true). With iobase set it also answers at that ISA address.
   - [AI] SCSI host adapter emulation: type=am53c974 is an AMD PCscsi
     (Am53C974) on the PCI bus. Windows 98, 2000 and XP find it by
     themselves and come with a driver for it, also for Setup of Windows
@@ -154,6 +488,9 @@ Next version:
     every instruction; invalid forms of POP, MOV and segment register
     moves raise INT 6. ENTER no longer writes 64KB too low when SP wraps
     around (all CPU types).
+  - [AI] HD Audio ([hdaudio] type=ich6): no more noise in recordings at
+    11025, 22050, 32000, 44100, 88200 or 96000 Hz. The card took the
+    nearest sample of an input at 48000 Hz.
   - [AI] HD Audio emulation ([hdaudio] type=ich6): the Intel High
     Definition Audio controller of the ICH6 chipset (PCI 8086h:2668h)
     with a codec that has a line output, a line input and a microphone.
@@ -296,6 +633,13 @@ Next version:
     the routines that games use, but not the BASIC of the machine. About
     half of the games run with them. Those that need BASIC end with a
     message, and need the file.
+  - [AI] A page fault is raised only if the page tables still do not
+    allow the access, on all emulated cores: the CPU reads them again
+    first, so a guest may give a page more rights without INVLPG.
+    DOSBox-X did this for word writes without PSE and PAE only (First
+    Encounters). Windows 10 stopped with the blue screen
+    PAGE_FAULT_IN_NONPAGED_AREA when it compressed memory, and
+    restarted. New test program TLBUP in src/tools/cputest.
   - [AI] PAE (36-bit physical addresses) for cputype=ppro_slow,
     pentium_ii and pentium_iii too, not only pentium_4 and experimental.
     New option "enable pae" in [cpu], default true. With core=kvm, false
@@ -410,6 +754,248 @@ Next version:
     timer in a few milliseconds no longer gets a value that is far too
     high with cycles=max. 64-bit Linux saw 18 GHz on a 4 GHz CPU in most
     starts, and its clock was then too slow.
+  - [AI] BOOT --el-torito: the BIOS reads of a CD-ROM drive with "cd-rom
+    instant mode=true" no longer wait at the hard drive data rate. The
+    Windows 10 22H2 CD showed a black screen for 20 seconds while it
+    loaded, now 3.
+  - [AI] core=kvm: REP OUTSB/OUTSW/OUTSD to a port is up to 13 times
+    faster. Sending to an NE2000 went from 0.2 to 2.9 MB/s, writing to a
+    SCSI disk on an AHA-1520 with it from 0.2 to 1.3 MB/s.
+  - [AI] core=kvm: the time stamp counter keeps its rate against the
+    timer while the guest draws a lot in video memory, for which
+    DOSBox-X goes to an emulated core. Linux often measured a much too
+    low CPU speed at its start because of it, and its clock could run
+    too fast.
+  - [AI] The "acpi" setting now supports all of its versions: 3.0 to 6.0
+    used to leave ACPI off.
+  - [AI] Added a High Precision Event Timer (HPET) and the option "hpet"
+    in the [dosbox] section, off by default. It needs ACPI. Linux and
+    Windows Vista and later can use it as their clock and for their
+    timer interrupts. With core=kvm and cputype=opteron, Windows 10
+    started in 56 instead of 68 seconds.
+  - [AI] The SMBIOS (DMI) tables now have the speed of the CPU, which
+    the specification requires, the mainboard and its devices (graphics,
+    sound, network, disk controllers and USB). cputype=k6 and k6_2 were
+    reported there as K5 and K6.
+  - [AI] Added SMBIOS (DMI) tables, which tell the guest about the
+    machine, and the option "smbios" in the [dosbox] section. They are
+    there when ACPI is enabled. Setup of Windows 10 22H2 crashed without
+    them ("Windows Setup could not configure Windows to run on this
+    computer's hardware").
+  - [AI] Added a built-in MS-DOS driver for the Pro AudioSpectrum cards
+    (sbtype=pas, pasplus and pas16) in place of Media Vision's
+    MVSOUND.SYS, which many DOS games need to find the card, such as
+    DOOM, Heretic and Duke Nukem 3D. It is on by default with these
+    cards, see "pas driver" in [sblaster]. If you load MVSOUND.SYS, it
+    takes the place of the built-in driver. New settings "pas irq" and
+    "pas dma" select the IRQ and DMA channel of the Plus and the 16 for
+    their own sound.
+  - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
+    mixer now follow their level and that of the input mixer, and IRQ 14
+    can be selected.
+  - [AI] cputype=opteron: the dynamic cores (dynamic_x86 and
+    dynamic_rec) translate 64-bit code on 64-bit x86 hosts, where so far
+    an interpreter ran it. 64-bit Linux starts about eight times as
+    fast, and programs in it run 4 to 50 times as fast. 32-bit programs
+    of a 64-bit system are translated as well, and x87 floating point
+    instructions are.
+  - [AI] FPU emulation: FSIN, FCOS, FPTAN, FPATAN, F2XM1 and FYL2X round
+    as the control word says; FCOMI and FUCOMI set the invalid and
+    denormal flags; FXCH with an empty register gives a NaN; FIST and
+    FISTP of numbers just below the smallest integer round to it; and C1
+    is right after some more instructions, all like a real CPU.
+  - [AI] FPU emulation: with an overflow, underflow or precision
+    exception that is not masked, the result is stored and the register
+    stack popped as a real CPU does it (for overflow and underflow with
+    another exponent), and a store to memory is left out for overflow
+    and underflow.
+  - [AI] FPU emulation: with CR0.NE set (Windows NT, Linux), an
+    exception that is not masked comes at the next x87 or MMX
+    instruction that waits for it as on a real CPU, not at the
+    instruction that has it, so FNSTSW, FNSAVE and FNCLEX can run before
+    it. FLDCW, FLDENV, FRSTOR, FXRSTOR and FNSTENV update the ES and B
+    bits of the status word then.
+  - [AI] FPU emulation: with CR0.NE clear (DOS, Windows 95/98/ME), the
+    CPU stops at the next x87 or MMX instruction that waits until IRQ 13
+    comes for an exception that is not masked, and a write to port F0h
+    lowers IRQ 13. Windows 98 programs that unmask such exceptions now
+    get them (they got none), and do not hang on core=kvm any more. This
+    needs an AMD host for core=kvm. An instruction that such an
+    exception stops does not pop the register stack.
+  - [AI] BIOS: INT 75h (IRQ 13) handler as on a PC/AT, for x87
+    exceptions that are not masked: it writes to port F0h, ends the
+    interrupt and calls INT 2. The vector was 0000:0000, so a DOS
+    program that unmasked an exception without a handler for INT 75h
+    crashed.
+  - [AI] FPU emulation, compared with a real Pentium MMX: the compare
+    instructions set the condition codes (FCOMI and FUCOMI the flags)
+    also when their exception is not masked; without CR0.NE, FLDCW and
+    FLDENV raise IRQ 13 for an exception that they unmask, and clear ES
+    and B when they mask it; FPREM of a denormal by infinity raises no
+    underflow, except with cputype=opteron.
+  - [AI] core=dynamic_x86: FCOMI, FCOMIP, FUCOMI and FUCOMIP did not
+    change the flags while an x87 exception was not masked.
+  - [AI] core=dynamic_rec on 32-bit x86 hosts restarts the instruction
+    after a page fault, as on 64-bit hosts: guests that switch tasks in
+    the page fault handler do not hang any more, and Windows 95/98 use
+    the dynamic core instead of the normal core.
+  - [AI] 32-bit builds: core=dynamic_x86 checks the segment limit for
+    8-byte MMX memory operands, and PAE page table entries for addresses
+    above 4 GB do not point to low memory any more.
+  - [AI] core=kvm on Intel hosts: an x87 exception that is not masked
+    reaches DOS and Windows 95/98 programs through IRQ 13 when CR0.NE is
+    clear. The guest got INT 10h instead, which could clear AL or hang
+    the program.
+  - [AI] core=kvm on Intel hosts: does not switch to the normal core any
+    more because KVM refused the CPU state after a callback
+    (KVM_EXIT_FAIL_ENTRY).
+  - [AI] core=kvm: the instruction and operand pointers of the last x87
+    instruction are kept when DOSBox-X changes the registers of the
+    guest.
+  - [AI] cputype=core_i7: the first Intel Core i7 (Nehalem), a 64-bit
+    CPU. It has what Windows 11 needs and the Opteron does not have:
+    SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, and LAHF
+    and SAHF in 64-bit mode, on all cores. The dynamic cores translate
+    most of them in 64-bit code if the host CPU has them. Setup of
+    Windows 11 25H2 starts with it, with core=kvm and more slowly with
+    core=dynamic_x86 (no HPET is needed because the CPU reports that its
+    local APIC timer never stops).
+  - [AI] The debugger disassembles SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT,
+    CRC32, CMPXCHG16B and RDTSCP with cputype=core_i7.
+  - [AI] MMX and SSE instructions with a 66h prefix after F2h or F3h:
+    the F2h or F3h counts, in any order, as on the real CPUs.
+  - [AI] A save state of a guest in 64-bit mode can only be loaded with
+    the cputype it was saved with, opteron or core_i7.
+  - [AI] With more than 3840MB of RAM (memsize=4000, for example), the
+    HD Audio, SATA, USB and RTL8139 controllers were at addresses where
+    there was RAM: 64-bit Windows Vista stopped with a blue screen,
+    Windows 11 restarted again and again. They move out of the way now.
+  - [AI] MSCDEX: DOSBox-X ended with "CALLBACK:Can't allocate handler"
+    when the PC was restarted more than 20 times with a CD-ROM drive
+    mounted in [autoexec].
+  - [AI] New option "fpu precision" in [cpu] for hosts without 80-bit
+    floating point (ARM CPUs such as those of Apple Silicon Macs, and
+    64-bit Visual Studio builds). "extended" calculates in software with
+    the 80 bits of a real x87, with its precision and rounding control,
+    also sine, tangent, logarithm and the like. "double" is as before.
+    The default "auto" is "extended" on Apple Silicon Macs, where Quake
+    needs about 2 percent more CPU time with it, and "double" on other
+    hosts (18 to 34 percent more on an x86-64 host).
+  - [AI] FPU on hosts without 80-bit floating point: of two NaNs the
+    wrong one was the result if one was a signaling NaN in a 32-bit
+    memory operand, FXTRACT of a number that a double cannot hold was
+    wrong, and MMX instructions after x87 instructions could see old
+    register contents.
+  - [AI] The dynamic cores translate CMOVcc, BSWAP, CMPXCHG and XADD
+    instead of leaving them to the normal core: dynamic_x86 as well as
+    dynamic_rec, the dynamic core of ARM hosts. Compilers use them in
+    programs for a 486, a Pentium Pro and later. A short loop with one
+    of them takes less than half of the time.
+  - [AI] core=full: XADD with the same register twice gave the old value
+    instead of the sum, and XADD did not raise an invalid opcode
+    exception on a 386. core=dynamic_x86 ran the 32-bit CMPXCHG with
+    cputype=486old, which the other cores refuse.
+  - [AI] The dynamic_rec core calls the code for MMX, 3DNow! and SSE to
+    SSE4.2 instructions from its translated code, instead of ending the
+    translated block at every one of them and going through the normal
+    core. Programs that use many of them run faster, for example a loop
+    with one PADDD or MOVAPS in 9 instructions two to three times as
+    fast.
+  - [AI] The dynamic_x86 core calls the code for SSE to SSE4.2
+    instructions, and for MMX instructions it does not translate itself,
+    from its translated code instead of going through the normal core
+    for every one of them. On x86-64 hosts it translates the MMX
+    instructions that came with the Pentium III (PSHUFW, PAVGB,
+    PMOVMSKB...).
+  - [AI] Programs that use MMX no longer hang with core=dynamic_nodhfpu,
+    or with core=dynamic_x86 while x87 exceptions are unmasked: the
+    translated MMX code used the host FPU, which was not set up for it.
+  - [AI] core=dynamic_x86 in 32-bit builds: a MOVQ to memory that
+    changes the instructions right after it takes effect at once.
+  - [AI] Dynamic cores: x87 instructions that store over the
+    instructions right after them take effect at once, as on a real CPU.
+    The old instructions ran once more after 80-bit, BCD and control
+    word stores, and in 32-bit builds, on ARM and with
+    core=dynamic_nodhfpu after most x87 stores.
+  - [AI] SSE floating point instructions are faster (on 64-bit hosts
+    ADDPS, MULPS and DIVPS about four times, SQRTPS eleven times, single
+    values like MULSS about 1.5 times), on all cores except core=kvm,
+    which runs them on the host CPU. The host computes ordinary numbers
+    when rounding to nearest; special cases are still done in software,
+    with the same results and flags as before. 32-bit x86 builds gain
+    too if they are compiled with GCC and the host CPU has SSE2. RCPPS
+    and RSQRTPS are computed instead of looked up in a table, with the
+    same results. ADDSUBPS, ROUNDPS and DPPS are done by the host too,
+    three to five times faster.
+  - [AI] The dynamic core translates common MMX and SSE instructions
+    (moves, logic, shuffles, integer and floating point arithmetic,
+    conversions, RCPPS, RSQRTPS, HADDPS, ADDSUBPS, ROUNDPS and DPPS) to
+    NEON instructions on 64-bit ARM hosts like Apple Silicon and the
+    Raspberry Pi. Programs that use many of them can run several times
+    faster.
+  - [AI] CVTPD2PI, CVTTPD2PI and CVTPI2PD with an MMX register change
+    the FPU to MMX state like the other MMX instructions, and FNCLEX
+    clears the stack fault flag too, as on a real CPU.
+  - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
+    Visual Studio builds): "fpu precision=double" ignored the rounding
+    direction set by the program when it added, subtracted, multiplied,
+    divided or took a square root. The demo Explora drew stray lines at
+    the sides of objects.
+  - [AI] FPU: FYL2XP1 did not see that its second operand (Y) is a
+    denormal number: the exception flag was missing on hosts without an
+    x87, and an unmasked exception came after the calculation instead of
+    before it.
+  - [AI] core=kvm: a guest was very slow or hung after loading a save
+    state that was made with a dynamic core.
+  - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys
+    (Ctrl+Alt+U louder, Ctrl+Alt+D quieter, Ctrl+Alt+M mute) and INT 2Fh
+    AX=BC05h, the driver commands in binary form.
+  - [AI] Pro AudioSpectrum and Pro AudioSpectrum Plus: corrected the
+    levels of the mixer chip. FM music was about 9 dB louder than on the
+    other cards and could be heard at a level of 0%, digital sound was
+    too quiet with MVSOUND.SYS.
+  - [AI] Save states: SAVESTATE of the debugger at a breakpoint in an
+    interrupt handler gives a state that can be loaded at any point,
+    also if the handler interrupted a DOS call that waits for a key or
+    reads the time. In the middle of other calls, such as DOS screen
+    output, SAVESTATE warns that the state can only be loaded in the
+    same call, and loading it elsewhere is refused.
+  - [AI] Save states: a state that is saved while a program waits for a
+    key in a DOS call (INT 21h AH=01h, 07h, 08h, 0Ah, 0Ch or 3Fh) can be
+    loaded at any point of the program, and any state can be loaded
+    while the program waits for a key. A line that is typed in part is
+    kept, in PC-98 mode with the state of the line template.
+  - [AI] Save states: a state that was saved or loaded while the DOS
+    kernel or BIOS of DOSBox-X was in the middle of a call (reading the
+    DOS time, for example) could end the program at once, or not come
+    back to the DOS prompt after it. Saving and loading, and the BREAK
+    command of the debugger's mcp_server connection, now wait until such
+    a call is over, 100 ms at most. It could happen on every CPU core,
+    but mostly with core=kvm.
+  - [AI] Save states now contain the Pro AudioSpectrum cards. Loading a
+    state with such a card also no longer leaves an invalid DMA callback
+    behind.
+  - [AI] Save states now contain the transfer direction of the DMA
+    channels. A state that was saved while a sound card was playing, a
+    Sound Blaster for example, could be silent when it was loaded after
+    DOSBox-X was started again.
+  - [AI] core=kvm: 3DNow! instructions also work in 64-bit guests
+    (cputype=opteron) on host CPUs without them. Breakpoints that the
+    guest sets in the debug registers now take effect at once with
+    cputype=k6_2 and opteron.
+  - [AI] 64-bit mode: 3DNow! operands above 4 GB were read from the
+    wrong address, and an interrupt could make the guest see an
+    instruction breakpoint twice.
+  - [AI] Fixed "CPU_HLT attempted to set HLT_Decode" errors, and HLT
+    that did not wait, while a program has breakpoints in the debug
+    registers.
+  - [AI] Added a built-in ASPI manager, with which DOS programs and
+    Windows 3.1 programs talk to the emulated SCSI devices without
+    ASPI4DOS.SYS or ASPI2DOS.SYS. It is there when a SCSI host adapter
+    is emulated, see "aspi" in the [scsi] section. Windows programs need
+    WINASPI.DLL and VASPID.386, which come with SCSI cards and programs.
+  - [AI] Built-in packet driver, ODI and NDIS drivers: they did not work
+    with core=kvm.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
@@ -425,6 +1011,12 @@ Next version:
     after a disk change. A command to a drive without a disk now waits,
     as there are no index pulses, and Windows 98 says that the drive is
     not ready.
+  - [AI] A 3.5" floppy drive with a 640KB or 720KB disk in it is now
+    reported as a 1.44MB drive by INT 13h and the CMOS, not as a 720KB
+    drive. Windows takes the drive type when it starts: Windows XP could
+    then not read 720KB disks past their beginning, neither that disk
+    nor one inserted later. FORMAT of DOS works as before. Test:
+    src/tools/floppytype.
   - [AI] An empty floppy drive (IMGMOUNT 0 empty) is now reported as a
     1.44MB drive by INT 13h and the CMOS, not as no drive. Windows 2000
     and XP did not have a drive A: if it was empty when they started.
@@ -461,6 +1053,9 @@ Next version:
     interrupt controller ports and the interrupt vector of the IBM PC.
     It uses IRQ 14 (INT 16h) on PC-98. The IPX interval marker, which
     programs use for timeouts, counts there too.
+  - [AI] AC'97 ([ac97] type=ich): no more noise in recordings at 11025,
+    22050, 32000 or 44100 Hz. The card took the nearest sample of an
+    input at 48000 Hz.
   - [AI] New [ac97] section: AC'97 audio of a PC chipset, type=ich
     (Intel 82801AA, needs the PCI bus), for guests that come with a
     driver for it, such as Windows XP and Windows Vista. Playback and
@@ -477,6 +1072,9 @@ Next version:
     iodelay32 still applies to them.
   - [AI] IDE CD-ROM: the drive reports that it can read DVD-ROMs (from
     ATA/ATAPI-4 on). Windows Vista then uses DMA for it.
+  - [AI] AudioPCI ([audiopci] type=es1371 or es1373): Linux starts more
+    than a minute sooner. Its driver waited for a state of the sample
+    rate converter that never came, each time it used the codec.
   - [AI] AudioPCI ES1370: fixed the many short breaks in the sound with
     the Windows 2000/XP driver. The driver turns the PCI bus master off
     for an instant to read the position, and the mixer took that for a
@@ -704,6 +1302,33 @@ Next version:
     The BIOS sets the interrupts of PCI devices and of ACPI to level. The
     ES1371 repeated the same fraction of a second, or did not play, in
     Windows 2000 and XP installed without ACPI.
+  - [AI] Dynamic core for x86 (dynamic_x86), 64-bit builds: the
+    translated code is almost 40% smaller for guests with paging and
+    about 30% for others. A memory access has one check and one exit for
+    page faults and other exceptions, and one slow path for the segment
+    limit and the access; writes to pages with translated code use
+    shared routines. Windows 10 starts faster.
+  - [AI] Dynamic cores, 64-bit builds for x86 processors: with more than
+    256 MB of guest memory, the cache for translated code has 256 MB
+    instead of 32 MB. Windows 10 translated the same code again and
+    again and took about twice as long to reach the desktop with
+    dynamic_x86, and slightly longer with dynamic_rec. It uses up to
+    about 350 MB more memory of the host.
+  - [AI] core=dynamic_rec on ARM64 hosts (Apple Silicon): the cache for
+    translated code has 64 MB instead of 32 MB if the guest has more
+    than 256 MB of memory. Windows 10 needed 13:23 instead of 15:04
+    minutes from start to power-off.
+  - [AI] -time-limit: the time no longer starts over when the guest
+    restarts, and loading a save state no longer changes it. A guest
+    that crashed and restarted again and again was never stopped.
+  - [AI] PCI BIOS: the entry point for 32-bit protected mode, which INT
+    1Ah AX=B101h returns in EDI, works with the same functions as INT
+    1Ah. Before, a program that called it crashed. If it causes
+    problems, it can be turned off with the new setting "pci bios
+    protected mode entry point" in [dosbox].
+  - [AI] PCI BIOS (INT 1Ah AH=B1h): functions that are not supported
+    return AH=81h, and a search for a device with the vendor ID FFFFh
+    fails with AH=83h instead of finding an empty slot.
   - [AI] INT 1Ah: reading the RTC time or date no longer turns on the
     daylight saving bit of the RTC, which AH=02h returns in DL. The clock of
     Windows 98 was one hour fast after each boot. AH=03h takes the bit from
@@ -999,6 +1624,14 @@ Next version:
     instructions and moffs MOVs are now CPU log messages (LOG_CPU) instead of
     always printed. Programs that use these faults on purpose (fake linear
     framebuffers) or loop on one no longer flood the log.
+  - [AI] dynamic_x86 core: REP MOVS and REP STOS with 8 or more (MOVS)
+    or 16 or more (STOS) elements copy or fill runs of elements that
+    stay in one page through host pointers, or through the direct write
+    function of the video memory, in one call instead of one memory
+    access per element, in the same element order. Smaller counts stay
+    in the loop, which is faster for them. bench/rpb.asm takes 1.12 s ->
+    0.35 s host CPU time, full screen copies in mode 13h 0.68 s -> 0.25
+    s; Doom, Quake and Windows 98 gain 0 to 3%.
   - [AI] normal, prefetch and simple cores: REP MOVS and REP STOS copy or fill runs of
     elements that stay in one page with direct host pointers and pass the segment limit
     checks on the host, as the dynamic_rec core now does. With "interruptible rep string
@@ -2337,6 +2970,15 @@ Next version:
     doubles the vertical timings and the line compare, as on real VGA
     hardware. The ATI VGA Wonder BIOS uses it for its 800x600 modes.
     (joncampbell123)
+  - macOS: Add missing headers to avoid compile error. (maron2000)
+  - midi_synth.h: Prevent soundfont search from choosing a directory. (Leo3418)
+  - localDrive::FindFirst Keep directory search state when returning a volume 
+    label (maron2000)
+  - Find_SoundFont(): Break from loop when soundfont is found. (maron2000)
+  - NE2000: Re-evaluate IRQ when IMR is written. (maron2000)
+  - macOS: Use MacPorts for Intel builds. (maron2000)
+  - Linux: Avoid unnecessary working-directory prompt on startup (rderooy)
+  - Bump ESFMu to ver. 1.3.1 (maron2000)
 
 2026.12.01:
   - [AI] PCjr: INT 10h AH=05h AL=80h-83h (CRT/CPU page registers) waits for

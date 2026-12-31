@@ -1,4 +1,4 @@
-; ACPI test for DOS (acpi=1.0 to 2.0c): checks the tables, the PM1 registers, the PM timer and the SCI.
+; ACPI test for DOS (acpi=1.0 to 6.0): checks the tables, the PM1 registers, the PM timer and the SCI.
 ; nasm -f bin -o ACPITEST.COM acpitest.asm
 ;   ACPITEST      run the checks, and write the tables to DSDT.AML and FACP.AML (for iasl -d)
 ;   ACPITEST W    enable ACPI, then wait up to 10 seconds for the power button
@@ -18,8 +18,25 @@
 	and al,0DFh
 	mov [mode],al
 
-; RSD PTR: E0000-FFFFF on 16 bytes
-	mov esi,0E0000h
+; RSD PTR: the first KB of the EBDA, then E0000-FFFFF, on 16 bytes
+	mov ax,40h
+	mov es,ax
+	movzx esi,word [es:0Eh]
+	push cs
+	pop es
+	cmp si,8000h
+	jb .bios
+	cmp si,0A000h
+	jae .bios
+	shl esi,4
+	mov cx,64
+.x:	a32 cmp dword [fs:esi],'RSD '
+	jne .xn
+	a32 cmp dword [fs:esi+4],'PTR '
+	je .got
+.xn:	add esi,16
+	loop .x
+.bios:	mov esi,0E0000h
 .f:	a32 cmp dword [fs:esi],'RSD '
 	jne .n
 	a32 cmp dword [fs:esi+4],'PTR '
@@ -72,6 +89,7 @@
 	mov dx,m_dsdt
 	call result
 
+	call setup
 ; INT 15h E820h: the tables must be in ACPI memory (type 3 or 4)
 	xor ebx,ebx
 .e:	mov di,buf
@@ -105,6 +123,7 @@
 	je .lay
 	mov dx,m_lay2
 .lay:	call result
+	call revs
 	cmp byte [mode],'R'
 	je reset
 	call hook
@@ -536,6 +555,102 @@ sum:	push esi
 	pop esi
 	ret
 
+; where everything is, for acpitest.py
+setup:	mov dx,[evt]			; the debug port of DOSBox-X (DBGV in the DSDT) writes to its log
+	add dx,20h
+	mov eax,0ACD1DB60h
+	out dx,eax
+	mov dx,m_srsd
+	mov eax,[rsdp]
+	call hex
+	mov dx,m_srst
+	mov eax,[rsdt]
+	call hex
+	mov dx,m_sirq
+	movzx eax,byte [irq]
+	call hex
+	mov dx,m_sevt
+	movzx eax,word [evt]
+	call hex
+	int 12h
+	movzx eax,ax
+	mov dx,m_smem
+	call hex
+	xor ebx,ebx			; the first entry of E820h: conventional memory
+	mov di,buf
+	mov ecx,20
+	mov edx,'PAMS'
+	mov eax,0E820h
+	int 15h
+	mov eax,[buf+8]
+	mov dx,m_sram
+	call hex
+	push es
+	mov ax,0C100h
+	int 15h
+	mov ax,es
+	pop es
+	movzx eax,ax
+	jnc .c
+	xor eax,eax
+.c:	mov dx,m_sebd
+	call hex
+	mov dx,m_crlf
+	mov ah,9
+	int 21h
+	ret
+
+; after layout: revisions, for acpitest.py
+revs:	mov ebx,[facp2]			; revision and boot flags of the newest FACP
+	a32 movzx eax,byte [fs:ebx+8]
+	mov dx,m_sfacp
+	call hex
+	a32 movzx eax,word [fs:ebx+109]
+	mov dx,m_sboot
+	call hex
+	mov esi,[rsdt]			; revision of the MADT, 0 if there is none
+	a32 mov ecx,[fs:esi+4]
+	add ecx,esi
+	add esi,36
+	xor eax,eax
+.m:	cmp esi,ecx
+	jae .mend
+	a32 mov ebx,[fs:esi]
+	add esi,4
+	a32 cmp dword [fs:ebx],'APIC'
+	jne .m
+	a32 mov al,[fs:ebx+8]
+.mend:	mov dx,m_smadt
+	call hex
+	mov ebx,[facp]
+	a32 mov ebx,[fs:ebx+36]
+	a32 movzx eax,byte [fs:ebx+32]
+	mov dx,m_sfacs
+	call hex
+	mov dx,m_crlf
+	mov ah,9
+	int 21h
+	ret
+
+; the text at dx and eax in hexadecimal
+hex:	push eax
+	mov ah,9
+	int 21h
+	pop eax
+	mov cx,8
+.d:	rol eax,4
+	push eax
+	and al,15
+	cmp al,10
+	sbb al,69h
+	das
+	mov dl,al
+	mov ah,2
+	int 21h
+	pop eax
+	loop .d
+	ret
+
 ; print the text at dx and OK if al = 0, FAIL if not
 result:	push ax
 	mov ah,9
@@ -551,8 +666,8 @@ result:	push ax
 
 ; al = 0 if the tables have the layout of their ACPI version. RSD PTR revision 0 is ACPI 1.0: FACP revision 1 with
 ; 116 bytes, DSDT revision 1. Revision 2 is ACPI 2.0: a longer RSD PTR, the same FACP in the RSDT, and in the XSDT a FACP
-; revision 3 with 244 bytes, whose 64-bit fields are the same as the 32-bit ones, a reset register, DSDT revision 2, FACS
-; version 1.
+; revision 3 (4 with ACPI 3.0) with 244 bytes, 5 with 268 or 6 with 276, whose 64-bit fields are the same as the 32-bit ones, a reset register,
+; DSDT revision 2, FACS version 1 (2 with ACPI 4.0).
 layout:	mov esi,[rsdp]
 	mov ebx,[facp]
 	mov edi,[dsdt]
@@ -622,11 +737,27 @@ layout:	mov esi,[rsdp]
 .tend:	lea eax,[ecx*8+36]
 	a32 cmp [fs:esi+4],eax
 	jne .bad
-	a32 cmp byte [fs:ebx+8],3	; FACP
+	a32 mov al,[fs:ebx+8]		; FACP
+	mov edx,244
+	cmp al,3
+	jb .bad
+	cmp al,5			; 3 and 4 have the same length
+	jb .rev
+	mov dx,268			; ACPI 5.0
+	je .rev
+	mov dx,276			; ACPI 6.0
+	cmp al,6
 	jne .bad
-	a32 mov ecx,[fs:ebx+4]
-	cmp ecx,244
+.rev:	a32 mov ecx,[fs:ebx+4]
+	cmp ecx,edx
 	jne .bad
+.new:	cmp edx,244			; the new fields are not used
+	je .old
+	dec edx
+	a32 cmp byte [fs:ebx+edx],0
+	jne .bad
+	jmp .new
+.old:
 	mov esi,ebx
 	call sum
 	or al,al
@@ -646,8 +777,10 @@ layout:	mov esi,[rsdp]
 	jne .bad
 	a32 cmp dword [fs:ebx+136],0
 	jne .bad
-	a32 cmp byte [fs:eax+32],1
-	jne .bad
+	a32 mov cl,[fs:eax+32]
+	dec cl
+	cmp cl,1
+	ja .bad
 	a32 cmp [fs:ebx+140],edi	; DSDT
 	jne .bad
 	a32 cmp dword [fs:ebx+144],0
@@ -671,13 +804,28 @@ layout:	mov esi,[rsdp]
 	a32 movzx eax,byte [fs:ebx+edx]
 	shl ax,3+8			; bits, space 1 (I/O)
 	inc ax
+	a32 cmp byte [fs:ebx+8],4	; access size, ACPI 3.0
+	jb .gnone
+	mov ecx,1
+	cmp di,220			; bytes for GPE0, dwords for the timer, words for PM1
+	je .gsize
+	mov cl,3
+	cmp di,208
+	je .gsize
+	mov cl,2
+.gsize:	shl ecx,24
+	or eax,ecx
 .gnone:	a32 cmp [fs:ebx+edi],eax
 	jne .bad
 	cmp si,gasend
 	jb .g
 	a32 test byte [fs:ebx+113],4	; RESET_REG_SUP
 	jz .bad
-	a32 cmp dword [fs:ebx+116],0801h ; I/O, 8 bits
+	mov eax,0801h			; I/O, 8 bits
+	a32 cmp byte [fs:ebx+8],4
+	jb .rst
+	or eax,1000000h			; byte access
+.rst:	a32 cmp [fs:ebx+116],eax
 	jne .bad
 	a32 cmp word [fs:ebx+120],0
 	je .bad
@@ -798,6 +946,18 @@ m_wbtn	db 'Woken by the power button: OK',13,10,'$'
 m_wkey	db 'Woken by the keyboard: OK',13,10,'$'
 m_wnone	db 'Woken by an unknown event: FAIL',13,10,'$'
 m_wclr	db 'Wake status cleared: $'
+m_srsd	db 'Setup: rsdp=$'
+m_srst	db ' rsdt=$'
+m_sirq	db ' irq=$'
+m_sevt	db ' ports=$'
+m_smem	db ' int12=$'
+m_sram	db ' e820=$'
+m_sebd	db ' ebda=$'
+m_sfacp	db 'Setup: facp=$'
+m_sboot	db ' boot=$'
+m_smadt	db ' madt=$'
+m_sfacs	db ' facs=$'
+m_crlf	db 13,10,'$'
 m_ok	db 'OK',13,10,'$'
 m_fail	db 'FAIL',13,10,'$'
 f_facp	db 'FACP.AML',0

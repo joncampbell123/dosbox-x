@@ -310,6 +310,18 @@ static void gen_load_host(void * data,DynReg * dr1,Bitu size) {
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
+static void gen_dop_word_imm(DualOps op,bool dword,DynReg * dr1,Bits imm);
+/* the arithmetic flags of the guest from data (reg_flags after a call that sets them there), tmp is released */
+static void gen_setflags_host(void * data,DynReg * tmp) {
+	gen_protectflags();
+	gen_load_host(data,tmp,4);
+	gen_dop_word_imm(DOP_AND,true,tmp,FMASK_TEST);
+	cache_addb(0x89);			//MOV [ESP],tmp
+	cache_addb(0x04+(FindDynReg(tmp)->index<<3));
+	cache_addb(0x24);
+	gen_releasereg(tmp);
+}
+
 static void gen_mov_host(void * data,DynReg * dr1,Bitu size,Bitu di1=0) {
 	GenReg * gr1=FindDynReg(dr1,(size==4));
 	switch (size) {
@@ -646,6 +658,24 @@ static void gen_imul_word(bool dword,DynReg * dr1,DynReg * dr2) {
 		cache_addw(0xaf0f);
 		cache_addb(0xc0+(gr1->index<<3)+gr2->index);
 	}
+}
+
+/* CMOVcc: dr1=dr2 if the condition holds. The guest flags must be active (gen_needflags).
+ * With a jump, because the host CPU may be older than the Pentium Pro */
+static void gen_cmov_word(BranchTypes type,bool dword,DynReg * dr1,DynReg * dr2) {
+	GenReg * gr1=FindDynReg(dr1);GenReg * gr2=FindDynReg(dr2);
+	cache_addb((uint8_t)(0x70+((unsigned int)type^1u)));	// jncc over the mov
+	cache_addb(dword?2:3);
+	if (!dword) cache_addb(0x66);
+	cache_addw((uint16_t)(0x8b|(0xc0+(gr1->index<<3)+gr2->index)<<8));	// mov gr1,gr2
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
+/* BSWAP. Changes no flags */
+static void gen_bswap(DynReg * dr1) {
+	GenReg * gr1=FindDynReg(dr1);
+	cache_addw((uint16_t)(0xc80f+(gr1->index<<8)));
+	dr1->flags|=DYNFLG_CHANGED;
 }
 
 static void gen_imul_word_imm(bool dword,DynReg * dr1,DynReg * dr2,Bits imm) {

@@ -1,7 +1,8 @@
-; Long mode of the Opteron: 64-bit registers, addresses in the upper half, the 64-bit interrupt table with IST, exceptions
+; Long mode of the Opteron and the Core i7: 64-bit registers, addresses in the upper half, the 64-bit interrupt table with IST, exceptions
 ; and interrupts from the PIC, SYSCALL, SYSRET, SWAPGS, compatibility mode, NX, CR8, and the way back to real mode.
 ; nasm -f bin -o LONG.COM long.asm
-; Plain DOS (real mode, no EMM386), cputype=opteron, core=kvm. On the other cores: "no long mode", and what EFER.LME does.
+; Intel's CPUs have no SYSCALL in 32-bit code. There it is SYSENTER and SYSEXIT, which AMD's do not have in long mode.
+; Plain DOS (real mode, no EMM386), cputype=opteron or core_i7. Without long mode: "no long mode", and what EFER.LME does.
 ; LONG S stays in 64-bit mode for about 4 seconds with values in all registers, for savestate.py.
 ; Memory from 2 MB to 3 MB and at 4 MB is overwritten.
 	cpu x64
@@ -36,7 +37,15 @@ start:	mov	ax,cs
 	mov	eax,80000000h
 	cpuid
 	cmp	ecx,444d4163h			; "cAMD"
+	je	.amd
+	push	eax
+	xor	eax,eax
+	cpuid
+	pop	eax
+	cmp	ecx,6c65746eh			; "ntel"
 	jne	.no
+	mov	byte [intel],1
+.amd:
 	cmp	eax,80000001h
 	jb	.no
 	mov	eax,80000001h
@@ -453,6 +462,20 @@ upper:	mov	rsp,KSTK+STK
 	call	crlf
 
 ; ring 3 with SYSCALL and SYSRET
+	mov	ecx,174h
+	mov	eax,8
+	xor	edx,edx
+	wrmsr
+	inc	ecx
+	mov	rax,KSTK+STK0
+	mov	rdx,rax
+	shr	rdx,32
+	wrmsr
+	inc	ecx
+	lea	rax,[sysent]
+	mov	rdx,rax
+	shr	rdx,32
+	wrmsr
 	mov	ecx,0c0000081h			; STAR
 	xor	eax,eax
 	mov	edx,001b0008h
@@ -836,6 +859,37 @@ syscc:	swapgs					; SYSCALL from 32-bit code
 	swapgs
 	o32 sysret
 
+sysent:	push	rax				; SYSENTER
+	push	rcx
+	push	rdx
+	mov	al,'e'
+	call	putc
+	mov	rax,cs
+	call	hex8
+	mov	rax,ss
+	call	hex8
+	lea	rax,[rsp+24]
+	mov	rcx,KSTK+STK0
+	sub	rax,rcx
+	call	hex16				; 0
+	pushfq
+	pop	rax
+	and	eax,200h
+	call	hex8				; 0
+	mov	rax,[rsp]
+	mov	ecx,[base]
+	sub	rax,rcx
+	sub	rax,u32end
+	call	hex8				; 0, or how far user3 is from it
+	call	crlf
+	pop	rdx
+	pop	rcx
+	pop	rax
+	cmp	eax,3
+	je	.l
+	o32 sysexit
+.l:	o64 sysexit
+
 ; ring 3, 64-bit, at the low address: the upper half and what is KERN are not for it
 user:	mov	esp,STKU
 	int	40h
@@ -872,9 +926,17 @@ user32:	mov	eax,cs				; 32-bit code in ring 3
 	push	eax
 	pop	eax
 	int	40h
+	call	u32e
+u32e:	pop	ebx
 	xor	eax,eax
+	cmp	byte [cs:ebx+intel-u32e],0
+	jne	u32i
 	syscall
 user321:
+	jmp	u32end
+u32i:	mov	ecx,esp
+	lea	edx,[ebx+u32end-u32e]
+	sysenter
 u32end:	push	2bh				; and back to 64-bit code
 	call	.eip
 .eip:	pop	eax
@@ -883,7 +945,15 @@ u32end:	push	2bh				; and back to 64-bit code
 	retf
 	bits 64
 	default rel
-user2:	mov	eax,2
+user2:	cmp	byte [intel],0
+	je	user2n
+	mov	eax,3
+	mov	ecx,STKU-200h
+	lea	rdx,[user3]
+	sysenter
+user3:	cmp	esp,STKU-200h
+	jne	user3
+user2n:	mov	eax,2
 	syscall
 
 	bits 32
@@ -1083,6 +1153,8 @@ pat	dq 1122334455667788h,99aabbccddeeff00h,0123456789abcdefh,0fedcba9876543210h
 	dq 0c0c0c0c0c0c0c0ch,0d0d0d0d0d0d0d0dh,0e0e0e0e0e0e0e0eh,0f1f1f1f1f1f1f1fh
 xpat	dd 1,2,3,4,5,6,7,80000008h,9,10,11,12,13,14,15,16,17,18,19
 data	dq 00f500f500f500f5h,0600060006000600h,0ab00ab00ab00ab0h
+intel:	db 0
+	align 4
 msrs	dd 0c0000082h,0c0000083h,0c0000100h,0c0000101h,0c0000102h,175h,176h,0
 	align 8
 gdt	dq 0

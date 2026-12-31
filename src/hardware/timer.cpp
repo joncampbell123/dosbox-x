@@ -25,6 +25,7 @@
 #include "inout.h"
 #include "logging.h"
 #include "pic.h"
+#include "hpet.h"
 #include "cpu.h"
 #include "mem.h"
 #include "mixer.h"
@@ -123,6 +124,10 @@ struct PIT_Block {
     bool output = true;     /* output signal (OUT) */
 
     read_counter_result     last_counter;       /* what to return when gate == false (not counting) */
+
+    /* Set by the latch commands until the count was read. At the end of the struct, in what was padding: save states
+     * contain the struct as it is in memory. */
+    bool latched_by_command = false;
 
     void set_output(bool on) {
         output = on;
@@ -398,10 +403,17 @@ unsigned long PIT_TICK_RATE = PIT_TICK_RATE_IBM;
 
 pic_tickindex_t VGA_PITSync_delay();
 
+/* IRQ 0, if the HPET has not taken it (legacy replacement) */
+static inline void PIT0_IRQ(const bool level) {
+	if (hpet_legacy) return;
+	if (level) PIC_ActivateIRQ(0);
+	else PIC_DeActivateIRQ(0);
+}
+
 static void PIT0_Event(Bitu /*val*/) {
 	/* HACK: Despite edge trigger, force IRQ */
-	PIC_DeActivateIRQ(0);
-	PIC_ActivateIRQ(0);
+	PIT0_IRQ(false);
+	PIT0_IRQ(true);
 
 	/* NTS: "Days of Thunder" leaves PIT 0 in mode 1 for some reason, which triggers once and then stops. "start" does not advance in that mode.
 	 *      For any non-periodic mode, this code would falsely detect an ever increasing error and act badly. */
@@ -503,10 +515,22 @@ static void counter_latch(Bitu counter,bool do_latch=true) {
 
     if (counter == 0/*IRQ 0*/) {
         if (p->output)
-            PIC_ActivateIRQ(0);
+            PIT0_IRQ(true);
         else
-            PIC_DeActivateIRQ(0);
+            PIT0_IRQ(false);
     }
+}
+
+/* Counter Latch and Read-Back commands. If the last read of a 16-bit count that was not latched stopped halfway, the
+ * latched count starts with its low byte nevertheless. It happens when an interrupt or another thread reads the counter
+ * between the command of a program and its reads: the program then reads one byte too many or too few, and would get the
+ * bytes in the wrong order from then on. Half of a latched count is still to be read before the order starts again. */
+static void counter_latch_command(Bitu counter) {
+    PIT_Block *p = &pit[counter];
+
+    if (p->read_state == 0 && !p->latched_by_command) p->read_state = 3;
+    p->latched_by_command = true;
+    counter_latch(counter);
 }
 
 void TIMER_IRQ0Poll() {
@@ -644,9 +668,9 @@ static void write_latch(Bitu port,Bitu val,Bitu /*iolen*/) {
 
 				counter_output(counter);
 				if(pit[counter].output)
-					PIC_ActivateIRQ(0);
+					PIT0_IRQ(true);
 				else
-					PIC_DeActivateIRQ(0);
+					PIT0_IRQ(false);
 			}
 		}
 		else {
@@ -729,9 +753,9 @@ static void write_latch(Bitu port,Bitu val,Bitu /*iolen*/) {
 
 				counter_output(counter);
 				if(pit[counter].output)
-					PIC_ActivateIRQ(0);
+					PIT0_IRQ(true);
 				else
-					PIC_DeActivateIRQ(0);
+					PIT0_IRQ(false);
 			}
 			p->update_count = false;
 		}
@@ -796,6 +820,7 @@ static Bitu read_latch(Bitu port,Bitu /*iolen*/) {
 			ret=(pit[counter].read_latch >> 8) & 0xff;
 			pit[counter].read_state = 3;
 			pit[counter].go_read_latch = true;
+			pit[counter].latched_by_command = false;
 			break;
 		case 3: /* read LSB followed by MSB */
 			ret = pit[counter].read_latch & 0xff;
@@ -804,10 +829,12 @@ static Bitu read_latch(Bitu port,Bitu /*iolen*/) {
 		case 1: /* read LSB */
 			ret = pit[counter].read_latch & 0xff;
 			pit[counter].go_read_latch = true;
+			pit[counter].latched_by_command = false;
 			break;
 		case 2: /* read MSB */
 			ret = (pit[counter].read_latch >> 8) & 0xff;
 			pit[counter].go_read_latch = true;
+			pit[counter].latched_by_command = false;
 			break;
 		default:
 			E_Exit("Timer.cpp: error in readlatch");
@@ -827,7 +854,7 @@ static void write_p43(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 	case 2:
 		if ((val & 0x30) == 0) {
 			/* Counter latch command */
-			counter_latch(latch);
+			counter_latch_command(latch);
 		} else {
 			// NTS: Do not latch counter here. Some DOS games rely on latching a counter,
 			//      setting a control word, then reading the latched value later.
@@ -902,9 +929,9 @@ static void write_p43(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 
 				counter_output(latch);
 				if(pit[latch].output)
-					PIC_ActivateIRQ(0);
+					PIT0_IRQ(true);
 				else
-					PIC_DeActivateIRQ(0);
+					PIT0_IRQ(false);
 			}
 			if (latch == (IS_PC98_ARCH ? 1 : 2)) {
 				// notify pc speaker code that the control word was written.
@@ -917,9 +944,9 @@ static void write_p43(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 		break;
     case 3:
 		if ((val & 0x20)==0) {	/* Latch multiple pit counters */
-			if (val & 0x02) counter_latch(0);
-			if (val & 0x04) counter_latch(1);
-			if (val & 0x08) counter_latch(2);
+			if (val & 0x02) counter_latch_command(0);
+			if (val & 0x04) counter_latch_command(1);
+			if (val & 0x08) counter_latch_command(2);
 		}
 		// status and values can be latched simultaneously
 		if ((val & 0x10)==0) {	/* Latch status words */
@@ -1016,7 +1043,7 @@ static IO_WriteHandleObject WriteHandler2[4];
 
 void TIMER_BIOS_INIT_Configure() {
 	PIC_RemoveEvents(PIT0_Event);
-	PIC_DeActivateIRQ(0);
+	PIT0_IRQ(false);
 	PIC_EdgeTrigger(0,true);
 
 	/* Setup Timer 0 */

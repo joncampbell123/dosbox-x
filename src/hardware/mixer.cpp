@@ -232,6 +232,72 @@ void MixerChannel::SetScale(float _left, float _right) {
 
 static void MIXER_FillUp(void);
 
+static MixerTap *mixer_taps = NULL;
+
+void MixerTap::Enable(bool on) {
+    if (on == enabled) return;
+    enabled = on;
+    if (on) {
+        buf = new int32_t[SIZE][2]();
+        wr = SIZE;
+        rd = 0;
+        next = mixer_taps;
+        mixer_taps = this;
+    }
+    else {
+        for (MixerTap **t = &mixer_taps; *t; t = &(*t)->next) if (*t == this) { *t = next; break; }
+        delete[] buf;
+        buf = NULL;
+    }
+}
+
+void MixerTap::Put(const int32_t *samples,Bitu count,Bitu silence) {
+    for (Bitu i=0;i < count + silence;i++) {
+        int32_t *p = buf[(size_t)(wr++ & (int64_t)(SIZE - 1u))];
+        p[0] = i < count ? samples[i * 2] : 0;
+        p[1] = i < count ? samples[i * 2 + 1] : 0;
+    }
+}
+
+void MixerTap::Read(float (*out)[2],Bitu frames,double rate) {
+    const double from = freq > 0 ? freq : (double)mixer.freq, step = from / rate, need = (double)frames * step;
+    /* The channels are not rendered in step: the reader stays about 2 ms behind the newest sample. */
+    const double behind = (double)wr - rd, spare = from / 500.0 + 2.0;
+    if (behind < need + 1.0 || behind > need + 8.0 * spare + 256.0) rd = (double)wr - need - spare;
+    if (rd < (double)wr - (double)SIZE + 2.0) rd = (double)wr - (double)SIZE + 2.0;
+
+    for (Bitu i=0;i < frames;i++) {
+        if (step <= 1.0) {
+            const int64_t n = (int64_t)rd;
+            const double f = rd - (double)n;
+            for (unsigned int c=0;c < 2;c++) out[i][c] = (float)((double)At(n)[c] * (1.0 - f) + (double)At(n + 1)[c] * f);
+        }
+        else { /* the average of the time of one frame */
+            double at = rd, left = step, sum[2] = { 0.0, 0.0 };
+            while (left > 1e-9) {
+                const int64_t n = (int64_t)at;
+                double w = (double)(n + 1) - at;
+                if (w >= left) w = left;
+                for (unsigned int c=0;c < 2;c++) sum[c] += (double)At(n)[c] * w;
+                at = w < left ? (double)(n + 1) : at + w;
+                left -= w;
+            }
+            for (unsigned int c=0;c < 2;c++) out[i][c] = (float)(sum[c] / step);
+        }
+        rd += step;
+    }
+}
+
+static bool MIXER_HasTap(const MixerChannel *chan) {
+    for (const MixerTap *t = mixer_taps; t; t = t->next) if (!strcasecmp(t->name,chan->name)) return true;
+    return false;
+}
+
+/* count samples were rendered for the channel, and silence for the rest of the time */
+static void MIXER_PutTaps(const MixerChannel *chan,const int32_t *samples,Bitu count,Bitu silence) {
+    for (MixerTap *t = mixer_taps; t; t = t->next) if (!strcasecmp(t->name,chan->name)) t->Put(samples,count,silence);
+}
+
 void MixerChannel::Enable(bool _yesno) {
     if (_yesno==enabled) return;
     enabled=_yesno;
@@ -353,6 +419,7 @@ void MixerChannel::EndFrame(Bitu samples) {
         if (msbuffer_i >= samples) msbuffer_i -= samples;
         else msbuffer_i = 0;
         memmove(&msbuffer[0][0],&msbuffer[samples][0],msbuffer_o*sizeof(int32_t)*2/*stereo*/);
+        if (!raw.empty()) memmove(&raw[0],&raw[samples * 2],msbuffer_o*sizeof(int32_t)*2/*stereo*/);
     }
 
     last_sample_write -= (int)samples;
@@ -367,7 +434,13 @@ void MixerChannel::Mix(Bitu whole,Bitu frac) {
     assert(rend_n < mixer.samples_this_ms.w);
     int32_t *outptr = &mixer.work[mixer.work_in+rend_n][0];
 
+    if (mixer_taps && MIXER_HasTap(this)) {
+        if (raw.empty()) raw.resize(2048 * 2);
+    }
+    else if (!raw.empty()) raw.clear();
+
     if (!enabled) {
+        if (!raw.empty()) MIXER_PutTaps(this,NULL,0,whole - rend_n);
         rend_n = whole;
         rend_d = frac;
         return;
@@ -402,6 +475,12 @@ void MixerChannel::Mix(Bitu whole,Bitu frac) {
             t_msbuffer_i++;
             t_rend_n++;
         }
+    }
+
+    if (!raw.empty()) {
+        const Bitu want = whole - rend_n, have = msbuffer_i < upto ? upto - msbuffer_i : 0;
+        const Bitu count = have < want ? have : want;
+        MIXER_PutTaps(this,&raw[count ? msbuffer_i * 2 : 0],count,want - count);
     }
 
     if (mixer.swapstereo) {
@@ -517,6 +596,7 @@ inline void MixerChannel::padFillSampleInterpolation(const Bitu upto) {
         while (msbuffer_o < upto) {
             msbuffer[msbuffer_o][0] = current[0];
             msbuffer[msbuffer_o][1] = current[1];
+            if (!raw.empty()) raw[msbuffer_o * 2] = raw[msbuffer_o * 2 + 1] = 0;
             msbuffer_o++;
         }
     }
@@ -539,8 +619,10 @@ inline bool MixerChannel::runSampleInterpolation(const Bitu upto) {
     while (freq_fslew < freq_d) {
         int sample = last[0] + (int)(((int64_t)delta[0] * (int64_t)freq_fslew) / (int64_t)freq_d);
         msbuffer[msbuffer_o][0] = sample * volmul[0];
+        if (!raw.empty()) raw[msbuffer_o * 2] = sample;
         sample = last[1] + (int)(((int64_t)delta[1] * (int64_t)freq_fslew) / (int64_t)freq_d);
         msbuffer[msbuffer_o][1] = sample * volmul[1];
+        if (!raw.empty()) raw[msbuffer_o * 2 + 1] = sample;
 
         freq_f += freq_n;
         freq_fslew += freq_nslew;
@@ -553,6 +635,10 @@ inline bool MixerChannel::runSampleInterpolation(const Bitu upto) {
     while (freq_f < freq_d) {
         msbuffer[msbuffer_o][0] = current[0] * volmul[0];
         msbuffer[msbuffer_o][1] = current[1] * volmul[1];
+        if (!raw.empty()) {
+            raw[msbuffer_o * 2] = current[0];
+            raw[msbuffer_o * 2 + 1] = current[1];
+        }
 
         freq_f += freq_n;
         if ((++msbuffer_o) >= upto)
@@ -1325,6 +1411,8 @@ extern void POD_Save_GUSRAM(std::ostream& stream);
 extern void POD_Load_GUSRAM(std::istream& stream);
 extern void POD_Save_EMU10K1(std::ostream& stream);
 extern void POD_Load_EMU10K1(std::istream& stream);
+extern void POD_Save_Sblaster_PnP(std::ostream& stream);
+extern void POD_Load_Sblaster_PnP(std::istream& stream);
 
 namespace
 {
@@ -1357,6 +1445,7 @@ private:
 		POD_Save_GUSMAX(stream);
 		POD_Save_GUSRAM(stream);
 		POD_Save_EMU10K1(stream);
+		POD_Save_Sblaster_PnP(stream);
 	}
 
 	void setBytes(std::istream& stream) override
@@ -1380,6 +1469,7 @@ private:
 		POD_Load_GUSMAX(stream);
 		POD_Load_GUSRAM(stream);
 		POD_Load_EMU10K1(stream);
+		POD_Load_Sblaster_PnP(stream);
 
 		// reset mixer channel (system data)
 		mixer.pos = 0;

@@ -194,6 +194,11 @@ typedef uint8_t HostReg;
 // callee-saved register that holds &lflags while generated code runs (gen_run_code)
 #define DRC_LFLAGS_ADDR HOST_x27
 
+#if C_FPU
+// register that holds the address of fpu, for the MMX and XMM registers (dyn_media_neon.h)
+#define DRC_FPU_ADDR HOST_x28
+#endif
+
 // used to hold the address of "cpu_regs" - preferably filled in function gen_run_code
 #define FC_REGS_ADDR HOST_r20
 
@@ -685,6 +690,19 @@ static void gen_extend_word(bool sign,HostReg reg) {
 	}
 }
 
+#define DRC_HAS_SELECT
+// dest_reg=src_reg if cond_reg is not zero (all 32bit)
+static void gen_mov_if_nonzero(HostReg dest_reg,HostReg src_reg,HostReg cond_reg) {
+	cache_addd( CMP_IMM(cond_reg, 0, 0) );                                                    // cmp cond_reg, #0
+	cache_addd( 0x1a801000 + dest_reg + (src_reg << 5) + ((uint32_t)dest_reg << 16) );    // csel dest_reg, src_reg, dest_reg, ne
+}
+
+#define DRC_HAS_BSWAP
+// swap the bytes of a 32bit register
+static void gen_bswap(HostReg reg) {
+	cache_addd( 0x5ac00800 + reg + (reg << 5) );      // rev reg, reg
+}
+
 // add a 32bit value from memory to a full register
 static void gen_add(HostReg reg,void* op) {
 	gen_mov_word_to_reg(temp3, op, 1);
@@ -1032,6 +1050,9 @@ static void gen_run_code(void) {
 	gen_mov_qword_to_reg_imm(DRC_TLB_WRITEHANDLER, (uint64_t)&paging.tlb.writehandler[0]);
 	gen_mov_qword_to_reg_imm(DRC_TLB_READHANDLER, (uint64_t)&paging.tlb.readhandler[0]);
 	gen_mov_qword_to_reg_imm(DRC_LFLAGS_ADDR, (uint64_t)&lflags);
+#ifdef DRC_FPU_ADDR
+	gen_mov_qword_to_reg_imm(DRC_FPU_ADDR, (uint64_t)&fpu);
+#endif
 
 	pos1 = cache.pos;
 	cache_addd( 0 );
@@ -1522,6 +1543,24 @@ static void gen_im_st(HostReg reg, const void* data, Bitu size) {
 	cache_addd( gen_ldst_op(size, false) + reg + (DRC_ADDR_SCRATCH << 5) );
 }
 
+// a vector register (v0-v31) as the register of a load or store: gen_im_ldst_uxtw, gen_fpu_ldst
+#define DRC_V(n)	((HostReg)(64u + (n)))
+
+/* load or store reg (4, 8 or 16 bytes for a vector register, 1, 2 or 4 bytes for a general one), base plus the
+ * 32-bit register idx, zero extended. Loads clear the rest of the register */
+static void gen_im_ldst_uxtw(bool write,HostReg reg,HostReg base,HostReg idx,unsigned int size) {
+	uint32_t op;
+	if (reg >= DRC_V(0)) {
+		reg &= 31;
+		op = (size==4) ? 0xbc604800 : (size==8 ? 0xfc604800 : 0x3ce04800);	// ldr s/d/q, [xn, wm, uxtw]
+		if (write) op -= 0x00400000;
+	}
+	else if (size==1) op = write ? STRB_UXTW(0,0,0) : LDRB_UXTW(0,0,0);
+	else if (size==2) op = write ? STRH_UXTW(0,0,0) : LDRH_UXTW(0,0,0);
+	else op = write ? STR_UXTW(0,0,0) : LDR_UXTW(0,0,0);
+	cache_addd( op + reg + (base << 5) + (idx << 16) );
+}
+
 /* A write to a page without a direct pointer (x10 the page number, addr the linear address):
  * when the page is a dynrec code page (TLB write handler with the CodePageHandlerDynRec vtable)
  * that can take writes directly (fast_write) and no translated code covers the bytes written
@@ -1550,13 +1589,20 @@ static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg addr,HostReg reg,
 		wm &= 0xfff;
 	}
 	if (wm) cache_addd( ADD64_IMM(temp3, temp3, wm) );			// add x12, x12, #write_map
-	if (size==1) cache_addd( LDRB_IMM(temp3, temp3, 0) );			// ldrb/ldrh/ldr w12, [x12]: write_map bytes
-	else if (size==2) cache_addd( LDRH_IMM(temp3, temp3, 0) );
-	else cache_addd( LDR_IMM(temp3, temp3, 0) );
-	gen_im_jcc(fix, CBNZ32(temp3));						// cbnz w12, slow: translated code there
-	if (size==1) cache_addd( STRB_UXTW(reg, HOST_x17, temp1) );		// strb/strh/str reg, [x17, w10, uxtw]
-	else if (size==2) cache_addd( STRH_UXTW(reg, HOST_x17, temp1) );
-	else cache_addd( STR_UXTW(reg, HOST_x17, temp1) );
+	if (size>=8) {
+		if (size==8) cache_addd( LDR64_IMM(temp3, temp3, 0) );		// ldr x12, [x12]: write_map bytes
+		else {
+			cache_addd( LDP64_IMM(temp3, HOST_x15, temp3, 0) );	// ldp x12, x15, [x12]
+			cache_addd( ORR_REG_LSL_IMM(temp3, temp3, HOST_x15, 0) | 0x80000000 );	// orr x12, x12, x15
+		}
+		gen_im_jcc(fix, CBNZ64(temp3));					// cbnz x12, slow: translated code there
+	} else {
+		if (size==1) cache_addd( LDRB_IMM(temp3, temp3, 0) );		// ldrb/ldrh/ldr w12, [x12]: write_map bytes
+		else if (size==2) cache_addd( LDRH_IMM(temp3, temp3, 0) );
+		else cache_addd( LDR_IMM(temp3, temp3, 0) );
+		gen_im_jcc(fix, CBNZ32(temp3));					// cbnz w12, slow: translated code there
+	}
+	gen_im_ldst_uxtw(true, reg, HOST_x17, temp1, size);			// str reg, [x17, w10, uxtw]
 	if (other) {
 		uint8_t* over = gen_im_b();					// b over the direct write call
 		gen_im_patch(other);
@@ -1596,24 +1642,18 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsi
 	if (write && cold) {
 		*cold = cache.pos;
 		cache_addd( CBZ64(temp2) );					// cbz x11, cold: no direct pointer
-		if (size==1) cache_addd( STRB_UXTW(reg, temp2, addr) );		// strb/strh/str reg, [x11, addr, uxtw]
-		else if (size==2) cache_addd( STRH_UXTW(reg, temp2, addr) );
-		else cache_addd( STR_UXTW(reg, temp2, addr) );
+		gen_im_ldst_uxtw(true, reg, temp2, addr, size);			// str reg, [x11, addr, uxtw]
 	} else if (write) {
 		direct = cache.pos;
 		cache_addd( CBNZ64(temp2) );					// cbnz x11, direct
 		gen_im_codepage_write(fix, addr, reg, size, direct_call);
 		stored = gen_im_b();						// b over the direct access
 		gen_im_patch(direct);
-		if (size==1) cache_addd( STRB_UXTW(reg, temp2, addr) );		// strb/strh/str reg, [x11, addr, uxtw]
-		else if (size==2) cache_addd( STRH_UXTW(reg, temp2, addr) );
-		else cache_addd( STR_UXTW(reg, temp2, addr) );
+		gen_im_ldst_uxtw(true, reg, temp2, addr, size);			// str reg, [x11, addr, uxtw]
 		gen_im_patch(stored);
 	} else {
 		gen_im_jcc(fix, CBZ64(temp2));					// cbz x11, slow: no direct pointer
-		if (size==1) cache_addd( LDRB_UXTW(reg, temp2, addr) );		// ldrb/ldrh/ldr reg, [x11, addr, uxtw]
-		else if (size==2) cache_addd( LDRH_UXTW(reg, temp2, addr) );
-		else cache_addd( LDR_UXTW(reg, temp2, addr) );
+		gen_im_ldst_uxtw(false, reg, temp2, addr, size);		// ldr reg, [x11, addr, uxtw]
 	}
 }
 
@@ -1639,6 +1679,31 @@ static void gen_im_seg_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size
 	cache_addd( CMP_REG(HOST_x14, HOST_x15) );				// cmp w14, w15
 	gen_im_jcc(fix, B_COND(DRC_CC_HI));					// b.hi slow
 }
+
+#ifdef DRC_FPU_ADDR
+/* MMX and SSE instructions are translated to NEON (dyn_media_neon.h). Not if long double has 80 bits: the FPU code
+ * keeps the registers in another way then */
+#if !defined(HAS_LONG_DOUBLE)
+#define DRC_MEDIA_NEON
+#endif
+
+// load or store size (2, 4, 8, for a vector register 4, 8, 16) bytes in fpu
+static void gen_fpu_ldst(bool load,HostReg reg,const void* data,unsigned int size) {
+	const uint32_t off = (uint32_t)((const uint8_t*)data - (const uint8_t*)&fpu);
+	uint32_t op;		// ldr/str with an unsigned offset in units of size
+	if (reg >= DRC_V(0)) {
+		reg &= 31;
+		op = (size==4) ? 0xbd000000 : (size==8 ? 0xfd000000 : 0x3d800000);
+		if (load) op += 0x00400000;
+	}
+	else op = gen_ldst_op(size, load);
+	if (off < 256) cache_addd( (op & ~0x01000000u) + reg + (DRC_FPU_ADDR << 5) + (off << 12) );	// ldur/stur
+	else {
+		if ((off % size) || off/size >= 4096) E_Exit("dynrec: offset %u in fpu",(unsigned int)off);
+		cache_addd( op + reg + (DRC_FPU_ADDR << 5) + ((off/size) << 10) );
+	}
+}
+#endif
 
 // emit "b target" (a position already emitted)
 static void gen_im_b_to(const uint8_t* target) {

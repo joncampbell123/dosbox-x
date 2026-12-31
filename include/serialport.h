@@ -107,6 +107,22 @@ public:
 	uint8_t probeByte() {
 		return data[pos];
 	}
+
+	/* save states: the bytes, oldest first */
+	void SaveState(std::ostream& stream) {
+		const uint8_t n[2] = { (uint8_t)size, (uint8_t)used };
+		stream.write(reinterpret_cast<const char*>(n),sizeof(n));
+		for (Bitu i=0;i < used;i++) stream.put((char)data[(pos + i) % size]);
+	}
+	void LoadState(std::istream& stream) {
+		uint8_t n[2] = { 1, 0 };
+		stream.read(reinterpret_cast<char*>(n),sizeof(n));
+		setSize((n[0] >= 1 && n[0] <= maxsize) ? n[0] : maxsize);
+		for (unsigned int i=0;i < n[1];i++) {
+			const int c = stream.get();
+			if (stream) addb((uint8_t)c);
+		}
+	}
 private:
 	uint8_t * data;
 	Bitu maxsize,size,pos,used;
@@ -258,6 +274,10 @@ public:
 	virtual void updatePortConfig(double baudrate, uint8_t lcr)=0;
 	
 	void Init_Registers();
+
+	// The registers and FIFOs. What is connected to the port keeps its own state
+	void SaveState(std::ostream& stream);
+	void LoadState(std::istream& stream);
 	
 	bool Putchar(uint8_t data, bool wait_dsr, bool wait_cts, Bitu timeout);
 	bool Getchar(uint8_t* data, uint8_t* lsr, bool wait_dsr, Bitu timeout);

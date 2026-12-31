@@ -1418,6 +1418,12 @@ void IPX_OnReset(Section*) {
 }
 
 void IPX_Setup(Section*) {
+	if (test != NULL && dospage == 0) {
+		/* The guest that was booted jumped to the reset vector, and DOS starts again without
+		 * VM_EVENT_RESET: IPX_DOSExit() has taken the interrupt handler away */
+		delete test;
+		test = NULL;
+	}
 	if (test == NULL) {
 		ne2k_ipx_redirect = false;
 		LOG(LOG_MISC,LOG_DEBUG)("Allocating IPX emulation");

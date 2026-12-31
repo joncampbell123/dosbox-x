@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page (STR.COM)
+# REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page, small counts (STR.COM)
 # usage: gen_strings.py outdir  (writes the .asm there; build.sh assembles it with nasm)
 import os,sys
 import random
@@ -119,6 +119,13 @@ for op in ('movs','stos'):
         for df in (0,1):
             L.append('\tmov di,codebuf\n\tmov cx,32\n\txor ax,ax\n\trep stosw')
             case(op,sz,0,df,0x123,'codebuf' if not df else 'codebuf+64-%d'%b,64//b,dst='code')
+# counts around the one where dynamic_x86 changes from its loop to a call, and a16 with the upper half of ECX in use
+for op in ('movs','stos'):
+    for sz,b in SZ:
+        for df in (0,1):
+            for a32 in (0,1):
+                for cnt in (4,6,7,8,9,14,15,16,17): case(op,sz,a32,df,0x2ffd,0x5003,cnt)
+            for cnt in (0x50000,0x50003,0x7000a,0x70020): case(op,sz,0,df,0x2ffd,0x5003,cnt)
 L.append('\tmov ax,4c00h\n\tint 21h')
 src='\n'.join(L)+'\n'
 open(os.path.join(sys.argv[1],'str.asm'),'w').write(src); print(n)

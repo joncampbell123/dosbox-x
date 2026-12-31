@@ -1172,6 +1172,180 @@ static void dyn_set_byte_on_condition(BranchTypes btype) {
 	}
 }
 
+/* CMOVcc Gv,Ev: a memory operand is read, and can fault, whatever the condition is. The source waits
+ * in FC_ADDR, which the condition's C call keeps (protected on the backends that need it). */
+static void dyn_cmov_gvev(BranchTypes btype) {
+	dyn_get_modrm();
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea(FC_ADDR);
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		gen_mov_regs(FC_ADDR,FC_OP1);
+		gen_protect_addr_reg();
+	}
+	dyn_branchflag_to_reg(btype);
+	AcquireFlags(FMASK_TEST);
+	if (decode.modrm.mod<3) gen_restore_addr_reg();
+#ifdef DRC_HAS_SELECT
+	else MOV_REG_WORD_TO_HOST_REG(FC_ADDR,decode.modrm.rm,decode.big_op);
+	MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+	gen_mov_if_nonzero(FC_OP2,FC_ADDR,FC_RETOP);
+	MOV_REG_WORD_FROM_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+#else
+	const DRC_PTR_SIZE_IM unchanged=gen_create_branch_on_zero(FC_RETOP,true);
+	if (decode.modrm.mod==3) MOV_REG_WORD_TO_HOST_REG(FC_ADDR,decode.modrm.rm,decode.big_op);
+	MOV_REG_WORD_FROM_HOST_REG(FC_ADDR,decode.modrm.reg,decode.big_op);
+	gen_fill_branch(unchanged);
+#endif
+}
+
+#ifndef DRC_HAS_BSWAP
+static uint32_t DRC_CALL_CONV dynrec_bswap(uint32_t value) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bswap(uint32_t value) {
+	BSWAPD(value);
+	return value;
+}
+#endif
+
+// BSWAP reg. With a 16-bit operand the register becomes 0, as in the normal core
+static void dyn_bswap(uint8_t reg) {
+	if (!decode.big_op) {
+		gen_mov_dword_to_reg_imm(FC_OP1,0);
+		MOV_REG_WORD_FROM_HOST_REG(FC_OP1,reg,false);
+		return;
+	}
+	MOV_REG_WORD_TO_HOST_REG(FC_OP1,reg,true);
+#ifdef DRC_HAS_BSWAP
+	gen_bswap(FC_OP1);
+	MOV_REG_WORD_FROM_HOST_REG(FC_OP1,reg,true);
+#else
+	gen_call_function_raw(dynrec_bswap);
+	MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,reg,true);
+#endif
+}
+
+/* CMPXCHG: the value to store in the destination, whose value is mem. The _reg functions are for a
+ * register destination and also load the accumulator, before the generated code stores the result. */
+#define DRC_CMPXCHG(size,type,acc)																	\
+static uint32_t DRC_CALL_CONV dynrec_cmpxchg_##size(uint32_t mem,uint32_t src) DRC_FC;				\
+static uint32_t DRC_CALL_CONV dynrec_cmpxchg_##size(uint32_t mem,uint32_t src) {					\
+	return acc==(type)mem ? src : mem;																\
+}																									\
+static uint32_t DRC_CALL_CONV dynrec_cmpxchg_reg_##size(uint32_t mem,uint32_t src) DRC_FC;			\
+static uint32_t DRC_CALL_CONV dynrec_cmpxchg_reg_##size(uint32_t mem,uint32_t src) {				\
+	if (acc==(type)mem) return src;																	\
+	acc=(type)mem;																					\
+	return mem;																						\
+}
+DRC_CMPXCHG(byte,uint8_t,reg_al)
+DRC_CMPXCHG(word,uint16_t,reg_ax)
+DRC_CMPXCHG(dword,uint32_t,reg_eax)
+#undef DRC_CMPXCHG
+
+/* CMPXCHG Eb,Gb. The memory is always written, and the accumulator and the flags (those of CMP
+ * accumulator,destination) change after the write, which can fault. */
+static void dyn_cmpxchg_ebgb(void) {
+	dyn_get_modrm();
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea(FC_ADDR);
+		gen_protect_addr_reg();
+		dyn_read_byte_canuseword(FC_ADDR,FC_OP1);
+		gen_protect_reg(FC_OP1);
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP2,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
+		gen_call_function_raw(dynrec_cmpxchg_byte);
+		gen_restore_addr_reg();
+		dyn_write_byte(FC_ADDR,FC_RETOP);
+		gen_restore_reg(FC_OP1,FC_TMP_BA2);
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP1,DRC_REG_EAX,0);
+		MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_TMP_BA2,DRC_REG_EAX,0);
+		gen_mov_regs(FC_OP2,FC_TMP_BA2);
+		dyn_dop_byte_gencall(DOP_CMP);
+	} else {
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP1,DRC_REG_EAX,0);
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP2,decode.modrm.rm&3,((decode.modrm.rm>>2)&1));
+		dyn_dop_byte_gencall(DOP_CMP);
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP1,decode.modrm.rm&3,((decode.modrm.rm>>2)&1));
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP2,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
+		gen_call_function_raw(dynrec_cmpxchg_reg_byte);
+		MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_RETOP,decode.modrm.rm&3,((decode.modrm.rm>>2)&1));
+	}
+}
+
+// CMPXCHG Ev,Gv
+static void dyn_cmpxchg_evgv(void) {
+	dyn_get_modrm();
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea(FC_ADDR);
+		gen_protect_addr_reg();
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		gen_protect_reg(FC_OP1);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		if (decode.big_op) gen_call_function_raw(dynrec_cmpxchg_dword);
+		else gen_call_function_raw(dynrec_cmpxchg_word);
+		gen_restore_addr_reg();
+		dyn_write_word(FC_ADDR,FC_RETOP,decode.big_op);
+		gen_restore_reg(FC_OP1,FC_OP2);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_EAX,decode.big_op);
+		MOV_REG_WORD_FROM_HOST_REG(FC_OP2,DRC_REG_EAX,decode.big_op);
+		dyn_dop_word_gencall(DOP_CMP,decode.big_op);
+	} else {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_EAX,decode.big_op);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.rm,decode.big_op);
+		dyn_dop_word_gencall(DOP_CMP,decode.big_op);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,decode.modrm.rm,decode.big_op);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		if (decode.big_op) gen_call_function_raw(dynrec_cmpxchg_reg_dword);
+		else gen_call_function_raw(dynrec_cmpxchg_reg_word);
+		MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.rm,decode.big_op);
+	}
+}
+
+// XADD Eb,Gb: ADD, then the old destination goes to the source register, after the memory write
+static void dyn_xadd_ebgb(void) {
+	dyn_get_modrm();
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea(FC_ADDR);
+		gen_protect_addr_reg();
+		dyn_read_byte_canuseword(FC_ADDR,FC_OP1);
+		gen_protect_reg(FC_OP1);
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP2,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
+		dyn_dop_byte_gencall(DOP_ADD);
+		gen_restore_addr_reg();
+		dyn_write_byte(FC_ADDR,FC_RETOP);
+		gen_restore_reg(FC_OP1,FC_TMP_BA1);
+		MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_TMP_BA1,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
+	} else {
+		MOV_REG_BYTE_TO_HOST_REG_LOW(FC_TMP_BA1,decode.modrm.rm&3,((decode.modrm.rm>>2)&1));
+		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP2,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
+		MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_TMP_BA1,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
+		gen_mov_regs(FC_OP1,FC_TMP_BA1);
+		dyn_dop_byte_gencall(DOP_ADD);
+		MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_RETOP,decode.modrm.rm&3,((decode.modrm.rm>>2)&1));
+	}
+}
+
+// XADD Ev,Gv
+static void dyn_xadd_evgv(void) {
+	dyn_get_modrm();
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea(FC_ADDR);
+		gen_protect_addr_reg();
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		gen_protect_reg(FC_OP1);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		dyn_dop_word_gencall(DOP_ADD,decode.big_op);
+		gen_restore_addr_reg();
+		dyn_write_word(FC_ADDR,FC_RETOP,decode.big_op);
+		gen_restore_reg(FC_OP1);
+		MOV_REG_WORD_FROM_HOST_REG(FC_OP1,decode.modrm.reg,decode.big_op);
+	} else {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,decode.modrm.rm,decode.big_op);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		MOV_REG_WORD_FROM_HOST_REG(FC_OP1,decode.modrm.reg,decode.big_op);
+		dyn_dop_word_gencall(DOP_ADD,decode.big_op);
+		MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.rm,decode.big_op);
+	}
+}
+
 static void dyn_bit_test_gencall(unsigned int op,bool dword) {
 	switch (op | (dword ? 4u : 0u)) {
 	case 0:gen_call_function_raw(dynrec_bt_word);break;

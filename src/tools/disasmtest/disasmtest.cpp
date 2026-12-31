@@ -1,5 +1,5 @@
 /* The debugger's disassembler (src/debug/debug_disasm.cpp) as a program, see README.md.
- * usage: disasmtest 8086|v20|8080|286|386|p3|p4 16|32|64 < lines of hex bytes
+ * usage: disasmtest 8086|v20|8080|286|386|p3|p4|i7 16|32|64 < lines of hex bytes
  * Prints for each line the length and the text of the first instruction. */
 #include "dosbox.h"
 #include <cstdio>
@@ -16,7 +16,7 @@ bool DEBUG_ReadByte(uint64_t address,uint8_t *val) {
 
 int main(int argc,char **argv) {
 	static const struct { const char *name; unsigned char type; } types[] = {
-		{ "8086",0x05 }, { "v20",0x16 }, { "v30",0x17 }, { "8080",0x16 }, { "286",0x25 }, { "386",0x35 }, { "p3",0x6A }, { "p4",0x6F } };
+		{ "8086",0x05 }, { "v20",0x16 }, { "v30",0x17 }, { "8080",0x16 }, { "286",0x25 }, { "386",0x35 }, { "p3",0x6A }, { "p4",0x6F }, { "i7",0x7D } };
 	char line[256],text[256];
 
 	if (argc != 3) return 1;

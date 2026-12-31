@@ -27,6 +27,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <cpuid.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -45,6 +46,7 @@
 #include "cpu.h"
 #include "cpu_state.h"
 #include "debug.h"
+#include "fpu.h"
 #include "inout.h"
 #include "lazyflags.h"
 #include "logging.h"
@@ -86,14 +88,29 @@ static struct {
 	 * in_kvm for the registers, rest_in_kvm for the FPU, debug registers and MSRs */
 	bool		in_kvm = false;
 	bool		rest_in_kvm = false;
-	bool		plain_debug = false;	/* long mode: KVM_SET_GUEST_DEBUG without the breakpoints of kvm_dnow */
 	bool		sync_regs = false;	/* registers through kvm_run (KVM_CAP_SYNC_REGS) */
 	bool		exit_on_emulation_failure = false;	/* KVM_CAP_EXIT_ON_EMULATION_FAILURE is on */
 	bool		emulate_one = false;	/* KVM could not emulate an instruction: the normal core runs it */
+	bool		emulate_dr = false;	/* the same for an access to a debug register, see kvm_dnow */
+	/* An x87 exception without CR0.NE, on the normal core (KVM_X87Run()), and the emulated time (ms)
+	 * from which CR0.TS has been set there, -1 while it is clear */
+	bool		x87 = false;
+	pic_tickindex_t	x87_ts = -1;
+	uint64_t	x87_rip = 0;	/* where the last time slice ended (KVM_X87Stopped()) */
 	bool		flush_tlb = false;	/* the vCPU's TLB may be out of date (see KVM_FlushGuestTLB()) */
 	uint32_t	tlb_count = 0;		/* PAGING_ClearTLBCount when the registers were fetched */
 	bool		set_tsc = false;	/* the vCPU's TSC is to become the host's plus tsc_offset (KVM_SetTSC()) */
 	int64_t		tsc_offset = 0;
+	/* It goes on with the emulated time while a state is saved or loaded and on the emulated core: it had tsc_value
+	 * at the emulated time tsc_time, and tsc_offset follows when the guest runs in KVM again (KVM_StartTSC()) */
+	bool		tsc_held = false;
+	int64_t		tsc_value = 0,tsc_last = 0; /* what it had last: it never goes back */
+	pic_tickindex_t	tsc_time = 0;
+	/* for KVM_FollowTSC(), in counts of the host's TSC */
+	bool		tsc_follow = false;	/* tsc_base is valid */
+	double		tsc_base = 0;		/* the TSC less the emulated time when it was */
+	int64_t		tsc_back = 0;		/* how far the guest's TSC has been held back since the start */
+	uint64_t	tsc_left = 0;		/* the host's TSC when the guest was last left */
 
 	/* Coalesced MMIO: writes to the video memory window are queued in this ring instead of
 	 * each exiting, and applied when KVM_RUN returns (see KVM_FlushWrites()) */
@@ -120,18 +137,24 @@ static struct {
 	 * and an interrupt window opens only when nothing is being delivered), and after a full
 	 * state fetch, whose state DOSBox-X may replace entirely (save states, the debugger) */
 	bool		event_in_flight = true;
+	/* The guest stopped where it takes no interrupt although IF is set, after an STI for example (a callback's INT3 can
+	 * follow one). That goes when DOSBox-X replaces the registers: an Intel CPU does not enter a guest that has it with
+	 * IF clear (KVM_EXIT_FAIL_ENTRY), as in an interrupt that DOSBox-X has given to the guest. */
+	bool		in_shadow = false;
 
 	/* KVM host time, nanoseconds: what going into the guest and out again costs, which is not
-	 * charged to the guest (see KVM_Overhead()): for port I/O, MMIO, callback (debug) and HLT
-	 * exits, and for each write queued in the coalesced MMIO ring, one instruction each or a
-	 * string instruction's (burst) */
+	 * charged to the guest (see KVM_Overhead()): for port I/O, MMIO, callback (debug), HLT and
+	 * interrupt window exits, and for each write queued in the coalesced MMIO ring, one
+	 * instruction each or a string instruction's (burst) */
 	struct Cost {
 		uint64_t	avg = 0,min = 0;
-	}		exit_cost[4];
+	}		exit_cost[5];
 	/* what a write queued in the coalesced MMIO ring costs at the most: an exit that KVM
 	 * handles itself (KVM_MeasureQueuedWrite()). KVM host time: nanoseconds. */
 	uint64_t	queued_write = 0;
 	uint64_t	last_exit_cost = 0;	/* the estimate for the last exit, 0 for a signal */
+	/* KVM_RUNs that ended on time, less those during which the host ran something else, see KVM_Run() */
+	unsigned int	on_time = 32;
 	/* requested IRQs that only the PIC masks hold back, and since when (see KVM_MaskedIRQBudget()) */
 	bool		pic_masks_queued = false;
 	uint64_t	apic_base = 0;		/* what the vCPU has in this MSR */
@@ -139,9 +162,12 @@ static struct {
 	double		masked_since = 0;
 
 	uint64_t	exit_guest = 0;	/* running average of the guest time of a short KVM_RUN, as capped (see KVM_Overhead()) */
+	bool		run_first = false; /* an IRQ waits until the guest got something done, see KVM_RunFirst() */
+	bool		ran_first = false; /* it did, the IRQ comes at the next chance */
+	int64_t		exit_credit = 0; /* KVM host time: nanoseconds (0 or less) that quicker exits left for slower ones, with fixed cycles (see KVM_Overhead()) */
 
 	/* statistics, logged when DOSBox-X exits */
-	uint64_t	runs = 0,io = 0,mmio = 0,coalesced = 0,callbacks = 0,int3 = 0,hlt = 0,windows = 0,slices = 0,puts = 0,gets = 0,emulated = 0;
+	uint64_t	runs = 0,io = 0,mmio = 0,x87s = 0,coalesced = 0,callbacks = 0,int3 = 0,hlt = 0,windows = 0,slices = 0,puts = 0,gets = 0,emulated = 0;
 } kvm;
 
 /* Planar and unchained VGA on an emulated core (KVM-TODO.md, step 26). In those modes every
@@ -166,13 +192,11 @@ static struct {
 	pic_tickindex_t	check = 0,since = 0;
 	uint32_t	writes = 0,reads = 0;
 	uint32_t	voodoo = 0;	/* and to the Voodoo, both */
-	unsigned int	quiet = 0,quiet_max = 1; /* checks in a row with few accesses, and how many it takes to go back */
+	unsigned int	quiet = 0;	/* checks in a row with few accesses */
 
 	/* with auto-adjusted cycles, KVM's (nanoseconds) and the emulated core's (instructions),
 	 * swapped when switching */
 	cpu_cycles_count_t	kvm_cyclemax = 0,emu_cyclemax = 0;
-
-	int64_t		tsc_offset = 0;	/* the guest's TSC less the host's, as KVM runs it */
 
 	uint64_t	stretches = 0;
 	pic_tickindex_t	emulated_ms = 0;	/* emulated time on the emulated core, for the statistics */
@@ -185,12 +209,18 @@ static struct {
 static const uint64_t kvm_vga_window_ns = 20000000u;
 static const unsigned int kvm_vga_switch_percent = 40,kvm_vga_stay_percent = 25;
 static const pic_tickindex_t kvm_vga_period_ms = 50;
-/* KVM host time, nanoseconds: how far a KVM_RUN may run past the slice timer as guest time */
+/* KVM host time, nanoseconds: how far a KVM_RUN may run past the slice timer before the
+ * rest is taken for time the host ran something else (KVM_KeepUp(), KVM_CyclesFloor()) */
 static const uint64_t kvm_preempt_margin = 20000u;
+/* see KVM_RunFirst(): below how many cycles per emulated millisecond, and how many instructions */
+static const cpu_cycles_count_t kvm_few_cycles = 200000;
+static const cpu_cycles_count_t kvm_first_cycles = 64;
 /* KVM host time, nanoseconds: see KVM_CyclesFloor() */
 static const uint64_t kvm_min_guest_ns = 200000u;
-/* how many such periods in a row without much use of the Voodoo it takes to go back, once it was used */
-static const unsigned int kvm_vga_voodoo_quiet = 4;
+/* how many such periods in a row without much use of video memory or the Voodoo it takes to go back.
+ * A game that draws 15 frames per second (Duke Nukem) has periods without any between two frames, and
+ * with one period it went back and forth twice a second and lost 8% of its frames. */
+static const unsigned int kvm_vga_quiet = 4;
 
 /* Guest physical memory as KVM memory slots (see KVM-TODO.md, step 8). A slot maps a run of
  * pages that are host memory to KVM (read-only for MEM_PAGE_READONLY); other pages have no slot,
@@ -261,8 +291,18 @@ static struct {
 } kvm_shadow;
 
 static MEM_PageInfo KVM_PageAt(Bitu page) {
-	if (page < LINK_START && !kvm_mem.paging)
+	if (page < LINK_START && paging.firstmb[page] != page) {
+		/* With paging the page is what is below the EMS page. The guest hardly uses that, but it can turn paging
+		 * off without an exit and go on with the EMS page: nothing is mapped, so that its first access exits
+		 * (KVM_HandleMMIO()) */
+		if (kvm_mem.paging) {
+			MEM_PageInfo info = MEM_ClassifyPage(page);
+			info.kind = MEM_PAGE_DEVICE;
+			info.host = NULL;
+			return info;
+		}
 		page = paging.firstmb[page];
+	}
 	if (kvm_shadow.active && page >= 0xA0u && page < 0xB0u) {
 		MEM_PageInfo info = MEM_ClassifyPage(page);
 		info.kind = MEM_PAGE_RAM;
@@ -380,6 +420,19 @@ static inline bool KVM_VideoDevice(PhysPt64 a) {
 		(kvm.voodoo_window != 0 && a >= kvm.voodoo_window && a < (PhysPt64)kvm.voodoo_window + VOODOO_LFB_SIZE);
 }
 
+/* Whether paging is on, wherever the guest's state is. The guest turns it on and off without an exit. Without
+ * KVM_CAP_SYNC_REGS it is what DOSBox-X saw last. */
+static inline bool KVM_GuestPaging(void) {
+	if (kvm.in_kvm && kvm.sync_regs) return (kvm.run->s.regs.sregs.cr0 & CR0_PAGING) != 0;
+	return paging.enabled;
+}
+
+/* paging.firstmb[] maps something: EMS pages */
+static bool KVM_FirstMBRemapped(void) {
+	for (uint32_t i=0;i < LINK_START;i++) if (paging.firstmb[i] != i) return true;
+	return false;
+}
+
 static bool KVM_ApplyMapChanges(void) {
 	/* everything the address lines reach, up to 4GB, and the RAM above */
 	Bitu pages = MEM_PageMask() + 1u;
@@ -389,9 +442,10 @@ static bool KVM_ApplyMapChanges(void) {
 		KVM_MarkDirty(0,~(Bitu)0);
 	}
 
-	if (kvm_mem.paging != paging.enabled) {
-		kvm_mem.paging = paging.enabled;
-		KVM_MarkDirty(0,LINK_START-1u);
+	const bool guest_paging = KVM_GuestPaging();
+	if (kvm_mem.paging != guest_paging) {
+		kvm_mem.paging = guest_paging;
+		if (KVM_FirstMBRemapped()) KVM_MarkDirty(0,LINK_START-1u);
 	}
 	if (!kvm_mem.dirty) return true;
 	kvm_mem.dirty = false;
@@ -421,14 +475,17 @@ static bool KVM_ApplyMapChanges(void) {
 	KVM_Slot run = {0,0,0,NULL,false,false};
 	/* Above the first MB: a page whose handler is not known yet (MEM_PageHandlerKnown()) is not
 	 * looked up, which would ask every device about it and makes the first build of all 4GB
-	 * slow; it is MMIO until the guest touches it (see KVM_HandleMMIO()). Most of the rest is one
+	 * slow; it is MMIO until the guest touches it (see KVM_HandleMMIO()). Not so for RAM, where it is
+	 * a page that had translated code when the state was saved that is now loaded: the guest may only
+	 * run code there, which is no MMIO access, and each instruction would be emulated. Most of the rest is one
 	 * handler that has no memory behind it (nothing there, or a device that is all I/O): a page
 	 * whose handler is the last one seen that is not readable is not looked at further. */
 	PageHandler *no_memory = NULL;
+	const Bitu ram = MEM_TotalPages();
 	for (Bitu page = lo;page <= hi;page++) {
 		if (page >= LINK_START && page < 0x100000u) {
 			const uint64_t bit = (uint64_t)1u << (page & 63u);
-			if (!MEM_PageHandlerKnown(page)) {
+			if (page >= ram && !MEM_PageHandlerKnown(page)) {
 				kvm_mem.deferred[page >> 6u] |= bit;
 				if (run.pages != 0) runs.push_back(run);
 				run.pages = 0;
@@ -623,7 +680,7 @@ static bool KVM_TakeBackIRQ(void) {
 
 /* The MSRs the state has: SYSENTER CS, ESP, EIP, PAT */
 struct KVM_MSRs {
-	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 5 * sizeof(struct kvm_msr_entry)];
+	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 6 * sizeof(struct kvm_msr_entry)];
 	struct kvm_msrs*	h;
 	struct kvm_msr_entry*	e;
 
@@ -686,6 +743,8 @@ static bool KVM_DropEvent(void) {
 
 	ev.exception.injected = 0;
 	ev.interrupt.injected = 0;
+	ev.interrupt.shadow = 0;
+	ev.flags |= KVM_VCPUEVENT_VALID_SHADOW;
 	if (ev.nmi.injected) {
 		ev.nmi.injected = 0;
 		ev.nmi.pending = 1;
@@ -695,11 +754,13 @@ static bool KVM_DropEvent(void) {
 	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
 }
 
-/* those of the Opteron for SYSCALL and SWAPGS */
-static void KVM_K8_MSRs(KVM_MSRs &m) {
-	static const uint32_t index[5] = { 0xC0000081u,0xC0000082u,0xC0000083u,0xC0000084u,0xC0000102u };
-	m.h->nmsrs = 5;
-	for (unsigned int i=0;i < 5;i++) { m.e[i].index = index[i]; m.e[i].data = 0; }
+/* those of the 64-bit types for SYSCALL and SWAPGS, and with cputype=core_i7 for RDTSCP. Returns how many */
+static bool kvm_rdtscp = false;
+static int KVM_K8_MSRs(KVM_MSRs &m) {
+	static const uint32_t index[6] = { 0xC0000081u,0xC0000082u,0xC0000083u,0xC0000084u,0xC0000102u,0xC0000103u };
+	m.h->nmsrs = kvm_rdtscp ? 6 : 5;
+	for (unsigned int i=0;i < 6;i++) { m.e[i].index = index[i]; m.e[i].data = 0; }
+	return (int)m.h->nmsrs;
 }
 
 /* SYSCALL and SYSRET of the AMD K6 run in the vCPU, their MSRs are DOSBox-X's (see KVM_SetMSRFilter()) */
@@ -721,6 +782,16 @@ static bool KVM_PutSyscallMSRs(void) {
  * not write a part that has its initial values (all XMM registers 0, for example), KVM_GET_FPU returned the
  * old values then, and what KVM_SET_FPU wrote into such a part never got into the CPU.
  * The region is the XSAVE area: the FXSAVE layout, and the header at 512. */
+/* The opcode and the instruction and operand pointers of the last x87 instruction are not part of CPU_FullState. They go back
+ * to the vCPU as they were if the x87 state is still the same, else they are those of DOSBox-X's own x87 code. */
+static struct {
+	bool		valid = false;
+	uint8_t		state[6 + 128];	/* the x87 state that they came with */
+	uint8_t		ptr[18];	/* the opcode, the pointers: 64-bit offsets */
+
+	static void get_state(uint8_t *to,const uint8_t *x) { memcpy(to,x,6); memcpy(to+6,x+32,128); }
+} kvm_x87_last;
+
 static bool KVM_PutFPU(const CPU_FullState &st) {
 	struct kvm_xsave x;
 	uint8_t *p = (uint8_t*)x.region;
@@ -735,6 +806,14 @@ static bool KVM_PutFPU(const CPU_FullState &st) {
 		memcpy(p+160+i*16,st.xmm[i],16);
 		if (CPU_HasLongMode) memcpy(p+288+i*16,cpu_long.xmm[i],16); /* XMM8-XMM15 */
 	}
+	uint8_t now[sizeof(kvm_x87_last.state)];
+	kvm_x87_last.get_state(now,p);
+	if (!kvm_x87_last.valid || memcmp(now,kvm_x87_last.state,sizeof(now)) != 0) {
+		FPU_ResolvePointers();
+		memset(kvm_x87_last.ptr,0,sizeof(kvm_x87_last.ptr));
+		memcpy(kvm_x87_last.ptr,&fpu.fop,2); memcpy(kvm_x87_last.ptr+2,&fpu.fip,4); memcpy(kvm_x87_last.ptr+10,&fpu.fdp,4);
+	}
+	memcpy(p+6,kvm_x87_last.ptr,18);
 	memcpy(p+512,&parts,8);
 	return ioctl(kvm.vcpu,KVM_SET_XSAVE,&x) >= 0;
 }
@@ -745,12 +824,21 @@ static bool KVM_FetchFPU(CPU_FullState &st) {
 
 	if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
 	memcpy(&st.fcw,p,2); memcpy(&st.fsw,p+2,2); st.ftw = p[4];
+	memcpy(kvm_x87_last.ptr,p+6,18);
 	memcpy(&st.mxcsr,p+24,4);
 	for (unsigned int i=0;i < 8;i++) {
 		memcpy(st.st[i],p+32+i*16,10);
 		memcpy(st.xmm[i],p+160+i*16,16);
 		if (CPU_HasLongMode) memcpy(cpu_long.xmm[i],p+288+i*16,16);
 	}
+	/* as KVM_PutFPU() writes it */
+	uint8_t image[160];
+	const uint16_t ftw = st.ftw;
+	memset(image,0,sizeof(image));
+	memcpy(image,p,4); memcpy(image+4,&ftw,2);
+	for (unsigned int i=0;i < 8;i++) memcpy(image+32+i*16,st.st[i],10);
+	kvm_x87_last.get_state(kvm_x87_last.state,image);
+	kvm_x87_last.valid = true;
 	return true;
 }
 
@@ -829,9 +917,9 @@ static bool KVM_PutState(bool regs,bool rest) {
 		if (!CPU_IsK6()) sr.efer = (sr.efer & ~(uint64_t)0xD01u) | (st.nxe ? 0x800u : 0u) | (st.sce ? 1u : 0u) |
 			(st.lme ? 0x100u : 0u) | (cpu_long.active ? kvm_efer_lma : 0u);
 		if (memcmp(&r,&old_r,sizeof(r)) != 0 || memcmp(&sr,&old_sr,sizeof(sr)) != 0) {
-			if (kvm.event_in_flight) {
+			if (kvm.event_in_flight || kvm.in_shadow) {
 				if (!KVM_DropEvent()) return false;
-				kvm.event_in_flight = false;
+				kvm.event_in_flight = kvm.in_shadow = false;
 			}
 			/* what KVM said about interrupts was for the old state */
 			kvm.run->if_flag = kvm.run->ready_for_interrupt_injection = (r.rflags & FLAG_IF) ? 1 : 0;
@@ -855,11 +943,11 @@ static bool KVM_PutState(bool regs,bool rest) {
 		m.e[3].data = st.pat;
 		if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 4) return false;
 		if (CPU_IsK6() && !KVM_PutSyscallMSRs()) return false;
-		if (CPU_IsOpteron()) {
-			KVM_K8_MSRs(m);
+		if (CPU_Is64BitType()) {
+			const int n = KVM_K8_MSRs(m);
 			m.e[0].data = st.star; m.e[1].data = st.lstar; m.e[2].data = st.cstar;
-			m.e[3].data = st.sfmask; m.e[4].data = st.kernel_gs_base;
-			if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 5) return false;
+			m.e[3].data = st.sfmask; m.e[4].data = st.kernel_gs_base; m.e[5].data = st.tsc_aux;
+			if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != n) return false;
 		}
 	}
 
@@ -904,7 +992,7 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.idt.base = (uint32_t)sr.idt.base; st.idt.limit = sr.idt.limit;
 		st.cr0 = (uint32_t)sr.cr0; st.cr2 = (uint32_t)sr.cr2; st.cr3 = (uint32_t)sr.cr3; st.cr4 = (uint32_t)sr.cr4;
 		if (!CPU_IsK6()) st.nxe = (sr.efer & 0x800u) != 0;
-		if (CPU_IsOpteron()) {
+		if (CPU_Is64BitType()) {
 			st.sce = (sr.efer & 1u) != 0;
 			st.lme = (sr.efer & 0x100u) != 0;
 		}
@@ -932,11 +1020,12 @@ static bool KVM_GetState(bool regs,bool rest) {
 		cpu_long.sysenter_esp = m.e[1].data;
 		cpu_long.sysenter_eip = m.e[2].data;
 		st.pat = m.e[3].data;
-		if (CPU_IsOpteron()) {
-			KVM_K8_MSRs(m);
-			if (ioctl(kvm.vcpu,KVM_GET_MSRS,m.h) != 5) return false;
+		if (CPU_Is64BitType()) {
+			const int n = KVM_K8_MSRs(m);
+			if (ioctl(kvm.vcpu,KVM_GET_MSRS,m.h) != n) return false;
 			st.star = m.e[0].data; st.lstar = m.e[1].data; st.cstar = m.e[2].data;
 			st.sfmask = m.e[3].data; st.kernel_gs_base = m.e[4].data;
+			if (kvm_rdtscp) st.tsc_aux = m.e[5].data;
 		}
 	}
 
@@ -1090,6 +1179,14 @@ static bool KVM_IFHook(void) {
 		struct kvm_vcpu_events ev;
 		kvm.check_shadow = false;
 		if (ioctl(kvm.vcpu,KVM_GET_VCPU_EVENTS,&ev) >= 0 && ev.interrupt.shadow) kvm.guest_if = false;
+	}
+	if (kvm.guest_if && PIC_IRQCheck) {
+		/* not yet, a few instructions first, but only once: see KVM_RunFirst() */
+		if (!kvm.ran_first && CPU_CycleMax < kvm_few_cycles) {
+			kvm.run_first = true;
+			return false;
+		}
+		kvm.ran_first = false;
 	}
 	return kvm.guest_if;
 }
@@ -1264,8 +1361,13 @@ static void KVM_HandleIO(void) {
 
 static void KVM_HandleMMIO(void) {
 	struct kvm_run *run = kvm.run;
-	const PhysPt64 a = (PhysPt64)run->mmio.phys_addr;
+	PhysPt64 a = (PhysPt64)run->mmio.phys_addr;
 	uint8_t *data = run->mmio.data;
+
+	/* The guest turned paging off since the slots were built, and this is its first access to an EMS page:
+	 * KVM_ApplyMapChanges() maps it before the guest goes on */
+	if (a < ((PhysPt64)LINK_START << 12u) && !KVM_GuestPaging())
+		a = ((PhysPt64)paging.firstmb[a >> 12u] << 12u) | (a & 0xFFFu);
 
 	/* a page whose handler was not known when the slots were built: the access below finds
 	 * it, and then it may turn out to be memory that can be mapped (a PCI LFB, for example) */
@@ -1356,8 +1458,8 @@ static uint64_t KVM_Estimate(decltype(kvm.exit_cost[0]) &c,uint64_t sample,bool 
  * handles itself within KVM_RUN: a write instruction is an exit of its own, while a string
  * instruction's writes are queued by KVM's instruction emulator in one go, several times
  * cheaper each. Estimated for each kind of exit that comes back at once (port I/O, MMIO, which
- * KVM decodes and emulates and so costs more, a callback, HLT) from the KVM_RUNs that ended
- * with it and queued no writes. A queued write counts as what a write instruction's exit costs
+ * KVM decodes and emulates and so costs more, a callback, HLT, an interrupt window) from the
+ * KVM_RUNs that ended with it and queued no writes. A queued write counts as what a write instruction's exit costs
  * (measured once, see KVM_MeasureQueuedWrite()), so a string instruction's writes take all of
  * the KVM_RUN's time and the guest's other work is what is left. (Estimated from the KVM_RUNs
  * themselves, the cost of a queued write came out differently from run to run: the shortest
@@ -1375,6 +1477,7 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 			case KVM_EXIT_MMIO:	i = 1; break;
 			case KVM_EXIT_DEBUG:	i = 2; break;
 			case KVM_EXIT_HLT:	i = 3; break;
+			case KVM_EXIT_IRQ_WINDOW_OPEN:	i = 4; break;
 			/* an MMIO access that KVM failed to emulate costs about what an MMIO exit does */
 			case KVM_EXIT_INTERNAL_ERROR:
 				i = (kvm.run->internal.suberror == KVM_INTERNAL_ERROR_EMULATION) ? 1 : -1;
@@ -1396,16 +1499,38 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 	 * one took nothing off. A guest that exits all the time (polling 3DAh for the retrace, port
 	 * I/O) gets few guest nanoseconds per emulated millisecond at cycles=max, so 2 us were 50 us
 	 * of emulated time at once, most of a vertical retrace, and the guest missed it. So a short
-	 * KVM_RUN (a port I/O, MMIO or callback exit within a few exit costs) is charged at most
-	 * twice what such KVM_RUNs ran lately, plus 200 ns. The average follows the capped values,
+	 * KVM_RUN (a port I/O, MMIO, callback or interrupt window exit within a few exit costs) is
+	 * charged at most twice what such KVM_RUNs ran lately, plus 200 ns. The average follows the capped values,
 	 * so that a guest that does more between its exits gets there within a few dozen exits.
 	 * KVM host time: nanoseconds. */
 	uint64_t ran = std::min(elapsed - std::min(elapsed,overhead),max_ran);
-	if (i >= 0 && i <= 2 && kvm.last_exit_cost != 0 && elapsed < 4u * kvm.last_exit_cost) {
+	if (CPU_CycleAutoAdjust) kvm.exit_credit = 0;
+	if (i >= 0 && i != 3 && kvm.last_exit_cost != 0 && elapsed < 4u * kvm.last_exit_cost) {
+		/* With fixed cycles an emulated millisecond may have only a few microseconds for the guest,
+		 * and charging the exits that took longer than the estimate, while a quicker one took
+		 * nothing off, cost the guest most of them: it got a fraction of its cycles. So quicker
+		 * exits pay for slower ones, up to 20 us. Not at cycles=max, where the cycles follow what the
+		 * host can do. The limit 'max_ran' comes after the cost of the exit is taken off: the other way
+		 * round a guest with little left of its time slice was charged nothing for what it ran, and the
+		 * delay loops of Windows 95 took too little emulated time ("Windows protection error").
+		 * KVM host time: nanoseconds. */
+		if (!CPU_CycleAutoAdjust) {
+			const int64_t left = std::min((int64_t)elapsed - (int64_t)overhead,(int64_t)max_ran) + kvm.exit_credit;
+			kvm.exit_credit = std::max(std::min(left,(int64_t)0),(int64_t)-20000);
+			ran = (uint64_t)std::max(left,(int64_t)0);
+		}
 		const uint64_t cap = 2u * kvm.exit_guest + 200u;
 		ran = std::min(ran,cap);
 		if (ran >= kvm.exit_guest) kvm.exit_guest += (ran - kvm.exit_guest) / 16u;
 		else kvm.exit_guest -= (kvm.exit_guest - ran) / 16u;
+	}
+	/* The slice timer ended a KVM_RUN that queued writes: the way into the guest and out again (about
+	 * half of what a port I/O exit costs) was charged to the guest. With fixed cycles again, see
+	 * above. KVM host time: nanoseconds. */
+	if (!CPU_CycleAutoAdjust && r < 0 && KVM_QueuedWrites() != 0) {
+		const uint64_t cost = overhead + kvm.exit_cost[0].avg / 2u;
+		const uint64_t most = std::min(elapsed,max_ran);
+		ran = std::min(ran,most - std::min(most,cost));
 	}
 	overhead = elapsed - ran;
 
@@ -1417,6 +1542,8 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
  * passes for the host, until the adjustment follows after up to 250 ms. Linux measures its TSC with the PIT in 5 ms: it
  * saw 18 GHz on a CPU with 4 GHz. So the emulated time goes on at least as fast as the host's while the guest runs:
  * CPU_CycleMax cycles are an emulated millisecond (or less of the host's time with cycles=max 50%, for example).
+ * With fixed cycles too: a guest that only polls a port or the keyboard has little time of its own per exit, and with
+ * many cycles per millisecond an emulated second took several of the host's (12 with INT 16h and 200000 cycles).
  * KVM host time: nanoseconds, ran is KVM_RUN with the exit. */
 static void KVM_KeepUp(uint64_t mark,uint64_t ran,cpu_cycles_count_t charged) {
 	static uint64_t last = 0; /* KVM host time: nanoseconds, the end of the last KVM_RUN */
@@ -1428,10 +1555,110 @@ static void KVM_KeepUp(uint64_t mark,uint64_t ran,cpu_cycles_count_t charged) {
 	const Bits delay = (Bits)CPU_IODelayRemoved - last_delay;
 	last_delay = (Bits)CPU_IODelayRemoved;
 	if (delay > 0) charged += (cpu_cycles_count_t)delay;
-	if (!CPU_CycleAutoAdjust || CPU_CyclePercUsed <= 0) return;
+	const uint64_t perc = CPU_CycleAutoAdjust ? (uint64_t)std::max((Bits)CPU_CyclePercUsed,(Bits)0) : 100u;
+	if (perc == 0) return;
 	/* KVM host time, nanoseconds to cycles */
-	const cpu_cycles_count_t least = (cpu_cycles_count_t)(((ran + between) * (uint64_t)CPU_CycleMax) / (10000u * (uint64_t)CPU_CyclePercUsed));
-	if (charged < least) CPU_Cycles -= least - charged;
+	const cpu_cycles_count_t least = (cpu_cycles_count_t)(((ran + between) * (uint64_t)CPU_CycleMax) / (10000u * perc));
+	/* With fixed cycles the guest may use the host less than all the time. What it ran ahead of the host's time, up to
+	 * an emulated millisecond, pays for the exits first: only a guest that falls behind is charged for them. */
+	static cpu_cycles_count_t ahead = 0;
+	if (CPU_CycleAutoAdjust) ahead = 0;
+	ahead = std::min(ahead + charged - least,CPU_CycleMax);
+	if (ahead < 0) {
+		CPU_Cycles += ahead;
+		ahead = 0;
+	}
+}
+
+/* Does the guest poll a port, by the KVM_RUN that ended with 'r': the fifth read of the same port in a row or later? */
+static bool KVM_Polls(int r) {
+	static unsigned int port = 0,times = 0;
+	if (r < 0) return false; /* the slice timer, says nothing */
+	if (kvm.run->exit_reason != KVM_EXIT_IO || kvm.run->io.direction != KVM_EXIT_IO_IN) {
+		times = 0;
+		return false;
+	}
+	if (kvm.run->io.port != port) {
+		port = kvm.run->io.port;
+		times = 0;
+	}
+	return ++times >= 5u;
+}
+
+/* KVM exits for each element of a REP OUTS (it batches REP INS) and enters the guest again for the next one: about 10 us
+ * for each word, 0.2 MB/s to a network card. After a few of them the rest is done here, up to the end of the page that the
+ * instruction reads from, while there is emulated time left, which the I/O delay takes. The guest has just used that page
+ * and the port, so neither can fault. The last element is left to KVM, which ends the instruction. */
+static void KVM_RepOut(void) {
+	struct kvm_run *run = kvm.run;
+	static uint64_t last_rip = 0,last_rcx = 0;
+	static unsigned int last_port = 0,times = 0;
+	if (!kvm.sync_regs || run->io.direction != KVM_EXIT_IO_OUT || run->io.count != 1) {
+		times = 0;
+		return;
+	}
+	const uint64_t rip = run->s.regs.regs.rip,rcx = run->s.regs.regs.rcx;
+	const unsigned int port = run->io.port,size = run->io.size;
+	if (rip == last_rip && port == last_port && rcx + 1u == last_rcx) times++;
+	else times = 0;
+	last_rip = rip;
+	last_rcx = rcx;
+	last_port = port;
+	if (times < 3 || (rcx & 0xffffu) < 8u || CPU_Cycles <= 0 || KVM_InLongMode()) return;
+	times = 0;
+
+	CPU_SyncRegisters(); /* finishes this element */
+	if (kvm.failed || (reg_flags & FLAG_TF) || reg_dx != port) return;
+
+	/* is it REP OUTS, or a loop with OUT? */
+	bool rep = false,a32 = cpu.code.big,o32 = cpu.code.big;
+	SegNames seg = ds;
+	uint8_t op = 0;
+	for (uint32_t i=0;i < 15;i++) {
+		if (mem_readb_checked((PhysPt)(SegPhys(cs) + reg_eip + i),&op)) return;
+		if (op == 0xF2 || op == 0xF3) rep = true;
+		else if (op == 0x66) o32 = !cpu.code.big;
+		else if (op == 0x67) a32 = !cpu.code.big;
+		else if (op == 0x26) seg = es;
+		else if (op == 0x2E) seg = cs;
+		else if (op == 0x36) seg = ss;
+		else if (op == 0x3E) seg = ds;
+		else if (op == 0x64) seg = fs;
+		else if (op == 0x65) seg = gs;
+		else break;
+	}
+	if (!rep || (op != 0x6E && op != 0x6F) || size != (op == 0x6E ? 1u : o32 ? 4u : 2u)) return;
+
+	const uint32_t mask = a32 ? 0xffffffffu : 0xffffu;
+	const uint32_t step = (uint32_t)(cpu.direction * (int)size);
+	uint32_t index = reg_esi & mask,count = reg_ecx & mask;
+	/* the element before this one, which the guest has read */
+	const uint32_t page = (uint32_t)(SegPhys(seg) + ((index - step) & mask)) >> 12u;
+	while (count > 1 && CPU_Cycles > 0) {
+		const uint32_t lin = (uint32_t)SegPhys(seg) + index;
+		if ((lin >> 12u) != page || ((lin + size - 1u) >> 12u) != page) break;
+		if (Segs.expanddown[seg] || index > mask - (size - 1u) || index + size - 1u > SegLimit(seg)) break;
+		if (size == 1) {
+			uint8_t v;
+			if (mem_readb_checked(lin,&v)) break;
+			IO_WriteB_Checked(port,v);
+		}
+		else if (size == 2) {
+			uint16_t v;
+			if (mem_readw_checked(lin,&v)) break;
+			IO_WriteW_Checked(port,v);
+		}
+		else {
+			uint32_t v;
+			if (mem_readd_checked(lin,&v)) break;
+			IO_WriteD_Checked(port,v);
+		}
+		index = (index + step) & mask;
+		count--;
+		CPU_Cycles--;
+	}
+	reg_esi = (reg_esi & ~mask) | index;
+	reg_ecx = (reg_ecx & ~mask) | count;
 }
 
 /* Run the instruction that KVM could not emulate on the normal core, which accesses MMIO
@@ -1459,26 +1686,30 @@ static Bits KVM_EmulateOne(void) {
 	}
 	kvm.emulated++;
 	/* it is a device access (video memory or the Voodoo). KVM host time: nanoseconds */
-	kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
+	if (!kvm.emulate_dr) kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
 
 	/* one instruction, and the single step trap after it if TF is set. The normal core may
 	 * change cpudecoder (the trap decoder after a POPF that sets TF), which KVM does itself. */
 	CPU_Decoder * const old_decoder = cpudecoder;
-	const Bits old_cycles = CPU_Cycles;
 	Bits ret;
 	try {
 		if (reg_flags & FLAG_TF) {
 			ret = CPU_Core_Normal_Trap_Run();
 		}
 		else {
+			/* The rest of the time slice goes to CPU_CycleLeft meanwhile, so that the emulated time
+			 * stays right (PIC_TickIndexND()): the instruction may read a timer (HPET) */
+			const cpu_cycles_count_t rest = CPU_Cycles - 1;
+			CPU_CycleLeft += rest;
 			CPU_Cycles = 1;
 			ret = CPU_Core_Normal_Run();
-			CPU_Cycles = old_cycles - 1;
+			CPU_CycleLeft -= rest;
+			CPU_Cycles = rest;
 		}
 	}
 	catch (...) {
-		/* a guest page fault, handled by the main loop */
-		CPU_Cycles = old_cycles - 1;
+		/* a guest page fault, handled by the main loop, which also takes the rest of the time slice
+		 * from CPU_CycleLeft */
 		if (cpudecoder == &CPU_Core_Normal_Run || cpudecoder == &CPU_Core_Normal_Trap_Run)
 			cpudecoder = old_decoder;
 		throw;
@@ -1533,10 +1764,13 @@ bool CPU_Core_KVM_OnDynamicCore(void) {
 	return kvm_vga.active && kvm_vga.dyn != 0;
 }
 
-/* The guest's TSC goes on at KVM's rate (the host's) on the emulated core too */
+/* The guest's TSC goes on at KVM's rate (the host's) on the emulated core too, but with the emulated time. That comes in
+ * bursts there: some emulated milliseconds in a fraction of one of the host's, then a sleep. With the host's TSC, Linux
+ * measured 0.4 to 2 GHz against the PIT on a host with 4 GHz. */
+static int64_t KVM_HeldTSC(void);
 static bool KVM_VGA_RDTSC(int64_t &tsc) {
-	if (!kvm_vga.active || cpudecoder != &CPU_Core_KVM_Run) return false;
-	tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
+	if (!kvm.tsc_held || (!kvm_vga.active && !kvm.x87) || cpudecoder != &CPU_Core_KVM_Run) return false;
+	tsc = KVM_HeldTSC();
 	return true;
 }
 
@@ -1579,12 +1813,68 @@ static bool KVM_WriteTSC(void) {
 	return ioctl(kvm.vcpu,KVM_SET_MSRS,msrs) == 1;
 }
 
+/* what it is by the emulated time, which goes on in a HLT */
+static int64_t KVM_HeldTSC(void) {
+	static const int khz = ioctl(kvm.vcpu,KVM_GET_TSC_KHZ,0);
+	const pic_tickindex_t ms = PIC_FullIndex() - kvm.tsc_time;
+	kvm.tsc_last = std::max(kvm.tsc_last,kvm.tsc_value + ((khz > 0 && ms > 0) ? (int64_t)(ms * (pic_tickindex_t)khz) : 0));
+	return kvm.tsc_last;
+}
+
+static void KVM_StartTSC(void) {
+	kvm.tsc_offset = KVM_HeldTSC() - (int64_t)__rdtsc();
+	kvm.tsc_held = false;
+	kvm.set_tsc = true;
+}
+
+/* The guest's TSC is the host's and goes on while the emulated time falls behind the host's, because the host is busy or
+ * the guest needs longer than an emulated millisecond has. Linux measured up to 11 GHz against the PIT and the ACPI timer on
+ * a CPU with 4 GHz, and its clock and waits were three times too slow. So before each KVM_RUN the guest's TSC is put where
+ * the emulated time is, if it is more than 0.2 ms off: forward as far as it takes, back only to what it was when the guest
+ * was last left, since the guest may have read it until then. Less than 20 us back is not worth the two ioctls (with
+ * each microsecond of it Windows 95 and 98 took 2 to 3% longer to start). */
+static void KVM_FollowTSC(void) {
+#ifdef KVM_VCPU_TSC_CTRL
+	static const int khz = ioctl(kvm.vcpu,KVM_GET_TSC_KHZ,0);
+	static bool usable = khz > 0;
+	if (!usable) return;
+
+	const uint64_t host = __rdtsc();
+	if (host < kvm.tsc_left) kvm.tsc_follow = false; /* the host slept and its TSC began again */
+	const double ahead = (double)((int64_t)host - kvm.tsc_back) - (double)PIC_FullIndex() * khz;
+	if (!kvm.tsc_follow) {
+		kvm.tsc_base = ahead;
+		kvm.tsc_follow = true;
+		return;
+	}
+	const double off = ahead - kvm.tsc_base;
+	if (fabs(off) <= khz * 0.2 || kvm.tsc_left == 0 || host <= kvm.tsc_left) return;
+	const int64_t back = (int64_t)std::min(off,(double)(host - kvm.tsc_left));
+	if (back >= 0 && back < khz / 50) return;
+
+	uint64_t offset = 0;
+	struct kvm_device_attr attr;
+	memset(&attr,0,sizeof(attr));
+	attr.group = KVM_VCPU_TSC_CTRL;
+	attr.attr = KVM_VCPU_TSC_OFFSET;
+	attr.addr = (uint64_t)(uintptr_t)&offset;
+	if (ioctl(kvm.vcpu,KVM_GET_DEVICE_ATTR,&attr) == 0) {
+		offset -= (uint64_t)back;
+		if (ioctl(kvm.vcpu,KVM_SET_DEVICE_ATTR,&attr) == 0) {
+			kvm.tsc_back += back;
+			return;
+		}
+	}
+	usable = false; /* a kernel before 5.16 */
+#endif
+}
+
 bool KVM_GetTSC(int64_t &tsc) {
 	bool CPU_IsHLTed(void);
 	/* also while the guest is halted, which is another decoder */
 	if ((CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder) != &CPU_Core_KVM_Run || kvm.failed) return false;
-	if (kvm_vga.active) {
-		tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
+	if (kvm.tsc_held) {
+		tsc = KVM_HeldTSC();
 		return true;
 	}
 	if (kvm.set_tsc) {
@@ -1594,10 +1884,15 @@ bool KVM_GetTSC(int64_t &tsc) {
 	return KVM_ReadTSC(tsc);
 }
 
-void KVM_SetTSC(int64_t tsc) {
-	kvm.tsc_offset = tsc - (int64_t)__rdtsc();
-	kvm.set_tsc = true;
-	if (kvm_vga.active) kvm_vga.tsc_offset = kvm.tsc_offset;
+void KVM_SetTSC(int64_t tsc,double when) {
+	kvm.tsc_held = true;
+	kvm.tsc_value = kvm.tsc_last = tsc;
+	kvm.tsc_time = (pic_tickindex_t)when;
+}
+
+void KVM_HoldTSC(void) {
+	int64_t tsc;
+	if (KVM_GetTSC(tsc)) KVM_SetTSC(tsc,(double)PIC_FullIndex());
 }
 
 /* With auto-adjusted cycles, the cycles per millisecond are KVM host time (nanoseconds) under
@@ -1620,13 +1915,14 @@ static void KVM_VGASwapCycles(cpu_cycles_count_t &save,cpu_cycles_count_t to) {
 static void KVM_VGAStart(void) {
 	CPU_SyncState();
 	if (kvm.failed || cpu_long.active) return; /* in long mode there is no core for a while of video memory */
+	/* an x87 exception that the guest has not come to wait for yet, see KVM_X87Stopped() */
+	if (!(cpu.cr0 & (CR0_NUMERICERROR|CR0_TASKSWITCH|CR0_FPUEMULATION)) && FPU_UnmaskedExceptionPending()) FPU_RaiseIRQ();
 	/* the trap flag single steps natively under KVM */
 	if (reg_flags & FLAG_TF) return;
 
-	/* the guest's TSC: KVM's, read with the host's */
-	int64_t tsc;
-	if (!KVM_GetTSC(tsc)) return;
-	kvm_vga.tsc_offset = tsc - (int64_t)__rdtsc();
+	/* the guest's TSC goes on from what it is in KVM, see KVM_VGA_RDTSC() */
+	KVM_HoldTSC();
+	if (!kvm.tsc_held) return;
 
 #if C_DYNAMIC_X86
 	if (kvm_vga.dyn == 1) CPU_Core_Dyn_X86_Cache_Init(true);
@@ -1646,7 +1942,6 @@ static void KVM_VGAStart(void) {
 	kvm_vga.reads = VGA_MemReadCount;
 	kvm_vga.voodoo = Voodoo_MemWriteCount + Voodoo_MemReadCount;
 	kvm_vga.quiet = 0;
-	kvm_vga.quiet_max = 1;
 	kvm_vga.stretches++;
 }
 
@@ -1727,12 +2022,11 @@ static Bits KVM_VGARun(void) {
 		uint64_t work = period;
 		if (CPU_CycleAutoAdjust && cost * 100u >= period)
 			work = std::min(period,cost + (uint64_t)((now - kvm_vga.check) * (double)CPU_CycleMax * 0.5));
-		/* a Glide program writes a frame's triangles at once and may then compute the next frame
-		 * for longer than a period: not back to KVM between two frames */
-		if (voodoo != 0) kvm_vga.quiet_max = kvm_vga_voodoo_quiet;
+		/* a program draws a frame at once (a Glide program its triangles) and may then compute the
+		 * next one or wait for longer than a period: not back to KVM between two frames */
 		if (cost * 100u < work * kvm_vga_stay_percent) kvm_vga.quiet++;
 		else kvm_vga.quiet = 0;
-		if (kvm_vga.quiet >= kvm_vga.quiet_max) {
+		if (kvm_vga.quiet >= kvm_vga_quiet) {
 			KVM_VGAEnd();
 		}
 		else {
@@ -1748,23 +2042,138 @@ static Bits KVM_VGARun(void) {
 /* After a run under KVM: switch to the emulated core when video memory exits took a large share
  * of the guest's time */
 static void KVM_VGACheck(void) {
-	if (kvm_vga.core == NULL || kvm.failed || kvm_vga.win_ns < kvm_vga_window_ns) return;
+	if (kvm_vga.core == NULL || kvm.failed || kvm.x87 || kvm_vga.win_ns < kvm_vga_window_ns) return;
 	if (!KVM_InLongMode() && kvm_vga.vga_ns * 100u >= kvm_vga.win_ns * kvm_vga_switch_percent) KVM_VGAStart();
 	kvm_vga.win_ns = 0;
 	kvm_vga.vga_ns = 0;
+}
+
+/* An x87 exception that the guest has not masked, without CR0.NE (DOS, Windows 9x). The CPU then does
+ * not raise #MF at the next x87 instruction that waits but stops there until an interrupt comes: on a
+ * PC, IRQ 13. KVM does not tell about it. The timer's signal ends KVM_RUN and the guest stops at the
+ * same instruction again, for ever. That is an AMD host; on an Intel host see kvm_dnow. */
+static bool KVM_X87Stopped(void) {
+	if (KVM_InLongMode()) return false;
+	/* it is still where the time slice before this one ended: reading the FPU state each time takes
+	 * about a microsecond */
+	if (kvm.sync_regs) {
+		const uint64_t rip = kvm.run->s.regs.regs.rip,last = kvm.x87_rip;
+		kvm.x87_rip = rip;
+		if (rip != last) return false;
+	}
+	struct kvm_sregs sr;
+	if (kvm.sync_regs) sr.cr0 = kvm.run->s.regs.sregs.cr0;
+	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&sr) < 0) return false;
+	/* with CR0.TS it may be another program's */
+	if (sr.cr0 & (CR0_NUMERICERROR|CR0_TASKSWITCH|CR0_FPUEMULATION)) return false;
+	struct kvm_xsave x;
+	if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
+	const uint32_t cw = x.region[0] & 0xffffu,sw = x.region[0] >> 16u;
+	return (sw & 0x80u) != 0 && (sw & ~cw & 0x3fu) != 0;
+}
+
+/* IRQ 13 for it, and the normal core runs the guest until the exception is dealt with: the handler
+ * writes to port F0h, from where on the CPU ignores the exception until FNCLEX, FNINIT or FNSAVE.
+ * KVM has nothing for that. */
+static bool kvm_dnow_watch_gp = false; /* an exception came: the next one may do it in ring 0, see kvm_dnow */
+static void KVM_X87Start(void) {
+	CPU_SyncState();
+	if (kvm.failed || cpu_long.active) return;
+	KVM_HoldTSC();
+	if (!kvm.tsc_held) return;
+	CPU_RDTSCHook = KVM_VGA_RDTSC;
+	kvm.x87 = true;
+	kvm.x87_ts = -1;
+	kvm.x87s++;
+	kvm_dnow_watch_gp = true;
+	FPU_RaiseIRQ();
+}
+
+static void KVM_X87End(void) {
+	kvm.x87 = false;
+	CPU_RDTSCHook = NULL;
+}
+
+static Bits KVM_X87Run(void) {
+	const auto fix_decoder = []() {
+		/* a POPF or IRET that sets TF, see KVM_EmulateOne() */
+		if (cpudecoder == &CPU_Core_Normal_Run || cpudecoder == &CPU_Core_Normal_Trap_Run)
+			cpudecoder = &CPU_Core_KVM_Run;
+	};
+	Bits ret;
+	try {
+		ret = (reg_flags & FLAG_TF) ? CPU_Core_Normal_Trap_Run() : CPU_Core_Normal_Run();
+	}
+	catch (...) {
+		/* a guest page fault, handled by the main loop */
+		fix_decoder();
+		throw;
+	}
+	fix_decoder();
+
+	/* Windows 98 sets CR0.TS in its IRQ 13 handler, and raises the exception at the #NM of the
+	 * program's next x87 instruction. If none comes for a while another program runs. */
+	const pic_tickindex_t now = PIC_FullIndex();
+	if (!(cpu.cr0 & CR0_TASKSWITCH)) kvm.x87_ts = -1;
+	else if (kvm.x87_ts < 0) kvm.x87_ts = now;
+	if (cpu_long.active || (cpu.cr0 & CR0_NUMERICERROR) || !FPU_UnmaskedExceptionPending() ||
+		(kvm.x87_ts >= 0 && now - kvm.x87_ts >= 1.0)) KVM_X87End();
+	return ret;
 }
 
 bool KVM_CoreInUse(void) {
 	return cpudecoder == &CPU_Core_KVM_Run && !kvm.failed;
 }
 
+/* With few cycles an emulated millisecond is only a few microseconds of the guest's time (KVM host
+ * time: 20000 nanoseconds at 20000 cycles), and going into the guest or a short delay on the host can
+ * take all of it. Then the next timer interrupt waits already when the guest leaves the handler of the
+ * last one, and the program gets nothing done in between. Cosmo's Cosmic Adventure waits for one value
+ * of its tick counter, missed it and hung. So before an IRQ is delivered the guest runs a few
+ * instructions on the normal core, whatever the host does.
+ * Only once for each IRQ: Windows 98 waits for the timer in a loop that enables interrupts for an
+ * instant (STI, NOP, CLI), and those instructions always ended with interrupts disabled. */
+static Bits KVM_RunFirst(void) {
+	kvm.run_first = false;
+	CPU_SyncState();
+	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+	if (!(reg_flags & FLAG_IF) || (reg_flags & FLAG_TF) || cpu_long.active) return CBRET_NONE;
+
+	/* the normal core may change cpudecoder, see KVM_EmulateOne() */
+	CPU_Decoder * const old_decoder = cpudecoder;
+	/* The rest of the time slice (negative if it is shorter) goes to CPU_CycleLeft meanwhile, so that
+	 * the emulated time stays right (PIC_TickIndexND()): the guest may read a timer */
+	const cpu_cycles_count_t rest = CPU_Cycles - kvm_first_cycles;
+	const auto done = [&](void) {
+		CPU_CycleLeft -= rest;
+		CPU_Cycles += rest;
+		if (cpudecoder == &CPU_Core_Normal_Run || cpudecoder == &CPU_Core_Normal_Trap_Run) cpudecoder = old_decoder;
+	};
+	Bits ret;
+	CPU_CycleLeft += rest;
+	CPU_Cycles = kvm_first_cycles;
+	try {
+		ret = CPU_Core_Normal_Run();
+	}
+	catch (...) {
+		/* a guest page fault, handled by the main loop */
+		done();
+		throw;
+	}
+	done();
+	kvm.ran_first = !(reg_flags & FLAG_IF); /* otherwise the IRQ is delivered now */
+	return ret;
+}
+
 Bits CPU_Core_KVM_Run(void) {
 	if (kvm_vga.active) return KVM_VGARun();
+	if (kvm.x87) return KVM_X87Run();
+	if (kvm.run_first) return KVM_RunFirst();
 	Bits r = KVM_Run();
 	KVM_ShadowStore(); /* what the guest wrote to mode 13h memory, for DOSBox-X */
-	if (kvm.emulate_one) {
-		kvm.emulate_one = false;
+	if (kvm.emulate_one || kvm.emulate_dr) {
 		if (r == CBRET_NONE) r = KVM_EmulateOne();
+		kvm.emulate_one = kvm.emulate_dr = false;
 	}
 	if (r == CBRET_NONE) KVM_VGACheck();
 	/* The slice timer stays armed: the core is mostly called again within microseconds (a
@@ -1803,17 +2212,32 @@ static uint64_t KVM_MaskedIRQBudget(uint64_t budget) {
  * runs the instruction on the normal core, and what follows it for as long as there are more of them.
  *
  * The guest does not see the breakpoints, its own debug registers are kept apart by KVM. Its own breakpoints take
- * precedence, and work as long as they are here: DOSBox-X looks for changes of DR7 at the end of a time slice.
+ * precedence. KVM does not use them while DOSBox-X has some, so they are set together with these: DR7.GD makes KVM exit when
+ * the guest uses a debug register, and the instruction is run by DOSBox-X.
  *
  * The handler's address comes from the interrupt table. That is looked up before each KVM_RUN, so a guest that loads
  * another one and runs a 3DNow! instruction with no exit in between (at most a millisecond) gets the #UD. The last
- * addresses are remembered, for DOS extenders that switch between real and protected mode. */
+ * addresses are remembered, for DOS extenders that switch between real and protected mode.
+ *
+ * In long mode it is the same with the 64-bit interrupt table and the 64-bit core (core_long.cpp).
+ *
+ * x87 exceptions without CR0.NE on an Intel host are found in the same way: VMX keeps CR0.NE set for the CPU whatever the
+ * guest has there, so the guest gets #MF (INT 10h, the video BIOS in DOS) instead of stopping at the instruction until
+ * IRQ 13 comes. DOSBox-X returns from it and goes on as KVM_X87Stopped() would. Windows 9x has a gate to ring 3 there, for
+ * INT 10h. From ring 0 and V86 mode the CPU cannot use that one for an exception, which becomes #GP. The breakpoint on the
+ * #GP handler is there only while the guest has unmasked x87 exceptions (looked up at the end of a time slice), because
+ * V86 mode causes many #GP. */
 static struct {
-	bool		active = false;
+	bool		dnow = false;		/* 3DNow! has to be emulated */
+	bool		x87 = false;		/* an Intel host */
+	bool		active = false;		/* there are breakpoints now */
 	bool		check_all = true;	/* look everything up again: at the end of a time slice */
 	struct Handler {
-		LinearPt	addr = 0;	/* 0: free */
+		uint8_t		vector = 0;
+		uint64_t	addr = 0;	/* linear, 0: free */
 		bool		use32 = false;	/* the gate pushes 32 bits */
+		uint16_t	sel = 0;	/* protected mode: the segment of the handler, */
+		bool		ring3 = false;	/* and it is not ring 0 */
 		uint32_t	used = 0;	/* when it was looked up last */
 		int		reg = -1;	/* debug register */
 	} handler[4];
@@ -1821,19 +2245,33 @@ static struct {
 	uint32_t	guest_dr7 = 0;		/* the guest's breakpoints */
 	/* what the last lookup was made from */
 	uint64_t	idt_base = 0,cr0 = 0,cr3 = 0;
-	PhysPt		gate = 0;		/* the address of the table entry, 0: none */
-	uint64_t	entry = 0;
+	struct Gate {
+		uint8_t		vector;
+		bool		wanted;
+		PhysPt64	at,at_high;	/* the address of the table entry, 0: none; long mode: of its second half */
+		uint64_t	entry,entry_high;
+	} gate[3] = {{EXCEPTION_UD,false,0,0,0,0},{EXCEPTION_MF,false,0,0,0,0},{EXCEPTION_GP,false,0,0,0,0}};
+	unsigned int	unmasked = 0;		/* time slices for which to watch #GP */
+	bool		long_mode = false;	/* all this is for long mode */
+	uint64_t	int10_return = 0;	/* see KVM_X87Undo() */
+	bool		set_again = false;	/* the breakpoints: the CPU clears DR7.GD with the exception */
 
 	void reset(void) {
 		for (auto &h : handler) h = Handler();
 		guest_dr7 = 0;
-		gate = 0;
+		for (auto &g : gate) g.at = 0;
+		int10_return = 0;
 		check_all = true;
 	}
 } kvm_dnow;
 
+static uint64_t KVM_ReadRAM8(const PhysPt64 addr) {
+	if ((addr >> 32u) != 0) return (uint64_t)physdev_readd(addr) | ((uint64_t)physdev_readd(addr + 4u) << 32u);
+	return (uint64_t)phys_readd((PhysPt)addr) | ((uint64_t)phys_readd((PhysPt)addr + 4u) << 32u);
+}
+
 /* 8 bytes of guest RAM by linear address, with the vCPU's page tables. false: not present, or no RAM */
-static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt &phys,uint64_t &value) {
+static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt64 &phys,uint64_t &value) {
 	uint64_t pa = lin;
 	if ((lin & 0xFFFu) > 0xFF8u) return false; /* tables are aligned, this does not happen */
 	if (paging) {
@@ -1845,9 +2283,10 @@ static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt &phys,ui
 	}
 	if (!MEM_A20_Enabled()) pa &= ~(uint64_t)0x100000u;
 	if (pa == 0 && paging) return false;
-	if (pa + 8u > ((uint64_t)MEM_TotalPages() << 12u)) return false;
-	phys = (PhysPt)pa;
-	value = (uint64_t)phys_readd(phys) | ((uint64_t)phys_readd(phys + 4u) << 32u);
+	const uint64_t from = (pa >> 32u) != 0 ? (uint64_t)1u << 32u : 0; /* RAM is also above 4 GB */
+	if (pa - from + 8u > ((uint64_t)(from ? MEM_TotalPagesAt4GB() : MEM_TotalPages()) << 12u)) return false;
+	phys = pa;
+	value = KVM_ReadRAM8(pa);
 	return true;
 }
 
@@ -1865,10 +2304,11 @@ static bool KVM_DnowSetBreakpoints(void) {
 	memset(&dbg,0,sizeof(dbg));
 	dbg.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP | KVM_GUESTDBG_USE_HW_BP;
 
-	uint64_t dr7 = 0x400;
+	uint64_t dr7 = 0x2400; /* GD */
 	bool busy[4];
 	struct kvm_debugregs d;
-	if ((kvm_dnow.guest_dr7 & 0xFFu) != 0 && ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
+	if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
+	kvm_dnow.guest_dr7 = (uint32_t)d.dr7;
 	for (unsigned int i=0;i < 4;i++) {
 		busy[i] = (kvm_dnow.guest_dr7 & (3u << (i * 2u))) != 0;
 		if (busy[i]) {
@@ -1895,17 +2335,72 @@ static bool KVM_DnowSetBreakpoints(void) {
 	return ioctl(kvm.vcpu,KVM_SET_GUEST_DEBUG,&dbg) >= 0;
 }
 
-/* before each KVM_RUN: find the guest's #UD handler */
-static bool KVM_DnowUpdate(void) {
-	if (KVM_InLongMode()) {
-		/* not emulated in long mode, where nothing uses these instructions: the guest gets the #UD */
-		if (kvm.plain_debug) return true;
-		kvm.plain_debug = true;
-		return KVM_SetDebug(false);
+/* Look up the handler of one exception. again: the table may be another one. true: the breakpoints have to change */
+static bool KVM_DnowFindHandler(decltype(kvm_dnow.gate[0]) &g,const struct kvm_sregs *sr,const bool again) {
+	const bool long_mode = kvm_dnow.long_mode;
+	const bool pmode = (sr->cr0 & 1u) != 0,paging = (sr->cr0 & CR0_PAGING) != 0;
+	uint64_t entry = 0,high = 0;
+	const uint64_t at = sr->idt.base + g.vector * (long_mode ? 16u : pmode ? 8u : 4u);
+	if (again) {
+		if (!KVM_ReadLinear8(at,paging,g.at,entry) ||
+			(long_mode && !KVM_ReadLinear8(at + 8u,paging,g.at_high,high))) g.at = 0;
 	}
-	if (kvm.plain_debug) {
-		kvm.plain_debug = false;
+	else if (g.at != 0) {
+		entry = KVM_ReadRAM8(g.at);
+		if (long_mode) high = KVM_ReadRAM8(g.at_high);
+		if (entry == g.entry && high == g.entry_high) return false;
+	}
+	if (g.at == 0) return false;
+	g.entry = entry;
+	g.entry_high = high;
+
+	uint64_t addr = 0;
+	bool use32 = false,ring3 = false;
+	uint16_t cs_sel = 0;
+	if (!pmode) addr = (LinearPt)((((entry >> 16u) & 0xFFFFu) << 4u) + (entry & 0xFFFFu));
+	else {
+		/* a present interrupt or trap gate */
+		const uint32_t type = (uint32_t)(entry >> 40u) & 0x97u,sel = (uint32_t)(entry >> 16u) & 0xFFFFu;
+		if (type != 0x86u && type != 0x87u) return false;
+		use32 = ((entry >> 43u) & 1u) != 0;
+		PhysPt64 p;
+		uint64_t desc;
+		if (long_mode) addr = (entry & 0xFFFFu) | ((entry >> 32u) & 0xFFFF0000u) | (high << 32u); /* the segment has no base */
+		else if (!KVM_ReadLinear8(((sel & 4u) ? sr->ldt.base : sr->gdt.base) + (sel & 0xFFF8u),paging,p,desc))
+			return false;
+		else {
+			cs_sel = (uint16_t)sel;
+			ring3 = ((desc >> 45u) & 3u) != 0;
+			addr = ((desc >> 16u) & 0xFFFFFFu) | ((desc >> 32u) & 0xFF000000u);
+			addr = (LinearPt)(addr + ((entry & 0xFFFFu) | (use32 ? ((entry >> 32u) & 0xFFFF0000u) : 0u)));
+		}
+	}
+	if (addr == 0) return false;
+
+	auto *slot = &kvm_dnow.handler[0];
+	for (auto &h : kvm_dnow.handler) {
+		if (h.addr == addr && h.vector == g.vector) { slot = &h; break; }
+		if ((int32_t)(h.used - slot->used) < 0) slot = &h;
+	}
+	slot->used = ++kvm_dnow.clock;
+	const bool changed = slot->addr != addr || slot->vector != g.vector || slot->reg < 0;
+	slot->addr = addr;
+	slot->vector = g.vector;
+	slot->use32 = use32;
+	slot->sel = cs_sel;
+	slot->ring3 = ring3;
+	return changed;
+}
+
+/* before each KVM_RUN: find the guest's handlers */
+static bool KVM_DnowUpdate(void) {
+	const bool long_mode = KVM_InLongMode();
+	bool changed = kvm_dnow.set_again;
+	kvm_dnow.set_again = false;
+	if (long_mode != kvm_dnow.long_mode) {
 		kvm_dnow.reset();
+		kvm_dnow.long_mode = long_mode;
+		changed = true;
 	}
 
 	struct kvm_sregs own;
@@ -1913,10 +2408,42 @@ static bool KVM_DnowUpdate(void) {
 	if (kvm.sync_regs) sr = &kvm.run->s.regs.sregs;
 	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&own) < 0) return false;
 
-	bool changed = false;
-	const bool slice_end = kvm_dnow.check_all;
-	if (slice_end) {
+	const bool want_x87 = kvm_dnow.x87 && !long_mode && !(sr->cr0 & CR0_NUMERICERROR);
+	bool want_gp = false;
+	if (kvm_dnow_watch_gp) kvm_dnow.unmasked = 1000;
+	kvm_dnow_watch_gp = false;
+	/* Windows switches between two interrupt tables, and in one of them it is a ring 0 gate: any that was found counts */
+	bool ring3 = false;
+	for (const auto &h : kvm_dnow.handler) if (h.addr != 0 && h.vector == EXCEPTION_MF && h.ring3) ring3 = true;
+	if (want_x87 && (sr->cr0 & 1u) && ring3) {
+		if (kvm_dnow.check_all) {
+			struct kvm_xsave x;
+			if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
+			if ((x.region[0] & 0x3Fu) != 0x3Fu) kvm_dnow.unmasked = 1000; /* Windows switches between programs */
+			else if (kvm_dnow.unmasked != 0) kvm_dnow.unmasked--;
+		}
+		want_gp = kvm_dnow.unmasked != 0;
+	}
+	bool again = false;
+	const bool want[3] = {kvm_dnow.dnow,want_x87,want_gp};
+	for (unsigned int i=0;i < 3;i++) {
+		auto &g = kvm_dnow.gate[i];
+		if (g.wanted == want[i]) continue;
+		g.wanted = want[i];
+		for (auto &h : kvm_dnow.handler)
+			if (h.vector == g.vector && !g.wanted) h.addr = 0;
+		changed = again = true;
+	}
+	if (!kvm_dnow.dnow && !want_x87) {
+		if (!kvm_dnow.active) return true;
+		kvm_dnow.active = false;
+		return KVM_SetDebug(false);
+	}
+	if (!kvm_dnow.active) kvm_dnow.active = changed = again = true;
+
+	if (kvm_dnow.check_all || again) {
 		kvm_dnow.check_all = false;
+		again = true;
 		struct kvm_debugregs d;
 		if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
 		/* with a breakpoint set also always, its address may be another one */
@@ -1925,89 +2452,131 @@ static bool KVM_DnowUpdate(void) {
 			changed = true;
 		}
 	}
-
-	const bool pmode = (sr->cr0 & 1u) != 0,paging = (sr->cr0 & CR0_PAGING) != 0;
-	uint64_t entry = 0;
-	const uint64_t at = sr->idt.base + EXCEPTION_UD * (pmode ? 8u : 4u);
-	if (slice_end || sr->idt.base != kvm_dnow.idt_base || sr->cr0 != kvm_dnow.cr0 || sr->cr3 != kvm_dnow.cr3) {
+	if (sr->idt.base != kvm_dnow.idt_base || sr->cr0 != kvm_dnow.cr0 || sr->cr3 != kvm_dnow.cr3) {
 		kvm_dnow.idt_base = sr->idt.base; kvm_dnow.cr0 = sr->cr0; kvm_dnow.cr3 = sr->cr3;
-		if (!KVM_ReadLinear8(at,paging,kvm_dnow.gate,entry)) kvm_dnow.gate = 0;
+		again = true;
 	}
-	else if (kvm_dnow.gate != 0) {
-		entry = (uint64_t)phys_readd(kvm_dnow.gate) | ((uint64_t)phys_readd(kvm_dnow.gate + 4u) << 32u);
-		if (entry == kvm_dnow.entry) return !changed || KVM_DnowSetBreakpoints();
-	}
-	if (kvm_dnow.gate == 0) return !changed || KVM_DnowSetBreakpoints();
-	kvm_dnow.entry = entry;
-
-	LinearPt addr = 0;
-	bool use32 = false;
-	if (!pmode) addr = (LinearPt)((((entry >> 16u) & 0xFFFFu) << 4u) + (entry & 0xFFFFu));
-	else {
-		/* a present interrupt or trap gate */
-		const uint32_t type = (uint32_t)(entry >> 40u) & 0x97u,sel = (uint32_t)(entry >> 16u) & 0xFFFFu;
-		if (type != 0x86u && type != 0x87u) return !changed || KVM_DnowSetBreakpoints();
-		use32 = ((entry >> 43u) & 1u) != 0;
-		PhysPt p;
-		uint64_t desc;
-		if (!KVM_ReadLinear8(((sel & 4u) ? sr->ldt.base : sr->gdt.base) + (sel & 0xFFF8u),paging,p,desc))
-			return !changed || KVM_DnowSetBreakpoints();
-		addr = (LinearPt)(((desc >> 16u) & 0xFFFFFFu) | ((desc >> 32u) & 0xFF000000u));
-		addr += (LinearPt)((entry & 0xFFFFu) | (use32 ? ((entry >> 32u) & 0xFFFF0000u) : 0u));
-	}
-	if (addr == 0) return !changed || KVM_DnowSetBreakpoints();
-
-	auto *slot = &kvm_dnow.handler[0];
-	for (auto &h : kvm_dnow.handler) {
-		if (h.addr == addr) { slot = &h; break; }
-		if ((int32_t)(h.used - slot->used) < 0) slot = &h;
-	}
-	slot->used = ++kvm_dnow.clock;
-	if (slot->addr != addr || slot->reg < 0) changed = true;
-	slot->addr = addr;
-	slot->use32 = use32;
+	for (auto &g : kvm_dnow.gate)
+		if (g.wanted && KVM_DnowFindHandler(g,sr,again)) changed = true;
 	return !changed || KVM_DnowSetBreakpoints();
 }
 
-/* At the first instruction of the guest's #UD handler: was it a 3DNow! instruction or FEMMS? */
-static bool KVM_DnowFrame(const bool use32) {
-	uint32_t f[3]; /* EIP, CS, EFLAGS */
+/* At the first instruction of an exception handler: what the CPU pushed (EIP, CS, EFLAGS), from ESP + skip, and the linear
+ * address of the instruction that the handler returns to. big: a 16-bit gate has cut off the high half of a 32-bit EIP */
+static bool KVM_ReadFrame(const bool use32,const uint32_t skip,uint32_t f[3],LinearPt &pc,bool &big) {
 	for (unsigned int i=0;i < 3;i++) {
-		const LinearPt at = (LinearPt)(SegPhys(ss) + ((reg_esp + i * (use32 ? 4u : 2u)) & cpu.stack.mask));
+		const LinearPt at = (LinearPt)(SegPhys(ss) + ((reg_esp + skip + i * (use32 ? 4u : 2u)) & cpu.stack.mask));
 		uint16_t w = 0;
 		if (use32 ? mem_readd_checked(at,&f[i]) : mem_readw_checked(at,&w)) return false;
 		if (!use32) f[i] = w;
 	}
 	f[1] &= 0xFFFFu;
 
-	LinearPt pc = (LinearPt)f[1] << 4u;
+	big = false;
+	pc = (LinearPt)f[1] << 4u;
 	if (cpu.pmode && !(use32 && (f[2] & FLAG_VM))) {
 		Descriptor desc;
 		if (!cpu.gdt.GetDescriptor(f[1],desc)) return false;
 		pc = (LinearPt)desc.GetBase();
+		big = !use32 && desc.Big() != 0;
 	}
 	pc += f[0];
+	return true;
+}
+
+/* the opcode after the prefixes, and the byte after it */
+static bool KVM_ReadOpcode(LinearPt pc,uint8_t &op,uint8_t &next) {
 	for (unsigned int i=0;i < 14;i++) {
-		uint8_t b = 0;
-		if (mem_readb_checked(pc + i,&b)) return false;
-		switch (b) {
+		if (mem_readb_checked(pc + i,&op)) return false;
+		switch (op) {
 			case 0x26: case 0x2E: case 0x36: case 0x3E: case 0x64: case 0x65: case 0x66: case 0x67: case 0xF2: case 0xF3:
 				continue;
-			case 0x0F:
-				if (mem_readb_checked(pc + i + 1u,&b)) return false;
-				return b == 0x0E || b == 0x0F;
+			case 0x0F: case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF:
+				return !mem_readb_checked(pc + i + 1u,&next);
 			default:
-				return false;
+				next = 0;
+				return true;
 		}
 	}
 	return false;
 }
 
-/* Run the guest on the normal core until there was no 3DNow! instruction for a while: an exit for each of them takes as
+/* At the first instruction of the guest's #UD handler: was it a 3DNow! instruction or FEMMS? */
+static bool KVM_DnowFrame(const bool use32) {
+	uint32_t f[3];
+	LinearPt pc;
+	bool big;
+	uint8_t op = 0,next = 0;
+	return KVM_ReadFrame(use32,0,f,pc,big) && KVM_ReadOpcode(pc,op,next) && op == 0x0F && (next == 0x0E || next == 0x0F);
+}
+
+/* an x87 or MMX instruction that waits for exceptions, or FWAIT */
+static bool KVM_X87Waits(const LinearPt pc) {
+	uint8_t op = 0,next = 0;
+	if (!KVM_ReadOpcode(pc,op,next)) return false;
+	const unsigned int reg = (next >> 3u) & 7u;
+	switch (op) {
+		case 0x9B: case 0x0F: case 0xD8: case 0xDA: case 0xDC: case 0xDE: return true;
+		case 0xD9: return next >= 0xC0 || reg < 6u;		/* not FNSTENV and FNSTCW */
+		case 0xDB: return next < 0xE0 || next > 0xE4;	/* not FNENI, FNDISI, FNCLEX, FNINIT and FNSETPM */
+		case 0xDD: return next >= 0xC0 || reg < 6u;		/* not FNSAVE and FNSTSW */
+		case 0xDF: return next != 0xE0;			/* not FNSTSW AX */
+		default: return false;
+	}
+}
+
+/* At the first instruction of the guest's #MF handler, without CR0.NE: if it was an x87 exception and not INT 10h, go back
+ * to the instruction that has stopped. The same for the #GP handler, if the CPU could not use the gate for #MF. */
+static bool KVM_X87Undo(const uint8_t vector,const bool use32) {
+	if ((cpu.cr0 & (CR0_NUMERICERROR|CR0_TASKSWITCH|CR0_FPUEMULATION)) || !FPU_UnmaskedExceptionPending()) return false;
+	const uint32_t skip = vector == EXCEPTION_GP ? (use32 ? 4u : 2u) : 0u;
+	uint32_t f[3];
+	LinearPt pc;
+	bool big;
+	if (!KVM_ReadFrame(use32,skip,f,pc,big)) return false;
+	uint32_t high = 0;
+	if (skip != 0) {
+		uint16_t code = 0;
+		if (big || mem_readw_checked((LinearPt)(SegPhys(ss) + (reg_esp & cpu.stack.mask)),&code)) return false;
+		bool found = false;
+		for (const auto &h : kvm_dnow.handler)
+			if (h.addr != 0 && h.vector == EXCEPTION_MF && h.ring3 && code == ((h.sel & 0xFFFCu) | 1u)) found = true;
+		if (!found || !KVM_X87Waits(pc)) return false;
+	}
+	else {
+		if (big) {
+			/* the high half of EIP: near the instruction that had the exception */
+			struct kvm_xsave x;
+			if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
+			const uint32_t fip = x.region[2];
+			high = fip & 0xFFFF0000u;
+			if (f[0] < (fip & 0xFFFFu) && (fip & 0xFFFFu) - f[0] > 0x8000u) high += 0x10000u;
+			else if (f[0] > (fip & 0xFFFFu) && f[0] - (fip & 0xFFFFu) > 0x8000u) high -= 0x10000u;
+			pc += high;
+		}
+		if (!KVM_X87Waits(pc)) return false;
+		/* INT 10h with an x87 instruction after it: the first time it is the INT, then the exception */
+		uint8_t b[2] = {0,0};
+		if (!mem_readb_checked(pc - 2u,&b[0]) && !mem_readb_checked(pc - 1u,&b[1]) && b[0] == 0xCD && b[1] == 0x10 &&
+			kvm_dnow.int10_return != pc) {
+			kvm_dnow.int10_return = pc;
+			return false;
+		}
+		kvm_dnow.int10_return = 0;
+	}
+	reg_esp = (reg_esp & cpu.stack.notmask) | ((reg_esp + skip) & cpu.stack.mask);
+	CPU_IRET(use32,reg_eip);
+	reg_eip |= high;
+	reg_flags |= f[2] & FLAG_IF; /* IRET leaves it alone if the handler has no right to it */
+	return true;
+}
+
+/* Run the guest on the normal core (in long mode the 64-bit core) until there was no 3DNow! instruction for a while: an exit for each of them takes as
  * long as some hundred instructions there */
 static Bits KVM_DnowRun(void) {
 	/* only the one instruction if the guest has breakpoints: those are the vCPU's */
 	const bool one = (cpu.drx[7] & 0xFFu) != 0;
+	const bool long_mode = KVM_InLongMode();
 	const cpu_cycles_count_t chunk = one ? 1 : 400;
 	CPU_Decoder * const old_decoder = cpudecoder;
 	const uint64_t start = PIC_HostTimeNow(); /* KVM host time: nanoseconds */
@@ -2030,15 +2599,16 @@ static Bits KVM_DnowRun(void) {
 			const uint32_t count = AMD3DNow_Count;
 			CPU_CycleLeft = (cpu_cycles_count_t)(left - chunk);
 			CPU_Cycles = chunk;
-			if (reg_flags & FLAG_TF) {
+			if ((reg_flags & FLAG_TF) && !long_mode) {
 				ret = CPU_Core_Normal_Trap_Run();
 				break;
 			}
-			ret = CPU_Core_Normal_Run();
+			ret = long_mode ? CPU_LongRun() : CPU_Core_Normal_Run();
 			const Bits now = (Bits)CPU_CycleLeft + (Bits)CPU_Cycles;
 			const bool all = now <= left - chunk; /* not stopped early, for an event or an interrupt */
 			left = now;
-			if (one || ret != CBRET_NONE || !all || left <= 0 || cpudecoder != old_decoder || AMD3DNow_Count == count) break;
+			if (one || ret != CBRET_NONE || !all || left <= 0 || cpudecoder != old_decoder || AMD3DNow_Count == count ||
+				KVM_InLongMode() != long_mode) break;
 		}
 	}
 	catch (...) {
@@ -2094,7 +2664,7 @@ static bool KVM_LongException(const uint8_t nr) {
 	return true;
 }
 
-/* #DB: a breakpoint on the guest's #UD handler, or something of the guest's own */
+/* #DB: a breakpoint on a handler of the guest (kvm_dnow), or something of the guest's own */
 static Bits KVM_HandleDebug(void) {
 	const uint32_t dr6 = (uint32_t)kvm.run->debug.arch.dr6;
 	CPU_SyncState();
@@ -2105,7 +2675,13 @@ static Bits KVM_HandleDebug(void) {
 	for (const auto &h : kvm_dnow.handler) {
 		if (h.reg < 0 || h.addr != pc || !(dr6 & (1u << (unsigned int)h.reg))) continue;
 		own |= 1u << (unsigned int)h.reg;
-		if (KVM_DnowFrame(h.use32)) {
+		if (h.vector != EXCEPTION_UD) {
+			if (KVM_X87Undo(h.vector,h.use32)) {
+				KVM_X87Start();
+				return CBRET_NONE;
+			}
+		}
+		else if (KVM_DnowFrame(h.use32)) {
 			kvm.emulated++;
 			CPU_IRET(h.use32,reg_eip);
 			const Bits ret = KVM_DnowRun();
@@ -2125,6 +2701,29 @@ static Bits KVM_HandleDebug(void) {
 	return CBRET_NONE;
 }
 
+/* The same in long mode, for a breakpoint of DOSBox-X */
+static Bits KVM_HandleLongDebug(void) {
+	CPU_SyncState();
+	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+	if (!KVM_InLongMode()) return CBRET_NONE;
+
+	const auto at_handler = [](void) {
+		if (!kvm_dnow.long_mode) return false; /* the breakpoints are from before the guest entered long mode */
+		for (const auto &h : kvm_dnow.handler)
+			if (h.reg >= 0 && h.addr == cpu_long.rip) return true;
+		return false;
+	};
+	Bits ret = CBRET_NONE;
+	if (at_handler() && CPU_LongUndo3DNow()) {
+		kvm.emulated++;
+		ret = KVM_DnowRun();
+		if (!KVM_InLongMode() || !at_handler()) return ret;
+		/* it was a #UD after all (CR0.EM is set): not again */
+	}
+	cpu_long.rflags |= FLAG_RF; /* go on in the handler */
+	return ret;
+}
+
 /* The enable bit of the APIC base MSR: KVM shows a local APIC in CPUID if it is set. The APIC itself is DOSBox-X's (apic.cpp) */
 static bool KVM_PutAPICBase(void) {
 	const uint64_t base = APIC_GetBase();
@@ -2141,6 +2740,7 @@ static bool KVM_PutAPICBase(void) {
 }
 
 static Bits KVM_Run(void) {
+	if (kvm.tsc_held && !kvm.failed) KVM_StartTSC();
 #if C_DEBUG
 	/* Stopped in the debugger, or the debugger needs to see every instruction (heavy debugging
 	 * breakpoints, interrupt breakpoints, CPU logging): use the emulated core. This can change
@@ -2185,8 +2785,8 @@ static Bits KVM_Run(void) {
 			if (!KVM_FlushGuestTLB())
 				return KVM_Fail(std::string("cannot flush the guest's TLB: ") + strerror(errno));
 		}
-		if (kvm_dnow.active && !KVM_DnowUpdate())
-			return KVM_Fail(std::string("cannot set the breakpoints for the 3DNow! emulation: ") + strerror(errno));
+		if ((kvm_dnow.dnow || kvm_dnow.x87) && !KVM_DnowUpdate())
+			return KVM_Fail(std::string("cannot set the breakpoints for the 3DNow! emulation and x87 exceptions: ") + strerror(errno));
 		if (CPU_QueuedIRQ >= 0 && run->if_flag && run->ready_for_interrupt_injection) {
 			/* long mode, see KVM_LongInterrupt(). If KVM cannot take it now, after the interrupt window opens */
 			struct kvm_interrupt irq;
@@ -2204,6 +2804,7 @@ static Bits KVM_Run(void) {
 		if (kvm.set_tsc) {
 			kvm.set_tsc = false;
 			if (!KVM_WriteTSC()) LOG_MSG("KVM: cannot set the guest's time stamp counter: %s",strerror(errno));
+			kvm.tsc_follow = false; /* from here */
 		}
 		if (!KVM_ApplyMapChanges())
 			return KVM_Fail("cannot set up the guest memory");
@@ -2230,15 +2831,18 @@ static Bits KVM_Run(void) {
 			kvm_timer.deadline = 0;
 			run->immediate_exit = 0;
 		}
+		KVM_FollowTSC();
 		KVM_TimerArm(budget);
 		const uint64_t mark = PIC_HostTimeMark(); /* KVM host time: nanoseconds */
 		const int r = ioctl(kvm.vcpu,KVM_RUN,0);
 		const int err = errno;
+		kvm.tsc_left = __rdtsc();
 		const bool new_cr8 = run->cr8 != cpu_long.cr8;
 		cpu_long.cr8 = run->cr8;
 		kvm.runs++;
 		kvm.pending = false;
 		kvm.event_in_flight = r < 0 || run->exit_reason == KVM_EXIT_INTR;
+		kvm.in_shadow = run->if_flag != 0 && run->ready_for_interrupt_injection == 0;
 		/* KVM host time: nanoseconds since PIC_HostTimeMark(), less the cost of the exit */
 		const uint64_t elapsed = PIC_HostTimeNow() - mark; /* KVM host time: nanoseconds */
 		kvm_vga.win_ns += elapsed;
@@ -2251,12 +2855,31 @@ static Bits KVM_Run(void) {
 			max_ran = std::min(elapsed,(kvm_timer.deadline > mark) ? (kvm_timer.deadline - mark) : (uint64_t)0);
 		/* The timer ends the guest's run at the budget, and the signal takes a few microseconds.
 		 * Much longer than that, and the host ran something else meanwhile (a loaded host takes
-		 * the CPU away for milliseconds), which is not the guest's time. KVM host time:
-		 * nanoseconds. */
-		max_ran = std::min(max_ran,budget + kvm_preempt_margin);
+		 * the CPU away for milliseconds), which is not the guest's time. Nor are the few
+		 * microseconds: at low cycle counts (20000: 20 us of guest time per emulated
+		 * millisecond) they were a millisecond or more, and the next timer interrupt came before
+		 * the guest had left the handler of the last one. A program that waits for one value of
+		 * its tick counter (Cosmo's Cosmic Adventure, measuring the CPU) missed it and hung. So
+		 * the budget at the most.
+		 * When the host ran something else, nobody knows how much of the budget the guest got: a
+		 * quarter then, so that it has most of its time left before the next timer interrupt. This
+		 * comes several times in a row, but no more often than KVM_RUNs end on time, or a host
+		 * whose timers are always that late would run the guest at a fraction of its speed.
+		 * KVM host time: nanoseconds. */
+		if (elapsed <= budget + kvm_preempt_margin) {
+			if (kvm.on_time < 32u) kvm.on_time++;
+		}
+		else if (kvm.on_time > 0) {
+			kvm.on_time--;
+			max_ran = std::min(max_ran,budget / 4u);
+		}
+		max_ran = std::min(max_ran,budget);
 		const uint64_t overhead = KVM_Overhead(r,elapsed,max_ran); /* KVM host time: nanoseconds */
 		const cpu_cycles_count_t charged = PIC_HostTimeAccount(overhead);
-		KVM_KeepUp(mark,std::min(elapsed,budget + kvm_preempt_margin),charged);
+		/* A guest that keeps reading one port waits for time to pass, so the time that the host ran something else counts
+		 * then (up to 20 ms, what DOSBox-X catches up with): the guest's TSC went on, and it cannot be put back to before
+		 * the guest was left. KVM host time: nanoseconds. */
+		KVM_KeepUp(mark,std::min(elapsed,KVM_Polls(r) ? (uint64_t)20000000u : (budget + kvm_preempt_margin)),charged);
 		/* for KVM_CyclesFloor(), without the time the host ran something else. KVM host time: nanoseconds */
 		kvm.ran_ns += elapsed - std::min(elapsed,overhead);
 		kvm.overhead_ns += std::min(overhead,budget + kvm_preempt_margin);
@@ -2282,6 +2905,13 @@ static Bits KVM_Run(void) {
 					run->immediate_exit = 0;
 					kvm_timer.deadline = 0;
 					kvm_timer.fired = 0;
+				}
+				if (!kvm_dnow.x87 && KVM_X87Stopped()) {
+					/* or is it a loop that does something else? */
+					CPU_SyncState();
+					if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+					if (KVM_X87Waits((LinearPt)(SegPhys(cs) + reg_eip))) KVM_X87Start();
+					return CBRET_NONE;
 				}
 				if (CPU_Cycles <= 0) break;
 				continue;
@@ -2309,6 +2939,7 @@ static Bits KVM_Run(void) {
 				kvm.io++;
 				kvm.pending = true;
 				KVM_HandleIO();
+				KVM_RepOut();
 				break;
 			case KVM_EXIT_MMIO:
 				kvm.mmio++;
@@ -2339,10 +2970,27 @@ static Bits KVM_Run(void) {
 				CPU_HLT(reg_eip);
 				return CBRET_NONE;
 			case KVM_EXIT_DEBUG:
+				if (run->debug.arch.exception == EXCEPTION_DB) kvm_dnow.set_again = true;
+				if (kvm_dnow.active && run->debug.arch.exception == EXCEPTION_DB && (run->debug.arch.dr6 & 0x2000u) != 0 &&
+					(kvm_dnow.guest_dr7 & 0x2000u) == 0) { /* MOV with a debug register */
+					kvm.emulate_dr = true;
+					kvm_dnow.check_all = true;
+					return CBRET_NONE;
+				}
 				if (KVM_InLongMode()) {
-					/* a breakpoint on the #UD handler from before the guest entered long mode: gone from now on */
-					if (run->debug.arch.exception == EXCEPTION_DB && kvm_dnow.active && !kvm.plain_debug &&
-						(run->debug.arch.dr6 & 0xE000u) == 0 && (kvm_dnow.guest_dr7 & 0xFFu) == 0) break;
+					if (run->debug.arch.exception == EXCEPTION_DB && kvm_dnow.active) {
+						/* breakpoints that the guest has not set are those on its #UD handler */
+						uint64_t own = 0;
+						for (unsigned int i=0;i < 4;i++)
+							if (!(kvm_dnow.guest_dr7 & (3u << (i * 2u)))) own |= run->debug.arch.dr6 & ((uint64_t)1u << i);
+						const uint64_t dr6 = run->debug.arch.dr6 & ~own;
+						if (own != 0 && (dr6 & 0xE00Fu) == 0) return KVM_HandleLongDebug();
+						/* by KVM it would clear DR7.GD, see KVM_DnowSetBreakpoints() */
+						CPU_SyncState();
+						if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+						if (cpu_long.active) CPU_LongDebugException((uint32_t)dr6 & 0xE00Fu);
+						return CBRET_NONE;
+					}
 #if C_DEBUG && !C_HEAVY_DEBUG
 					if (run->debug.arch.exception == 3) { /* the debugger's breakpoint? */
 						CPU_SyncState();
@@ -2433,16 +3081,16 @@ static void KVM_CoreShutdownSection(Section *sec) {
 
 void KVM_CoreShutdown(void) {
 	if (kvm_vga.active) kvm_vga.emulated_ms += PIC_FullIndex() - kvm_vga.since;
-	kvm_vga.active = false;
+	kvm_vga.active = kvm.x87 = false;
 	CPU_RDTSCHook = NULL;
 	CPU_CyclesFloorHook = NULL;
 	if (kvm.runs != 0)
-		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms); state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, queued write)",
+		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms), %llu x87 exceptions without CR0.NE; state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, interrupt window, queued write)",
 			(unsigned long long)kvm.runs,(unsigned long long)kvm.io,(unsigned long long)kvm.mmio,(unsigned long long)kvm.coalesced,(unsigned long long)kvm.callbacks,
 			(unsigned long long)kvm.int3,(unsigned long long)kvm.hlt,(unsigned long long)kvm.windows,(unsigned long long)kvm.slices,
-			(unsigned long long)kvm.emulated,(unsigned long long)kvm_vga.stretches,(double)kvm_vga.emulated_ms,(unsigned long long)kvm.puts,(unsigned long long)kvm.gets,
+			(unsigned long long)kvm.emulated,(unsigned long long)kvm_vga.stretches,(double)kvm_vga.emulated_ms,(unsigned long long)kvm.x87s,(unsigned long long)kvm.puts,(unsigned long long)kvm.gets,
 			(unsigned long long)kvm.exit_cost[0].avg,(unsigned long long)kvm.exit_cost[1].avg,(unsigned long long)kvm.exit_cost[2].avg,
-			(unsigned long long)kvm.exit_cost[3].avg,(unsigned long long)kvm.queued_write);
+			(unsigned long long)kvm.exit_cost[3].avg,(unsigned long long)kvm.exit_cost[4].avg,(unsigned long long)kvm.queued_write);
 	if (kvm.io != 0) {
 		/* the busiest ports */
 		std::string busy;
@@ -2547,7 +3195,13 @@ static uint32_t KVM_FindSupported(const struct kvm_cpuid2 *sup,uint32_t function
  * the features the host cannot provide */
 static bool KVM_SetCPUID(std::string &reason) {
 	bool CPU_HasExtendedCPUID(void);
-	kvm_dnow.active = false;
+	extern bool CPU_CPUIDForKVM;
+	kvm_dnow.dnow = false;
+	kvm_rdtscp = false;
+	{
+		uint32_t a,b,c = 0,d;
+		kvm_dnow.x87 = __get_cpuid(1,&a,&b,&c,&d) && (c & 0x20u) != 0; /* VMX */
+	}
 	std::vector<uint8_t> supbuf;
 	struct kvm_cpuid2 *sup = NULL;
 	for (uint32_t nent=64;;nent*=2) {
@@ -2569,11 +3223,12 @@ static bool KVM_SetCPUID(std::string &reason) {
 		else CPU_HasLongMode = true;
 	}
 
-	kvm_dnow.active = CPU_Has3DNow() && !(KVM_FindSupported(sup,0x80000001u,3) & 0x80000000u);
+	kvm_dnow.dnow = CPU_Has3DNow() && !(KVM_FindSupported(sup,0x80000001u,3) & 0x80000000u);
 
 	std::vector<struct kvm_cpuid_entry2> entries;
 	const uint32_t save_eax = reg_eax,save_ebx = reg_ebx,save_ecx = reg_ecx,save_edx = reg_edx;
 
+	CPU_CPUIDForKVM = true;
 	reg_eax = 0; reg_ecx = 0;
 	if (CPU_CPUID()) {
 		const uint32_t max_leaf = reg_eax;
@@ -2600,6 +3255,22 @@ static bool KVM_SetCPUID(std::string &reason) {
 				e.edx &= sup_edx;
 				e.ecx &= sup_ecx;
 			}
+			if (leaf == 0x80000001u && CPU_IsCoreI7()) {
+				if (!(KVM_FindSupported(sup,leaf,3) & 0x08000000u)) e.edx &= ~0x08000000u;
+				kvm_rdtscp = (e.edx & 0x08000000u) != 0;
+				e.ecx &= KVM_FindSupported(sup,leaf,2);
+			}
+			if (CPU_IsCoreI7() && (leaf == 4 || leaf == 0xB)) { /* with ECX: the last entry is an empty one */
+				for (uint32_t n=0;;n++) {
+					reg_eax = leaf; reg_ecx = n;
+					CPU_CPUID();
+					e.index = n; e.flags = KVM_CPUID_FLAG_SIGNIFCANT_INDEX;
+					e.eax = reg_eax; e.ebx = reg_ebx; e.ecx = reg_ecx; e.edx = reg_edx;
+					entries.push_back(e);
+					if ((leaf == 4 ? e.eax : e.ebx) == 0) break;
+				}
+				continue;
+			}
 			if (leaf == 0x80000001u && CPU_HasSYSCALL()) {
 				/* "Auth", "Hygo": others have no SYSCALL outside 64-bit mode */
 				const uint32_t vendor = KVM_FindSupported(sup,0,1);
@@ -2622,6 +3293,7 @@ static bool KVM_SetCPUID(std::string &reason) {
 		LOG_MSG("KVM: the emulated CPU type has no CPUID instruction, but under KVM CPUID still runs and returns zeros");
 	}
 
+	CPU_CPUIDForKVM = false;
 	reg_eax = save_eax; reg_ebx = save_ebx; reg_ecx = save_ecx; reg_edx = save_edx;
 
 	std::vector<uint8_t> setbuf(sizeof(struct kvm_cpuid2) + entries.size()*sizeof(struct kvm_cpuid_entry2),0);
@@ -2652,7 +3324,7 @@ static void KVM_HandleMSR(void) {
 }
 #endif
 
-/* The MSRs KVM does not know, and those of the Pentium 4, the AMD K6 and the Opteron that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
+/* The MSRs KVM does not know, and those of the Pentium 4, the AMD K6, the Opteron and the Core i7 that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
  * the same on all cores and in save states. Without this (Linux before 5.10) KVM raises #GP for what it does not know. */
 static void KVM_SetMSRFilter(void) {
 	bool CPU_CanHaveAPIC(void);
@@ -2667,12 +3339,12 @@ static void KVM_SetMSRFilter(void) {
 	if (ioctl(kvm.vm,KVM_ENABLE_CAP,&cap) < 0) return;
 
 	/* a clear bit: exit */
-	static uint8_t bitmap[0x600 / 8];
+	static uint8_t bitmap[0x700 / 8];
 	bool any = false;
 	memset(bitmap,0xFF,sizeof(bitmap));
-	for (uint32_t i=0;i < 0x600;i++) {
-		/* Opteron: all but those that the vCPU uses, so that those of the host's CPU are not there */
-		const bool k8 = CPU_IsOpteron() && i != 0x10 && (i < 0x174 || i > 0x176) && i != 0x277;
+	for (uint32_t i=0;i < 0x700;i++) {
+		/* Opteron and Core i7: all but those that the vCPU uses, so that those of the host's CPU are not there */
+		const bool k8 = CPU_Is64BitType() && i != 0x10 && (i < 0x174 || i > 0x176) && i != 0x277;
 		if (CPU_P4_OwnsMSR(i) || CPU_K6_OwnsMSR(i) || k8 || (i == 0x1B && CPU_CanHaveAPIC())) {
 			bitmap[i >> 3u] &= (uint8_t)~(1u << (i & 7u));
 			any = true;
@@ -2684,7 +3356,7 @@ static void KVM_SetMSRFilter(void) {
 	memset(&filter,0,sizeof(filter));
 	filter.flags = KVM_MSR_FILTER_DEFAULT_ALLOW;
 	filter.ranges[0].flags = KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE;
-	filter.ranges[0].nmsrs = 0x600;
+	filter.ranges[0].nmsrs = 0x700;
 	filter.ranges[0].base = 0;
 	filter.ranges[0].bitmap = bitmap;
 	static uint8_t amd_bitmap[8]; /* C0000080h-C00000BFh */
@@ -2698,7 +3370,7 @@ static void KVM_SetMSRFilter(void) {
 		filter.ranges[1].bitmap = amd_bitmap;
 	}
 	static uint8_t k8_bitmap[2][0x200 / 8]; /* C0010000h-C00101FFh, C0011000h-C00111FFh */
-	if (CPU_IsOpteron()) {
+	if (CPU_Is64BitType()) { /* AMD's, the Core i7 has none of them */
 		memset(k8_bitmap,0,sizeof(k8_bitmap));
 		for (unsigned int n=0;n < 2;n++) {
 			filter.ranges[1 + n].flags = KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE;
@@ -2714,18 +3386,18 @@ static void KVM_SetMSRFilter(void) {
 
 /* What a write queued in the coalesced MMIO ring costs: an exit that KVM handles itself, which
  * the time accounting must not charge to the guest (KVM_Overhead()). Measured once in a VM of
- * its own: real mode code writing 100 bytes one instruction at a time, then OUT, into RAM and
+ * its own: real mode code writing 80 bytes one instruction at a time, then OUT, into RAM and
  * into a coalesced MMIO zone; the difference of the shortest KVM_RUNs, per write. About 1.4 us
  * on an AMD Ryzen 9 7940HS (a string instruction's writes cost about 300 ns each). Returns 0
  * when it cannot be measured. KVM host time: nanoseconds. */
 static uint64_t KVM_MeasureQueuedWrite(int ring_page) {
-	const unsigned int writes = 100;
+	const unsigned int writes = 80; /* the ring holds 169, but Linux 6.1 sometimes takes it as full with 85 */
 	uint64_t result = 0;
 	const int vm = ioctl(kvm.dev,KVM_CREATE_VM,0);
 	if (vm < 0) return 0;
 
 	/* RAM 0-1FFFFh, the coalesced zone at 20000h; the code at 1000h:
-	 * start: XOR DI,DI; MOV CX,100; STOSB; LOOP -3; OUT 80h,AL; JMP start */
+	 * start: XOR DI,DI; MOV CX,80; STOSB; LOOP -3; OUT 80h,AL; JMP start */
 	const size_t ram_size = 0x20000;
 	void *ram = mmap(NULL,ram_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	int vcpu = -1;
@@ -2788,6 +3460,7 @@ static uint64_t KVM_MeasureQueuedWrite(int ring_page) {
 
 bool KVM_CoreInit(std::string &reason) {
 	KVM_VGAEnd();
+	if (kvm.x87) KVM_X87End();
 	KVM_VGASetup();
 	CPU_CyclesFloorHook = KVM_CyclesFloor;
 
@@ -2943,6 +3616,20 @@ bool KVM_CoreInit(std::string &reason) {
 		}
 	}
 
+	/* KVM replaces VMCALL in the guest's memory by the VMMCALL of an AMD host (or the reverse), and does nothing for
+	 * MONITOR and MWAIT even if the guest's CPUID does not have them. The emulated CPUs raise #UD for all of them. */
+#if defined(KVM_CAP_DISABLE_QUIRKS2) && defined(KVM_X86_QUIRK_FIX_HYPERCALL_INSN) && defined(KVM_X86_QUIRK_MWAIT_NEVER_UD_FAULTS)
+	const int quirks = ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_DISABLE_QUIRKS2); /* those that can be disabled */
+	if (quirks > 0) {
+		struct kvm_enable_cap cap;
+		memset(&cap,0,sizeof(cap));
+		cap.cap = KVM_CAP_DISABLE_QUIRKS2;
+		cap.args[0] = (unsigned int)quirks & (KVM_X86_QUIRK_FIX_HYPERCALL_INSN | KVM_X86_QUIRK_MWAIT_NEVER_UD_FAULTS);
+		if (cap.args[0] != 0 && ioctl(kvm.vm,KVM_ENABLE_CAP,&cap) < 0)
+			LOG_MSG("KVM: cannot turn off the replacement of VMCALL: %s",strerror(errno));
+	}
+#endif
+
 	/* An instruction that KVM cannot emulate (on MMIO) exits to DOSBox-X at any CPL, without a
 	 * #UD for the guest (see KVM_EmulateOne()) */
 	kvm.exit_on_emulation_failure = false;
@@ -2960,7 +3647,9 @@ bool KVM_CoreInit(std::string &reason) {
 
 	/* INT3 exits to DOSBox-X (callback instructions, see callback.h) */
 	kvm_dnow.reset();
-	kvm.plain_debug = false;
+	kvm_dnow.long_mode = false;
+	kvm_dnow.active = false;
+	for (auto &g : kvm_dnow.gate) g.wanted = false;
 	if (!KVM_SetDebug(false)) {
 		reason = KVM_Error("KVM_SET_GUEST_DEBUG");
 		KVM_CoreShutdown();

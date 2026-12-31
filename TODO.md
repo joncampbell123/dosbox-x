@@ -280,16 +280,16 @@ src/tools/cputest.
   - KVM: see KVM-TODO.md.
   - Changing cputype while DOSBox-X runs ends core=kvm (the kernel does not take another CPUID after the vCPU
     ran). True for all types; the vCPU would have to be created again.
-- [ ] AMD Opteron emulation, including 64-bit long mode.
+- [x] AMD Opteron emulation, including 64-bit long mode: six stages, done 2026-12-27. Open: a KVM bug on Intel hosts, below.
   - [x] Stage 1: cputype=opteron without long mode, on all cores (CPUID does not report it, EFER.LME is #GP).
   - [x] Stage 2: long mode with core=kvm (cpu_long in cpu_state.h). The state counts in cpu_long while EFER.LMA is
     set, the 32-bit registers are its low halves, for reading only. Interrupts from the PIC go into the vCPU with
     KVM_INTERRUPT (CPU_QueuedIRQ until KVM takes it), so the CPU itself uses the 64-bit IDT, the TSS and the IST.
     Linear accesses of DOSBox-X below 4 GB go through the 4-level tables (PAGING_LoadPDPTEs), PAGING_LongTranslate
     does any address. Checked with LONG.COM and Linux 6.18 (64-bit, with 32-bit programs) against QEMU.
-    Left for later stages: 3DNow! is #UD in long mode on a host without it although CPUID has it. Planar VGA
+    Left for later stages: Planar VGA
     stays on KVM in long mode.
-    Not tested: 64-bit Windows (no install medium here), an Intel host.
+    64-bit Windows Vista came later, see stage 5.
   - [x] Stage 3: an interpreter for 64-bit code, src/cpu/core_long.cpp and core_long/. It is the decoder while EFER.LMA
     is set with every core but kvm (CPU_LongCheckCore; the core of the settings comes back after that), and core=kvm uses
     it for single instructions (video memory with x87, SSE and so on) and when KVM fails. Compatibility mode runs in it
@@ -326,10 +326,65 @@ src/tools/cputest.
     (KVM_SET_VCPU_EVENTS) is forgotten without an error, and so is one on top of another interrupt. In the APIC it then
     stays in service for ever and blocks its priority and the lower ones. Linux did this in about 1 of 30 starts on a
     busy host, when it patched its code with INT3 ("Marking TSC unstable"). Test: src/tools/cputest LONG.
-  - [ ] Stage 6: dynamic core for x86-64 hosts.
-  - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
-    ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
-    more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
+  - [x] Does cputype=opteron include 3DNow! and "extended" 3DNow! (user, 2026-12-26)? Yes: the 21 instructions of the
+    K6-2, FEMMS and PREFETCH(W), and the five that came with the Athlon (PF2IW, PI2FW, PFNACC, PFPNACC, PSWAPD). CPUID
+    80000001h reports both (EDX bits 31 and 30) and the MMX extensions (bit 22). Test: 3DNOW of src/tools/cputest with
+    cputype=opteron, the same on the four emulated cores. With core=kvm on a host without 3DNow! DOSBox-X emulates them
+    too.
+  - [x] 3DNow! in long mode with core=kvm on a host without it (2026-12-26): as in 32-bit guests, by a breakpoint on the
+    guest's #UD handler, see KVM-TODO.md. Test: LONG3D of src/tools/cputest, and a program on 64-bit Linux (Ubuntu's kernel
+    6.14, 64-bit and 32-bit, with SIGILL and a debugger's hardware breakpoints).
+  - [x] Stage 6: a dynamic core for 64-bit code on x86-64 hosts (2026-12-27), src/cpu/core_long/dyn.h, dyn_emit.h and
+    dyn_translate.h. It runs in place of the interpreter with core=dynamic_x86 and dynamic_rec, and calls it for single
+    instructions that it does not translate. Eleven guest registers are always in host registers, the flags are kept
+    only if something reads them, blocks (one page, up to 48 instructions) jump to each other directly within a page and
+    through a table otherwise. SSE and SSE2 are native unless an SSE exception is unmasked. Pages with translated code
+    have the handler DynPage; a page whose code changes more than 64 times in a second is interpreted.
+    Speed, interpreter / translator / KVM in seconds: start of 64-bit Linux 25.4 / 3.0 / 0.6, sorting 1.45 / 0.07 /
+    0.03, floating point 2.72 / 0.05 / 0.02, system calls 0.83 / 0.18 / 0.01, fork 1.10 / 0.15 / 0.01.
+    Checked: LONG, LONGI, LONG3D, LONGS (new: random sequences), K8SYS and APIC equal to the interpreter and KVM; 64-bit
+    Linux with checksums of sorting, SSE2, string functions, self-modifying code, signals, fork, exec, threads, 32-bit
+    programs, 5 GB of memory; a cache of 300 KB that is full all the time; hosts where memory cannot be writable and
+    executable; save states between all cores in the middle of it; breakpoints and single steps.
+    32-bit code of compatibility mode is translated too if CS, DS, ES and SS are flat (2026-12-27); FS and GS can have a
+    base and a limit; writes with a CS prefix go to the interpreter for the #GP. Test: LONGC (random sequences in
+    32-bit code). 32-bit programs in 64-bit Linux, interpreter /
+    translator / KVM in seconds: sorting 2.03 / 0.12 / 0.04, hash 3.11 / 0.22 / 0.16, string functions 10.98 / 1.41 / 0.08,
+    the "long" test (long double and 64-bit integers) 0.78 / 0.11 / 0.01, x87 floating point 3.41 / 0.12 / 0.02.
+    x87 instructions are native too (2026-12-27) while the guest masks all exceptions: guest registers stay in the host's
+    x87 within a block, TOP is known when a block is translated and checked once in it, stack faults go to the
+    interpreter. FPTAN, FSINCOS, FXTRACT, FDECSTP, FINCSTP, FBLD, FBSTP and FNSTENV are interpreted. Popped registers are
+    not written to memory, so the contents of empty registers differ from the interpreter. Test: LONGX, which also
+    showed several differences between fpu.cpp and the CPU, now fixed. Unmasked overflow, underflow and precision
+    exceptions store the result and pop as on the CPU too (2026-12-27; tests LONGU and X87POST). #MF with CR0.NE
+    comes at the next x87 or MMX instruction that waits on all cores (2026-12-27; test X87WAIT). With CR0.NE
+    clear (DOS, Windows 98) the CPU stops at such an instruction until IRQ 13 comes (2026-12-27; test X87IRQ, and a Win32
+    program on Windows 98, whose VMCPD counts on that: it sets CR0.TS in its IRQ 13 handler and raises the exception at
+    the #NM of the instruction). On core=kvm the vCPU just stays at the instruction, so KVM_X87Stopped() looks for that at
+    the end of a time slice, and the normal core runs the guest until the exception is dealt with. Not tested: an Intel
+    host, where KVM keeps CR0.NE set for the CPU and the guest would get #MF (INT 10h) instead of IRQ 13. The BIOS
+    handler of INT 75h calls INT 2 as on a PC/AT (2026-12-27; test X87INT2). Compared with a real Pentium MMX on 2026-12-27
+    (src/tools/cputest/README.md; FCOM, FLDCW, FLDENV and FPREM fixed after that). Different there and not emulated: the
+    instructions that do not wait take a pending IRQ 13 first, FERR# also with CR0.NE set, x87 instructions without
+    an operand set the operand pointer to DS:0, and the rounding of FSIN. Hosts without the x86 FPU code do not
+    change the exponent of the result.
+    Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; MMX,
+    3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
+    at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
+    the block sets them anyway. Not tested: a Windows or macOS host.
+  - [x] Test IRQ 13 for x87 exceptions with core=kvm on an Intel host (2026-12-27, Core i7-8565U, Linux 6.1). It did not
+    work: VMX keeps CR0.NE set for the CPU, so the guest got INT 10h instead of IRQ 13, and VM entry was refused after
+    some callbacks. Both fixed. X87IRQ, X87INT2 and X87CMP give the same as on an AMD host, and Windows 98 gives a Win32
+    program its 10000 exceptions (5 of 5 runs). See "Findings to keep in mind" in KVM-TODO.md.
+  - [ ] core=kvm on an Intel host with cputype=opteron: SYSCALL in 32-bit code of a 64-bit system (32-bit programs on
+    64-bit Linux use it on AMD CPUs) goes to an address cut to 32 bits. This is a bug of KVM: x86_emulate_insn() in
+    arch/x86/kvm/emulate.c still has the 32-bit mode after em_syscall() (seen in Linux 6.1, the same code in 6.18).
+    Perhaps DOSBox-X can catch it with a breakpoint at the cut address. LONG.COM shows it: it does not end.
+  - [x] Linux with ACPI after loading a save state (core=kvm): the hang of 40 s or more with console=ttyS0 is gone since
+    the serial ports are in the state (2026-12-27, 11 states from all parts of a boot and test run). The TSC jumped by 0.6
+    to 1.8 s, the time of saving and loading: fixed, KVM_HoldTSC(), `tscjump.py`. Linux still marks the TSC unstable now
+    and then, already while it boots: with cycles=max the emulated time falls behind the host's (80 to 120 ms in half a
+    second) while the guest makes many exits, until the cycles are adjusted. It uses the ACPI timer then.
   - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
     reads it on every AMD CPU so early that a #GP ends in a double fault (bug check 7F, 8).
   - KVM on a host without 3DNow!: a guest that loads a new interrupt table and runs 3DNow! instructions before
@@ -338,6 +393,60 @@ src/tools/cputest.
     paging with NX, 64-bit IDT and TSS (IST), compatibility mode, SYSCALL/SYSRET with SWAPGS, EFER,
     more than 4 GB of memory. Needs PAE first.
   - References: ~/decomp/decomp-doc/x86 (AMD64 differences, paging, system registers, MSRs).
+
+## Weitek coprocessor (user, 2026-12-27)
+
+- [x] Emulation of the Weitek 3167 "Abacus" (cputype=386) and 4167 (486): src/cpu/weitek.cpp, option "weitek" in [dosbox].
+  Weitek's 67TEST and 67DIAG (WeitekDisk.zip on geekdot.com) accept both chips on all cores and core=kvm, their Mandelbrot
+  and shading demos draw the same pictures as with the x87. Test program: WEITEK in src/tools/cputest. The notes about the
+  hardware:
+  - How it works: the address of a memory access is the instruction, the data are an operand. As Open Watcom's
+    disassembler decodes it (~/src/open-watcom-v2/bld/wdisasm: c/wcode.c, h/wcode.h): offset bits 10-14 operation, bit 15
+    double precision, bits 2-6 destination register, bits 7-9 with bits 0-1 source register; register 0 is the data bus.
+    Operations: load, store, add, subtract, multiply, divide, negate, absolute value, square root, multiply and
+    accumulate, compare, test, conversions, load and store of the context register.
+  - Weitek's data sheet of the 4167 (July 1989, DOC 8943, a scan of 32 pages) is in ~/doc/weitek (user, 2026-12-27). It
+    confirms the bit layout (page 25, with ADD.S = 0) and lists all instructions (pages 21 to 23). It says that software for the 1167 and
+    3167 runs on it; SUB, SQRT and MACD are not on the 1167.
+  - Weitek's data sheet of the 3167 (September 1988, 64 pages, with text) has the rest:
+    https://www.bitsavers.org/components/weitek/dataSheets/WTL-3167_80386_Floating-Point_Coprocessor_Sep88.pdf
+    Printed page 21 to 23 registers and context register, 32 and 33 all operation numbers and operands, 34 and 35 accesses,
+    42 to 48 rounding, exceptions and tables of the results for zero, denormal, infinity and NaN.
+    The operation numbers are those of Open Watcom.
+  - Registers: ws0 to ws31 single precision, ws0 with restrictions; pairs are the doubles wd0, wd2 to wd30, the upper half
+    in the even register. MAC adds to ws2, MACD to wd2. A double from the CPU: the lower half is loaded into ws1 first, then
+    the upper half is the operand.
+  - Numbers (pages 26 to 28): always "fast mode", denormal operands and results are zero. Invalid operations give a NaN with
+    all bits set and sign 0. Four rounding modes. Exceptions: undefined opcode (also a read that is not a store), precision,
+    overflow, underflow, zero divide, invalid. An unmasked one raises an interrupt some time later, IRQ 13 on
+    AT-compatible systems (page 6).
+  - Context register: bits 28-31 MDSEL (0000 loads all fields, 1100 all but the mode; other values set up the chip), 26-27
+    rounding (0 nearest, 1 zero, 2 up, 3 down), 25 conversions to integer always toward zero, 24 fast mode (always 1), 16-23
+    exception masks (1 = masked), 8-15 condition codes, 0-7 exceptions so far. Exceptions from bit 7 down: data chain
+    (never set by the 3167), undefined opcode, precision, underflow, overflow, zero divide, enabled exception (the level of
+    the interrupt line), invalid. The compares set Z (bit 14), C2 (10) and C0 (8) as FCOM would: equal 100, less 001,
+    greater 000, unordered 111.
+  - Power-up sequence of programs: B8000000h, then WFSTRL reads the revision level (bits 8 to 15 are 0 for the first 1167);
+    16000000h or 56000000h and 98000000h; 64000000h, A0000000h, 30000000h; 03FF0000h (4167, pages 18 and 19).
+  - Accesses: an instruction with two registers works with any access, usually a byte (MOV [addr],AL), whose address has the
+    source in bits 0-1. A misaligned dword is two accesses and so two instructions. REP MOVSD and REP STOSD go through
+    the destination registers, also with arithmetic instructions.
+  - Found out with Weitek's programs, 67MACROS.EQU and the description of 86Box pull request 9035: WFSTRL is the store of the
+    context register with register 31, masked with FF00h (0200h: 4167 revision H1A, 0: 3167); WFMULN is (-a) * b, so a
+    zero gets the other sign, but WFNEG is 0 - a; FIX of a number that is too large sets the overflow and precision
+    flags; operation 3Fh is undefined only on the 4167; the macros load and store doubles with two single accesses.
+  - Detection: INT 11h EAX bit 24 (present) and bit 23 (page tables of the EMS manager are right for it), perhaps
+    port E4h bit 0 (~/decomp/decomp-doc/x86/interrupts/int11h.md). With paging or in virtual 8086 mode the
+    program or the memory manager has to map C0000000h.
+- [ ] Weitek, what is left:
+  - The WTL 1167 (no SUB, SQRT and MACD, another revision). No program is known that needs it.
+  - Timing: an instruction takes no more time than another memory access. The interrupt comes at once,
+    the real one some time later.
+  - Not known: what a word or a byte as an operand from the bus does (the other bits are zero here), and the undefined
+    condition code bits. No results from a real chip except those in Weitek's programs.
+  - Speed: all cores go through the page handler, about 60 to 90 ns for each access on a Zen 4. With core=kvm each
+    access leaves the guest and takes more than 2.5 microseconds. The dynamic cores could call the emulation directly.
+  - Try real programs that use the chip.
 
 ## Dynamic x86 core (core=dynamic_x86) speed
 
@@ -350,6 +459,11 @@ dynamic_rec x64 code generation, from the Quake profile (2026-12-17):
 - Done in 178f770c9: helper calls are "call rel32" + 7 byte nop (12 bytes, the size the
   flags optimization rewrites), TLB/dispatch table addresses via lea [rip]. Quake
   about 1.5%.
+- 32-bit Linux build (i386): since 2026-12-27 all cputest programs give the results of the 64-bit build, except IDL (the
+  first tick is one PIT count shorter, x87 instead of SSE rounding in the timer code). The 32-bit x86 backend of
+  dynamic_rec has DRC_PAGING_SAFE now; its helpers are cdecl or fastcall, so the wrapper that catches the page fault is a
+  template with the type of the helper. Windows 98 checked (14 starts, x87 exceptions). Not compiled: 32-bit Windows
+  (the wrappers alone were tried with mingw32 under Wine) and Visual C++.
 - Found with a 32-bit build (615a99c66): helpers declared DRC_FC must be called with
   the fastcall forms (gen_call_function_raw, _R3, _m, _mm); _I/_R/_II etc. push
   the parameters on 32-bit x86.
@@ -419,7 +533,7 @@ cache stubs 4%. Candidates, largest first:
     with the cycle check exit, which needs them. Real mode without paging cannot
     be assumed at translation time: the same blocks run later in V86 mode with
     paging.
-- [ ] Profile after 873b3bf1a (cycles 42.5G, CPU 10.1 s): translated blocks 53%,
+- [x] Profile after 873b3bf1a (cycles 42.5G, CPU 10.1 s): translated blocks 53%,
   stub page 18% (mostly the dispatch stub: the table and TLB handler loads and
   its one shared indirect jump), DOSBox-X functions 26% (PIC_RunQueue 7.7%,
   CALLBACK_Idle 6.1%). CPU_Core_Dyn_X86_Run and MakeCodePage dropped off the top.
@@ -459,7 +573,8 @@ cache stubs 4%. Candidates, largest first:
   Following an unconditional direct JMP within the same code page into the block
   (until the 32-instruction limit) keeps the guest registers in host registers
   longer. Only 42 of 9688 Doom blocks reach 32 instructions, so there is room.
-- [ ] REP string instructions run one element per loop trip with a memory call and
+- [x] Done in all three cores, dynamic_x86 last:
+  REP string instructions run one element per loop trip with a memory call and
   (since eb03acfad) a limit check per element. For REP MOVS/STOS with DF=0 whose
   whole range is inside one page and passes the limit once, a host memcpy/memset
   (no code page in the range) would do the lot. Same idea for dynrec
@@ -473,8 +588,11 @@ cache stubs 4%. Candidates, largest first:
   Generated test (STR.COM, 588 cases: b/w/d, a16/a32, DF 0/1, overlaps, page crossings,
   16-bit index wrap, destination in the code page; buffer checksum + SI/DI/CX) same on
   normal, dynamic_x86 and dynamic_rec at cycles 3000 and max. REP MOVSD/STOSB/MOVSW
-  loop (RPB.COM): 1.78 s -> 0.42 s user time. Still per element: dynamic_x86, LODS, and
-  the normal core.
+  loop (RPB.COM): 1.78 s -> 0.42 s user time. LODS is still per element.
+  dynamic_x86 done in d87c8825a: dyn_repstr_run (core_dyn_x86/string.h), called from 8 (MOVS) or 16 (STOS) elements
+  on; the call for every count made short ones up to 2.5 times slower. RPB.COM 1.12 s -> 0.35 s, mode 13h screen copies
+  0.68 s -> 0.25 s, Doom, Quake and Windows 98 0 to 3%. STR.COM has 852 cases now. Tested with 64-bit and 32-bit builds,
+  Windows 2000, and the Recovery Console of XP; not with an installed XP.
   Normal core family done in 37bdca26d (core_normal/string.h, all 7 cores that include it):
   STRING_HOST_RUN at the top of the REP MOVS/STOS element loops; StrHostRun takes a run
   in one page with direct TLB pointers whose first and last element pass the same limit
@@ -487,8 +605,8 @@ cache stubs 4%. Candidates, largest first:
   default "interruptible rep string op" (-1 = 4 elements per execution, so each run is
   at most 4), 1.66 -> 0.38 s with it at 0. A larger default would let the runs pay
   off, at the cost of IRQ latency during long REPs (the reason for the setting).
-- [ ] No profile of protected-mode Windows workloads yet (all numbers are Doom and
-  Quake). Win98 boot/desktop and a Win32 game would show the cost of paging TLB
+- [x] Profiles of protected-mode Windows workloads (2026-12-16 to 20, below). Left: segment loads, far CALL and RET
+  still call C. The question was: Win98 boot/desktop and a Win32 game would show the cost of paging TLB
   misses, ring transitions and V86 INT reflection (all in C), and how often the 8 MB
   code cache (CACHE_TOTAL, 512 CACHE_PAGES) fills and resets (the "Cache full
   restarting" message is commented out; count it). Same for dynrec.
@@ -546,8 +664,8 @@ cache stubs 4%. Candidates, largest first:
     subtraction for every stack access), string range check. A loop through an expand-down
     segment 1.6 -> 0.58 s, as fast as expand-up (dynamic_x86 1.0 -> 0.5 s). Doom, Quake,
     FastDoom: medians within 1%. No real Win32 program measured.
-  - [ ] The same for the ARM64 backend, where dynamic_rec runs Windows 95 with "use dynamic
-    core with paging on=true". Not done: no ARM64 compiler or machine here to test with.
+  - [ ] The same for the ARM64 backend, where dynamic_rec runs Windows 95 too. Not done; it can be tested on the
+    user's MacBook (M1) now.
     risc_armv8le.h: in gen_im_seg_check take access, base and limit from Segs_check instead of
     Segs_fast, Segs.phys and Segs.limit (the flat bits stay in Segs_fast); in gen_stack_inline
     check the linear address against Segs_check as risc_x64.h does. The C parts
@@ -560,7 +678,8 @@ cache stubs 4%. Candidates, largest first:
     40.4 -> 37.4 s of host time; the Windows 98 boot: not known (timed at cycles=max).
     The test (cputest/stidelay) also found an old bug in the normal, full and dynamic cores: a
     time slice ending at the STI let an interrupt in without the delay (CPU_STI_SliceEnd).
-  - [ ] Exits left before BT was translated (Windows 98 boot / The Sims, millions): INSD (6D) 7.1 / 18, BTS/BT
+  - [x] BT, INS and OUTS are done, see below.
+    Exits left before BT was translated (Windows 98 boot / The Sims, millions): INSD (6D) 7.1 / 18, BTS/BT
     r/m,imm (0F BA) 3.2 / 6.4, BT r/m,r (0F A3) 0.03 / 24, INT (CD) 0.2 / 2.1, OUTSD 0.7 / 0.5.
     BR_Normal 13 / 20: far transfers and blocks whose target was not in the dispatch table, not
     looked into.
@@ -608,8 +727,10 @@ cache stubs 4%. Candidates, largest first:
     time, 8%. 2 million random blits (all mixes, overlaps, scissors, 8/15/16/32 bpp) gave the same
     video memory as the pixel loop. Still pixel by pixel: color compare, video memory as the mix
     select, 4 bpp, the 8514/A and Mach8/Mach32, pattern fills, rectangle fills.
-  - [ ] Other waits of the BIOS and DOS that loop on CALLBACK_Idle() could use CALLBACK_IdleUntil()
-    too, where the end time is known: INT 10h (int10_char.cpp), dev_con.h (two).
+  - [x] The other waits of the BIOS and DOS with a known end time use CALLBACK_IdleUntil() too, 2026-12-29:
+    the beep (int10_char.cpp, dev_con.h for PC-98) and slow scrolling on PC-98 (dev_con.h). Host CPU time
+    for 40 beeps, 13.3 s: cycles=max 11.7 -> 0.6 s, 100000 cycles 8.3 -> 0.6, 3000 cycles 0.9 -> 0.6. Same
+    length, timer ticks and tone; also in V86 mode (EMM386) and with core=kvm (20 beeps: 6.3 -> 0.5 s).
   - [x] 32-bit x86 hosts, found with the 32-bit build of 2026-12-20: dynamic_rec crashed at MUL/IMUL
     of a dword since f8e8bfbf7 (stack cleanup of a fastcall helper), and dynamic_x86 did not check
     the segment limit of 64/80-bit FPU operands. Run src/tools/cputest/run.sh on a 32-bit build
@@ -641,13 +762,15 @@ cache stubs 4%. Candidates, largest first:
   - [x] dynamic_rec: an instruction dropped at a page that is not present was still decoded (as zeros,
     an ADD) and removed the flags of the instructions before it: CMP | JZ in ntdll.dll, XP restarted
     during its boot once the check above made this path common. InvalidateFlags() leaves the code alone now.
-  - [ ] 32-bit hosts: dynamic_rec has no page fault restart, PAGELINK fails at the EIP of the fault
-    (the start of the block). The page checks work there (passes without the EIP check).
-  - [ ] Not checked: the ARM64 build of this. The code it uses passed PAGELINK on x86-64 without
-    DRC_PAGE_CHECK. ARMv4-v7 and MIPS are unchanged, with "use dynamic core with paging=auto" they
+  - [x] 32-bit hosts: dynamic_rec had no page fault restart, PAGELINK failed at the EIP of the fault
+    (the start of the block). Done for x86 in ffb02d808, PAGELINK passes (2026-12-28).
+  - [x] The ARM64 build of this: Windows 10 runs from its start to power-off on the M1, and the programs of cputest pass
+    there (2026-12-28). ARMv4-v7 and MIPS are unchanged, with "use dynamic core with paging=auto" they
     use the normal core for a booted guest with paging.
-  - [ ] dynamic_rec on 32-bit x86 hosts: PFSWITCH ends DOSBox-X ("Illegal descriptor type 0 for int
-    8"), the page fault restart is only for x86-64 hosts (2ccd0e8e0).
+  - [x] dynamic_rec on 32-bit x86 hosts: PFSWITCH ended DOSBox-X ("Illegal descriptor type 0 for int
+    8"), the page fault restart was only for x86-64 hosts (2ccd0e8e0). Done in ffb02d808. Checked with
+    a 32-bit build of eb8a9dba5 (2026-12-28): the programs of cputest/run.sh, 188 with their CPU types, on normal,
+    dynamic_x86, dynamic_rec and dynamic_nodhfpu give the results of a 64-bit build.
   - [x] dynamic_rec: LGDT, LIDT, INVLPG, LLDT and LTR at CPL 1-3 and undefined forms of 0F 00, 0F 01
     and FE ended DOSBox-X, 2026-12-24. The CPL was checked when the code was translated, not when it
     ran. They go to the normal core now. dynamic_x86 ran the operand of undefined FE forms as code,
@@ -708,8 +831,9 @@ cache stubs 4%. Candidates, largest first:
       (stack allocated in the wrong context, thread started in the right one).
     - Making that disk read 400 ms slower did not cause the crash in 8 boots: the other threads do
       not run at fixed times. Not seen on a real machine or compared with one.
-  - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
-    Old software has no reason to use it.
+  - [x] core=kvm: VMCALL (0F 01 C1) at CPL 0 reset the guest on an AMD host instead of raising #UD. Fixed on 2026-12-27
+    with KVM_CAP_DISABLE_QUIRKS2, also MONITOR and MWAIT. Left: the host's own hypercall instruction (VMMCALL on AMD)
+    does nothing but return an error in EAX, KVM has no switch for that. Test: VMOPS.
   - [x] The x87 instruction and operand pointers (FIP, FCS, FDP, FDS, FOP), 2026-12-25: only an unmasked
     exception updated them, now every x87 instruction except the control ones does, on all cores. The
     dynamic cores store the operand address for each memory operand, the rest once per block (fpu_last
@@ -766,11 +890,9 @@ cache stubs 4%. Candidates, largest first:
   status on normal, 386, 486_prefetch, dynamic_x86 and dynamic_nodhfpu. The
   simple and 8086 cores have no limit checks (by design); the 286 cores give no
   fault for a word at FFFFh in real mode either, so none for FPU operands.
-- [ ] dynamic_x86 on 32-bit hosts: the x86 code generator checks limits only
-  inside each memory access (dyn_seglimit_check_x86), so dyn_fpu_ea_limit_check
-  is a no-op there: 16/32-bit FPU operands keep the per-access check (after a
-  host store pop), 64/80-bit, environment and FSAVE areas are unchecked. Not
-  buildable/testable here.
+- [x] dynamic_x86 on 32-bit hosts: the x86 code generator checked limits only
+  inside each memory access (dyn_seglimit_check_x86), and dyn_fpu_ea_limit_check
+  was a no-op there. It checks the whole operand now, as on x86-64 (df594e224).
 - [x] dynrec FPU operands: FPL.COM gives 16 of the 24 faults and a different FPU
   status hash (state changed before some faults). Same treatment as dynamic_x86
   (check the whole operand after the EA, before the FPU operation).
@@ -795,7 +917,8 @@ cache stubs 4%. Candidates, largest first:
   first 8 bytes of FLD/FBLD m80. Double loop (FPD.COM, dynrec): 248.6 G ->
   101.3 G host cycles; Quake timedemo on dynrec 133.0/132.6 -> 135.0/135.9 fps.
   m80 loads still store 8 + 2 bytes (rare).
-- [ ] A 64-bit access in the generated code (one TLB check, one 64-bit host load
+- [ ] dynamic_x86 only (dynamic_rec has it for FPU reads, e5d901e6b, see above):
+  A 64-bit access in the generated code (one TLB check, one 64-bit host load
   or store when the 8 bytes are in one page, C otherwise) would replace the two
   dword accesses of MMX and FPU qword operands.
 - [x] mem_readq/mem_writeq (mem.h) are two out-of-line mem_readd/mem_writed
@@ -810,18 +933,13 @@ cache stubs 4%. Candidates, largest first:
   branch of mem.h had no host_readq, added). Measured: normal core MMX loop
   (MMB.COM) 129.1 G -> 125.9 G host cycles (-2.5%); normal core double loop
   unchanged within noise (the FPU arithmetic in fpu.cpp dominates).
-- [ ] dynamic_nodhfpu (dynamic_x86 without the host FPU): NMT.COM prints FPU
-  result 0D2F instead of 8000 (normal, simple, dynamic_x86 with host FPU). Same
-  in upstream and all builds of this branch; probably MMX state (host MMX
-  registers) and the emulated FPU not aliasing after the MMX part of the test.
-- [ ] SSE/SSE2 (cputype=pentium_iii, pentium_4) are not translated: every SSE
-  instruction ends the block and runs in the normal core's C emulation. x86-64
-  hosts always have SSE2, so guest SSE/SSE2 could run as host instructions on
-  XMM registers loaded from and stored to fpu.xmmreg per instruction (host XMM
-  registers are caller-saved, the C calls of the translated code clobber them),
-  with the guest MXCSR in the host MXCSR while translated code runs (rounding,
-  FTZ/DAZ; unmasked exceptions to the normal core). 32-bit hosts need a CPUID
-  check. Measure how often Win98-era programs use SSE first.
+- [x] dynamic_nodhfpu (dynamic_x86 without the host FPU): NMT.COM printed FPU
+  result 0D2F instead of 8000. No longer seen (2026-12-28): the x87, MMX and SSE
+  programs of src/tools/cputest and the new XMIX give the normal core's results.
+  NMT.COM itself was not kept, so which change fixed it is not known.
+- [x] SSE and SSE2 no longer end the block (5b0dfea70, 2026-12-27): the translated code calls CPU_MediaInsn, which computes
+  with the host's SSE2 (sse_fp.cpp). Times are in the part about SSE below. Not done: SSE as host instructions within
+  the block, as dynamic_rec has them on ARMv8.
 - [ ] FWAIT still calls FPU_WaitException in C each time (#NM needs CR0.MP and
   TS both set, so a one-bit test cannot take the exception path); a stub that
   calls it and jumps back would do. Rare in 387+ compiler output; count first.
@@ -938,7 +1056,8 @@ backends fall back to the normal core for a booted OS with paging.
     32-bit addressing, long runs) gives the same SI/DI/CX/flags on normal,
     dynamic_rec and dynamic_x86 at cycles 3000 and max; doslib CPU tests, the
     Win95 code/paging test, Doom and Quake unchanged.
-  - [ ] Lazy flags still not inline (2e86c8e83): PF conditions, CF after INC/DEC,
+  - [x] Lazy flags, inline now except for rotates, SHLD/SHRD and CF/OF of shift counts other than 1.
+    Not inline before (2e86c8e83): PF conditions, CF after INC/DEC,
     ADC/SBB/NEG/shift results. Count which ones remain hot in a profile before
     adding them. PF conditions done in bc5916320.
     ADC/SBB done in 1401baf61: the host redoes them from var1/var2 with CF set from lflags.oldcf (mov
@@ -960,8 +1079,8 @@ backends fall back to the normal core for a booted OS with paging.
     normal, dynamic_x86 and dynamic_rec; neg/js + neg/jc + dec/jbe loop (NDB.COM):
     2.77 s -> 1.85 s. Still in C: rotates, SHLD/SHRD, MUL/IMUL, shift CF/OF for counts
     other than 1.
-  - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
-    still use the C path (790c19347).
+  - [ ] Only POP r/m is left. Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
+    used the C path (790c19347).
     RMW reads done in 4cf93b231: gen_im_tlb_access(rmw) also requires a direct TLB write pointer for
     the page (no fault possible on the write), else the C path with
     dynrec_rmw_unwritable as before. Real-mode test (420 ADC/SBB/RCL/RCR cases, data
@@ -1159,7 +1278,8 @@ backends fall back to the normal core for a booted OS with paging.
     Tried and dropped: storing 8/16-bit guest registers as a dword (ldr, bfi, str) so that a
     32-bit load of the register after it is forwarded from the store: Eden 20.2 -> 20.3 s, no
     gain (Apple M cores forward the narrow stores).
-  - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
+  - [ ] Windows runs in dynamic_rec now, below. Left: the cost of TLB misses and page faults in a profile.
+    Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
     Found 2026-12-16: dynamic_rec does not run Windows 9x at all by default. With
@@ -1209,11 +1329,11 @@ backends fall back to the normal core for a booted OS with paging.
     faults lost the value it popped since 4fad2fb7f (the inline write reports the fault as
     a db_exception, whose stub did not reload the value), and a faulting FSAVE lost the x87
     state (it has reset the FPU; the stub reloads the image with FRSTOR).
-  - [ ] Not checked: the ARM64 build of the changes above (gen_mov_direct_ptr_keep wrapper,
-    the wrapped raw helpers, auto now runs Win9x in dynrec there). A dropped instruction
+  - [x] The ARM64 build of the changes above runs Windows 10 on the M1 (2026-12-28), and Windows XP and 2000 run in
+    dynamic_rec on x86-64. Only a thought: a dropped instruction
     may already have made the flags of the one before it unused (InvalidateFlags patches at
     decode time); the normal core then runs it and sets the flags itself, except for
-    shifts by a count of 0 (not seen). Windows XP/2000 not tried with dynrec.
+    shifts by a count of 0 (not seen).
 
 - [x] Idle loop skipping (both dynamic cores, src/cpu/dyn_idle.h): a block
   that only loads, compares and branches back to its own start (Doom's
@@ -1238,10 +1358,156 @@ backends fall back to the normal core for a booted OS with paging.
   RAM. Doom timedemo (ARM64, host user+sys): demo1 10.0 -> 8.0 s, demo2 5.9 -> 3.9 s,
   demo3 10.5 -> 8.5 s, results identical; cputest (IDL included) unchanged. No call
   loop was found while Windows 95 boots. dynamic_x86 does not use it.
-- [ ] 32-bit x86 Linux builds give Doom timedemo 124 realtics, 64-bit builds
-  184, on both dynamic cores with the same sources (found 2026-12-17, also
-  without idle skipping). The emulated time per guest instruction differs
-  somewhere; find out where.
+- [x] 32-bit x86 Linux builds gave Doom timedemo 124 realtics, 64-bit builds
+  184, on both dynamic cores with the same sources (found 2026-12-17). The
+  delay of a port write overflowed 32 bits above about 700000 cycles and became
+  negative (iohandler.cpp, 2026-12-28). Now 220 on both at cycles=1000000.
+- [x] 32-bit x86 Linux builds are slow as PIE (Ubuntu's gcc makes one by default): host user time of the Doom
+  timedemo at cycles=1000000 (2026-12-28), dynamic_rec 20.5 s, 11.9 s without PIE (64-bit 4.0 s); dynamic_x86
+  8.8 s, 8.0 s (64-bit 5.0 s). configure turns it off there now. What is left of the difference in dynamic_rec
+  are the inline paths that risc_x86.h does not have (DRC_INLINE_MEM, DRC_INLINE_LAZYFLAGS, DRC_DISPATCH, ...). Not
+  planned: core=auto takes dynamic_x86 on x86. Compare builds of the same kind: --enable-debug=heavy turns off the
+  dispatch stub, which makes dynamic_x86 slower than dynamic_rec.
+
+## Pentium Pro, MMX and SSE instructions (user, 2026-12-27)
+
+The ARMv8 dynamic core, as dynamic_rec on every host, translates none of CMPXCHG8B, MMX, 3DNow! and SSE to SSE4.2 (nor
+CMOVcc, BSWAP, CMPXCHG and XADD until the changes below): each one ends the block and the normal core runs it (illegalopcode
+in CreateCacheBlock, core_dynrec/decoder.h). 64-bit code is interpreted by core_long.cpp, its translation
+(core_long/dyn.h) needs an x86-64 host. Measured on an Apple M1 before those changes, a loop of 8 integer instructions and
+one more, 20 million times, host CPU time (0.12 s of it is the start):
+
+| One more | dynamic_rec | normal |
+|---|---|---|
+| ADD | 0.39 s | 1.79 s |
+| FADD (translated to a call of the C++ code) | 0.53 s | 2.05 s |
+| BSWAP, XADD, CMPXCHG | 0.88 to 0.92 s | 1.77 to 1.80 s |
+| CMOVcc, PADDD, MOVAPS from memory | 0.97 to 1.00 s | 1.84 to 1.87 s |
+| ADDPS | 1.25 s | 2.13 s |
+
+So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated ones.
+
+- [x] The results are right on ARM: MMX, SSE4, CMOV, FPUSTATE, 3DNOW, P4SYS, K8SYS, I7SYS and the LONG programs of
+  src/tools/cputest, 20 pairs of program and cputype on core=normal, dynamic_rec and full, are the same on the M1 as on
+  x86-64.
+- [x] CMOVcc and BSWAP are translated (dyn_cmov_gvev, dyn_bswap), on ARMv8 with CSEL and REV, on x86-64 with CMOVNZ and
+  BSWAP, on other hosts with a jump and a call. The loop above needs 0.40 s with CMOVcc and 0.38 s with BSWAP on the M1,
+  as with ADD. Tests: CMOVSEQ (random sequences), CMOV, PFERR.
+- [x] dynamic_x86 translates them too (dyn_cmov_gvev, gen_cmov_word, gen_bswap): on a Zen 4 the loop needs 0.16 s, as with
+  ADD, before 1.1 s with CMOVcc and 1.0 s with BSWAP. The 32-bit back end uses a jump and MOV, for hosts older than the
+  Pentium Pro. Tests as above on 64-bit and 32-bit builds, and Linux 6.18 built for i686 boots and runs a test program.
+- [x] CMPXCHG and XADD are translated on both dynamic cores (dynamic_x86 had only the 16-bit and 32-bit CMPXCHG). The loop
+  needs 0.40 to 0.44 s with them on the M1, before 0.90 to 1.10 s; with dynamic_x86 on a Zen 4 0.16 to 0.22 s, before 1.1
+  to 1.2 s with XADD and the 8-bit CMPXCHG. Tests: CMOVSEQ, NEWOPS (#UD), PFERR, CX8PAGE. CMOVSEQ found that core=full gave
+  a wrong result for XADD with the same register twice, fixed.
+- [x] dynamic_rec calls the C++ code for MMX, 3DNow! and SSE (dyn_media in core_dynrec/decoder.h, CPU_MediaInsn in
+  media_insn.cpp, which includes core_normal/prefix_0f_mmx.h), and the block goes on. The normal core still runs MASKMOVQ,
+  FXSAVE, FXRSTOR and instructions with 66h and F2h/F3h together. The loop above, before and now:
+
+  | One more | M1 | Zen 4 |
+  |---|---|---|
+  | ADD | 0.38 s | 0.22 s |
+  | PADDD | 0.95 -> 0.47 s | 0.96 -> 0.36 s |
+  | MOVAPS from memory | 0.99 -> 0.47 s | 1.06 -> 0.33 s |
+  | MOVAPS to memory | 1.11 -> 0.52 s | 1.19 -> 0.49 s |
+  | MULSS | 1.12 -> 0.52 s | 1.26 -> 0.48 s |
+  | ADDPS | 1.45 -> 0.82 s | 1.59 -> 0.95 s |
+
+  Tests: MMX, SSE4, 3DNOW, FPUSTATE, PFERR (now with MMX and SSE), MEDIASMC (stores into the running block) and the rest
+  of cputest on x86-64, a 32-bit build and the M1; Linux 6.18 (i686) with several processes that use MMX, SSE and x87.
+- [x] The same for dynamic_x86 (dyn_media in core_dyn_x86/decoder.h). It still translates MMX to host MMX while the block
+  has the FPU registers in the host FPU, on x86-64 hosts now also the instructions that came with SSE (dyn_mmx_sse); the
+  rest (CVTPI2PS, PINSRW from memory, PSHUFB mm...) moves the registers to the common FPU and back, about 20 ns. Without
+  the host FPU (dynamic_nodhfpu, unmasked x87 exceptions) all MMX goes through CPU_MediaInsn: the host MMX code ran on a
+  host FPU that was not set up, and programs hung. The loop on a Zen 4, before and now:
+
+  | One more | dynamic_x86 |
+  |---|---|
+  | ADD, PADDD | 0.16, 0.18 s |
+  | PSHUFW, PAVGB, PMOVMSKB, PINSRW | 1.17 to 1.24 -> 0.18 s |
+  | MOVNTQ | 1.30 -> 0.22 s |
+  | MOVAPS from memory, to memory | 1.11 -> 0.31 s, 1.38 -> 0.48 s |
+  | UCOMISS, CVTTSS2SI | 1.06 -> 0.36 s, 1.18 -> 0.42 s |
+  | MULSS, ADDPS | 1.27 -> 0.50 s, 1.82 -> 0.99 s |
+
+  Tests: as above, and MEDIASEQ (random sequences of MMX, SSE, SSE2, x87 and integer instructions).
+- [x] x87 stores that change the block they are in (X87SMC). Not only 32-bit builds: FSTP m80, FBSTP and FNSTCW on every
+  host, and nearly all x87 stores with the common FPU code (dynamic_nodhfpu, dynamic_rec on ARM and in 32-bit builds) ran
+  the old instructions. Clear() of a block sets cache_cleared; after such a store the block tests it and is left.
+- [x] Windows with the translated CMOVcc, CMPXCHG, XADD, BSWAP, MMX and SSE code, 2026-12-27, pentium_iii: Windows 98 and
+  Windows 2000 on dynamic_x86 and dynamic_rec, with a program that runs integer, x87, MMX, SSE and changing code in four
+  threads and compares each result; all as on KVM. The same again after the faster SSE arithmetic (cce765e0c) and, with
+  pentium_iii and pentium_4 and more SSE instructions in the program (conversions, RCPPS, RSQRTSS, compares, shuffles),
+  after the faster RCPPS to DPPS (02157f2e7). Windows XP SP3 only up to the recovery console of its CD, there was no
+  installed XP to test with. Windows 2000 (without ACPI) restarts instead of switching off, on KVM too.
+- [x] Faster SSE arithmetic (sse_fp.cpp), 2026-12-27. With rounding to nearest, PE masked and only normal numbers and zeros
+  the host does it (functions h_..., vector types of GCC and Clang, so on ARMv8 too); the MXCSR of the host is not touched.
+  While PE is clear, h_inexact() finds out whether the result was rounded. Everything else goes to the software as before.
+  src/tools/ssefptest compares both ways: 1000 million operations on x86-64 and 600 million on an Apple M1, no difference.
+  One instruction on a Zen 4, dynamic_x86, before and now: ADDPS 36 -> 10 ns, MULPS 38 -> 9, DIVPS 41 -> 10, SQRTPS 88 -> 8,
+  RSQRTPS 55 -> 18 (a table), MULPD 24 -> 10, MULSS 14 -> 9, CVTTSS2SI 12 -> 8; exact results while PE is clear 17 ns.
+- [x] The same in 32-bit x86 builds with GCC, 2026-12-27: the host functions are compiled for SSE2 with a target pragma and
+  run if the host CPU has SSE2. There must be no x87 or MMX instruction in them, dynamic_x86 has the registers of the guest
+  in the host FPU during the call: check with objdump after changes. One instruction on a Zen 4, dynamic_x86, before and
+  now: ADDPS 64 -> 21 ns, DIVPS 88 -> 21, SQRTPS 250 -> 20, MULPD 53 -> 21, MULSS 22 -> 18.
+- [x] Windows builds with MinGW (GCC 13 on Linux, SDL2, 32-bit and 64-bit), 2026-12-27, run under Wine: ssefptest (also with
+  -march=pentium, as build-mingw-lowend9x) and 14 pairs of program and cputype of cputest on core=normal, dynamic_x86,
+  dynamic_nodhfpu, dynamic_rec and full, all as on Linux.
+- [ ] Still all in software: 32-bit x86 builds with Clang. Not tested: Visual Studio (one lane at a time there, no vector
+  types).
+- [x] The common MMX and SSE instructions without exception flags are NEON instructions in dynamic_rec on ARMv8
+  (core_dynrec/dyn_media_neon.h), 2026-12-27: moves, logic, shuffles, and integer add, subtract, compare, minimum, maximum,
+  average, multiply, pack, unpack and shift by an immediate. The checks (CR0, CR4, MMX state) run once in a block;
+  everything unusual goes to CPU_MediaInsn, so the exceptions are as before. x28 holds the address of fpu. One instruction
+  in a loop on the M1, before and now (chains where each needs the result before it, except MOVAPS):
+
+  | Instruction | M1 |
+  |---|---|
+  | ADD, for comparison | 1.7 ns |
+  | MOVAPS between registers | 4.8 -> 0.3 ns |
+  | MOVAPS from memory, to memory | 8.4 -> 1.1 ns, 9.2 -> 1.1 ns |
+  | XORPS, PADDD | 4.6 -> 3.3 ns, 6.2 -> 3.3 ns |
+  | PADDD, PXOR with MMX registers | 8.2 -> 3.3 ns |
+  | SHUFPS | 5.5 -> 5.2 ns |
+
+  Most of the 3.3 ns is the way of the result through memory (fpu.xmmreg) to the next instruction. Tests on the M1: MMX,
+  SSE4, MEDIASEQ and the new MEDIAMOV with several seeds and the rest of cputest; Linux 6.18 (i686) with eight processes that
+  use MMX, SSE2 and x87 gives the results of KVM, and that program is about four times as fast as before (2.4 -> 0.6 s).
+- [ ] Next for ARMv8, if it is worth it: keep XMM registers in vector registers of the host between the instructions of a
+  block; PSHUFB and the other SSSE3/SSE4.1 integer instructions, PMOVMSKB, PEXTRW, PINSRW, PSADBW, shifts by a register.
+- [x] sse_fp.cpp: the results are stored with a fixed size (h_store), not with a memcpy of variable length, which was a call
+  of the library, 2026-12-27. M1: ADDPS 11.6 -> 10.5 ns, MULPS 11.3 -> 10.1, ADDSS 12.2 -> 10.5, MULSS 12.9 -> 10.9. Zen 4,
+  dynamic_x86: ADDPS 10.9 -> 9.7, MULPS 11.8 -> 9.4, ADDSS 11.2 -> 8.1, MULSS 10.0 -> 8.2.
+- [x] ADDPS, SUBPS, MULPS, DIVPS, MINPS, MAXPS, SQRTPS, CMPPS and the PD, SS and SD forms are NEON instructions too
+  (media_neon_arith), 2026-12-27, if all operands and results are normal numbers or zeros and MXCSR says round to nearest,
+  PE masked and already set. The rest goes to the C++ code, which costs about 1 ns more than before. M1: ADDPS, MULPS, ADDSS,
+  MULSS 11.3-12.9 -> 3.2 ns, ADDPD 12.2 -> 3.3, MINPS 11.0 -> 4.0, SQRTPS 10.6 -> 0.8, MOVAPS + DIVPS 11.7 -> 1.7, MOVAPS +
+  CMPPS 12.0 -> 1.3. Test: MEDIAFP of cputest, the same on normal, dynamic_x86, dynamic_rec (x86-64 and M1), full and KVM.
+- [x] The conversions between floats, doubles and 32-bit integers with XMM and general registers, COMISS, UCOMISS, COMISD
+  and UCOMISD are NEON instructions too (media_neon_convert), 2026-12-27. NaN, denormals and integers that don't fit go to
+  the C++ code. M1, a new result in each instruction, no chain: CVTTSS2SI 9.4 -> 0.7 ns, CVTSI2SS 9.7 -> 0.4, CVTTPS2DQ 12.5
+  -> 0.8, CVTDQ2PS 9.7 -> 0.4, CVTPS2PD 10.0 -> 0.8, CVTPD2PS 10.6 -> 1.0, COMISS 6.6 -> 1.4. MEDIAFP tests them with
+  numbers near the limits.
+- [x] CVTPI2PS, CVTPS2PI, CVTTPS2PI, their PD forms, RCPPS, RCPSS, RSQRTPS and RSQRTSS are NEON instructions too, 2026-12-27.
+  The table of f_rcp is computed: x with the middle of its interval as significand, FSQRT, FDIV, rounded to 13 bits; 1/x
+  needs the sign of 1 - r*x for one interval (1984 of 2048), where the quotient is just below the middle of two results.
+  Compared with f_rcp for all intervals and exponents (776192 numbers). M1, no chain: CVTPI2PS 11.3 -> 0.4 ns, CVTTPS2PI
+  12.2 -> 0.9, CVTPI2PD 7.2 -> 0.4, CVTTPD2PI 9.7 -> 0.9, RCPPS 16.5 -> 1.6, RSQRTPS 17.7 -> 1.6.
+- [x] Found by the new tests and fixed on all cores, 2026-12-27: CVTPD2PI, CVTTPD2PI and CVTPI2PD xmm, mm did not change to MMX
+  state, FNCLEX left SF set (only the dynamic_x86 core that uses the host FPU was right). Checked with KVM: MMXSTATE.
+- [x] HADDPS, HSUBPS, ADDSUBPS, ROUNDPS and the PD, SS and SD forms are NEON instructions too, 2026-12-27. M1: MOVAPS + HADDPS
+  11.4 -> 1.6 ns, MOVAPS + ADDSUBPS 30.3 -> 1.7, ROUNDPS 67.2 -> 0.5, ROUNDSD 25.9 -> 0.5. Test: MEDIASS3 of cputest, the same
+  on normal, dynamic_x86, dynamic_rec (x86-64 and M1), full and KVM.
+- [x] ADDSUBPS and ROUNDPS (and PD, SS, SD) in sse_fp.cpp use the host (h_addsub, h_round), 2026-12-27. SSE2 has no ROUNDPS:
+  |x| + 2^23 - 2^23, then 1 more or less for the other roundings. Zen 4, dynamic_x86: MOVAPS + ADDSUBPS 40.0 -> 13.2 ns,
+  ROUNDPS 75.6 -> 13.5, ROUNDPD 31.7 -> 12.8, ROUNDSS 26.7 -> 12.4. ssefptest and MEDIASS3 have them.
+- [x] DPPS and DPPD, 2026-12-27: the elements that are not selected are zero, then MULPS and the sums, with the host in
+  sse_fp.cpp (h_dot) and as NEON (media_neon_dot, FADDP). MOVAPS + DPPS: Zen 4 with dynamic_x86 62.4 -> 19.3 ns, M1 54.8 ->
+  2.7; DPPD 40.8 -> 18.7 and 41.9 -> 2.5. Tests: ssefptest, MEDIASS3.
+- [ ] Programs that clear the exception flags of MXCSR often use the C++ code on ARMv8 until the next inexact result.
+- [x] RCPPS, RCPSS, RSQRTPS and RSQRTSS in sse_fp.cpp are computed with the host too (h_rcp), 2026-12-27; f_rcp has the
+  special cases. Zen 4, dynamic_x86: RCPPS 16.1 -> 7.1 ns, RSQRTPS 16.9 -> 7.3, RCPSS 11.0 -> 7.1, RSQRTSS 10.7 -> 7.0.
+  ssefptest compares all intervals, exponents and signs.
 
 # KVM core (core=kvm) speed
 
@@ -1359,30 +1625,56 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   dynamic core). The idea was to detect a loop polling a port and advance emulated time to
   the next change of the value. Measured and not done (KVM-TODO.md, open issues): a guest
   that waits for something is not slower for it, and the loops that are slower count reads.
-- [ ] Callback round trips (about 10 us, CBBENCH 1.4 s against 0.55 s): most is KVM's
+- [x] Callback round trips (about 10 us, CBBENCH 1.4 s against 0.55 s): most is KVM's
   exit and entry, so fewer exits rather than cheaper ones: `CALLBACK_Idle()` in
   DOSBox-X's own wait loops (keyboard, INT 16h, INT 15h waits) could wait in the host
-  until the next event instead of a round trip per pass.
-- [ ] Planar and unchained VGA (16 colours, mode X/Y) exit for every video memory
-  access, so the guest goes to the emulated core (step 26). Ways to keep it in KVM:
-  coalesced (queued) writes for the write modes whose result does not depend on
-  reads (write mode 0 with all planes enabled and no logical op, mode 2), or a host
-  shadow of the planes for reads; and tune the switch thresholds on more games than
-  FastDoom.
-- [ ] Switching back from the emulated core resets the whole dynamic code cache. Keep
-  it and drop only the blocks whose code pages KVM wrote (dirty page log,
-  `KVM_GET_DIRTY_LOG` on the RAM slot), so a game that switches often does not
-  recompile everything each time.
+  until the next event instead of a round trip per pass. Done with CALLBACK_IdleUntil(): the disk
+  delays, the beep and the printer. 2026-12-30: also INT 16h and PC-98 INT 18h key waits (CALLBACK_HaltFor()),
+  INT 15h AH=86h, INT 14h, COM devices, floppy, packet driver, Pause key; a key wait on KVM went from a whole
+  host CPU to 5%, test src/tools/waittest. Left as they are: the RTC in INT 1Ah (measured, too short to matter),
+  retrace waits, IPX commands and the PC-98 RS-232C BIOS (not measured).
+- [x] Keep planar and unchained VGA (16 colours, mode X/Y) in KVM: measured 2026-12-30, not planned. Every access is an exit,
+  so the guest runs on the dynamic core meanwhile (step 26), about as fast as with core=dynamic_x86.
+  - FastDoom 0.9.1, timedemo demo1, frames per second, dynamic_x86 / KVM: mode Y 325 / 334, EGA 195 / 190, mode 13h 231 / 2199.
+  - A window at A0000 with the bytes of one plane could serve plain writes with one plane selected and plane reads. It has
+    to change with the map mask: about 20 us with mmap(MAP_FIXED) behind the slot, 160 us with another slot, each including
+    the exit of 4 us. A queued write costs 1.5 us (Ryzen 9 7940HS).
+  - Accesses in a row without a change of the plane, write mode or bit mask, on average: FastDoom EGA 3236 (4 changes per
+    frame, only that would gain much), Doom and FastDoom mode Y 19 to 22 (2900 changes per frame, 72 ms instead of 3 ms),
+    Keen 4, Blake Stone and Windows 3.1 (Write) 3 to 4, with about half of the accesses in long runs, Epic Pinball 2, Cosmo,
+    Duke Nukem 1, Secret Agent and Prehistorik 2 about 1: they copy through the latches (write mode 1).
+  - Most of these games run at a fixed speed anyway. Look at it again if a program is really too slow.
+- [x] Switching back from the emulated core resets the whole dynamic code cache. Measured
+  (2026-12-28) and left as it is: translating the code again takes at most 0.5% of the time,
+  and a game now switches much less (KVM-TODO.md, open issues).
 - [x] Voodoo register and LFB writes were MMIO exits each: queued now, and a guest that uses
   the Voodoo heavily runs on the emulated core (KVM-TODO.md step 34). TRIP about 5 -> 120 fps.
 - [x] Glide in Windows 9x and the OpenGL Voodoo output on the KVM core: NATURE95 (Vertigo,
   1997) in Windows 98 works with the software and the OpenGL Voodoo (2026-12-19).
-- [ ] Short slices at `cycles=max` with exit-bound guests still re-arm the slice timer
-  often; and `KVM_Overhead()` errs towards charging the guest, so exit-heavy guests
-  at low fixed cycles can run slower than on an emulated core. Check both with the
-  benchmark set.
+- [x] Exit-heavy guests at low fixed cycles on the KVM core (2026-12-30, cbac2edd5): `KVM_Overhead()` charged slow exits and
+  gave nothing back for quick ones. They are 2 to 6 times faster now at 3000 and 20000 cycles, see KVM-TODO.md. Guests
+  that do nothing but port I/O or DOS calls are still slower than on an emulated core: the exits take the host's time.
+  The slice timer at `cycles=max` stays as it is: armed about once in three exits, 0.45 of the 8.8 us of a port read.
 - [x] Start-up: the first slot build took about 160-190 ms; done in step 22 (a few ms). A
   whole start and exit takes 0.28 s on KVM, 0.20 s on the other cores (2026-12-19).
+
+# KVM core on Windows (Windows Hypervisor Platform)
+
+- [ ] The same kind of core for Windows (idea of the user, 2026-12-27), with the API that QEMU's whpx accelerator
+  uses (WinHvPlatform.dll, `winhvplatform.h`, MinGW has it). An assessment from core_kvm.cpp and the headers, nothing
+  is built or measured. Users need a 64-bit Windows with the optional feature "Windows Hypervisor Platform" on.
+  - [ ] First a small Windows program that measures the time of an exit (port I/O, device memory) and how exactly
+    WHvCancelRunVirtualProcessor() ends a run. That decides if it is worth it. Needs a real Windows PC.
+  - Has a counterpart: the VM and its memory, registers, XSAVE state, port I/O, HLT, interrupt window, MSR and exception
+    exits, dirty pages (WHvQueryGpaRangeDirtyBitmap), and WHvSuspendPartitionTime() for save states.
+  - Device memory: KVM decodes the instruction, Windows only reports the exit. Use the emulated core for it, or
+    WinHvEmulation.dll.
+  - No counterpart found for coalesced MMIO (the queued video memory writes) and for the shared register page
+    (KVM_CAP_SYNC_REGS). Planar VGA modes are probably slower.
+  - The end of a time slice is a POSIX timer signal, on Windows it has to be a second thread that cancels the run.
+  - core_kvm.cpp has KVM calls throughout: split off what both can use (time accounting, choice of the core, 3DNow!
+    and x87 handling) before a second one is written.
+  - Load the DLL at run time, so that DOSBox-X still starts without it.
 
 # Normal core (core=normal) speed
 
@@ -1430,7 +1722,7 @@ table) through memory. Branch prediction is not the problem.
   last_ea86_offset, ea_table, BaseDS/BaseSS, base_val_ds/ss and ea_seg are all
   written before every instruction. Reset them only after an instruction that
   had a prefix (or a segment load), from values cached at CS/DS/SS loads.
-- [ ] Segment limit checks: every memory operand of a segment with
+- [x] Segment limit checks: every memory operand of a segment with
   do_seg_limits calls the out-of-line Core_SegLimitCheckSlow (4%, Doom runs a
   flat 4 GB DOS4GW segment). Precompute per segment register at load time
   whether reads/writes can fault at all (expand-up, limit FFFFFFFF or a 32-bit
@@ -1449,7 +1741,7 @@ table) through memory. Branch prediction is not the problem.
   saves the indirect call and the core.ea_seg store. After the fetch cache most
   of EA_32_05_n is its Fetchd; inlining GetEAa at its hundreds of uses would grow
   the loop a lot, so measure code size against the gain.
-- [ ] Win95 shutdown (ExitWindowsEx(EWX_SHUTDOWN), ~/emu/win95, found 2026-12-16).
+- [x] Win95 shutdown (ExitWindowsEx(EWX_SHUTDOWN), ~/emu/win95, found 2026-12-16).
   - [x] All cores (and the upstream build) ended in "E_Exit: IRET:Illegal
     descriptor type 0" (or 13): the VMM at 0028:C00013D1 IRETs to the 16-bit
     client's LDT code selector 1BEF, already freed. Fixed in 37510ab94: #GP(selector) as
@@ -1497,7 +1789,7 @@ table) through memory. Branch prediction is not the problem.
   could test the stored result directly (as dynrec's gen_branchflag_inline does).
   Small here.
 - [ ] Not in this profile: x87 (Doom uses none; Quake would show the C FPU, the
-  dynamic cores gained most from their host FPU paths), REP MOVS/STOS per element,
+  dynamic cores gained most from their host FPU paths; REP MOVS/STOS are done, 37bdca26d),
   and protected-mode Windows workloads (paging, V86). Profile Quake and a Win9x
   workload too.
 - Not worth it on this host: computed goto for the opcode dispatch (0.09% branch
@@ -1529,13 +1821,22 @@ table) through memory. Branch prediction is not the problem.
 - [x] HX-DOS: sound played about 5% slow and low (440 Hz tone recorded as
   416 Hz): HX's SB16.DLL plays 48000 Hz at about 45454 Hz. Fixed in aa142d3e1:
   mixer rate defaults to 44100 in HX-DOS builds (tone now 441 Hz).
-- [ ] HX-DOS: short dropouts at 44100 Hz, about one a second (9-19 gaps of
-  10-20 ms in a 13-15 s tone, against 3-4 at 48000 where the slow playback
-  kept the queue full). Not changed by 4 SDL waveOut buffers instead of 2,
-  blocksize 2048, the outer mixer at 48000, or inner cycles=1000. Suspects:
-  HX's waveOut completion thread timing, or clock drift between the nested
-  emulators (test setup: HX build run inside the Linux DOSBox-X, outer audio
-  recorded with SDL_AUDIODRIVER=disk, PC speaker tone program).
+- [ ] HX-DOS: sound inside the Linux DOSBox-X, measured again on 2026-12-28. The dropouts noted here before were mostly
+  the recording (SDL_AUDIODRIVER=disk without SDL_DISKAUDIODELAY) and the dynamic core, which is too slow for this nested
+  test (a 15 s tone takes 71 s). Use core=kvm outside and DX-CAPTURE /A /-D.
+  - [x] HX's clocks were up to 27 ms wrong, and the inner DOSBox-X lost 3% of the time (increaseticks() cuts steps of more
+    than 20 ms), so that its mixer ran dry. The cause was the PIT of the outer DOSBox-X: after a read that another thread
+    interrupted, it returned the bytes of the count in the wrong order for good. src/tools/pittest.
+  - [ ] Run src/tools/pittest/pitlatch.c on a real PC: its expected results come from the data sheet and Linux KVM.
+  - [x] Many runs still have about 20 jumps in the waveform a second, from the start to the end, though the mixer does not
+    run dry. Not DOSBox-X: HX's SB16.DLL writes one half of its 16 KB buffer (8192 bytes) at every interrupt without
+    checking that so much is free. Where it writes depends on how the sound starts: at 6080 while 200 plays is right, at
+    1600 while 8400 plays overwrites what is being played, and it stays so. The interrupts come every 46.4 ms, with one
+    write each. SDL blocks of 2048 or 4096 samples instead of 2940 do not help: 6 of 8 runs wrote to the half that plays.
+    Not tried: starting the sound in another way (waveOutPause(), then waveOutRestart() with both blocks queued).
+  - [x] At the exit the last block of sound repeated for up to a second: SDL waited for its last two buffers
+    (DIB_WaitDone), HX reports the second one as done only after a second, and its driver plays the 16 KB buffer again
+    and again until then. Now waveOutReset() in the HX-DOS version. Not tested on a real DOS PC.
 - [ ] HX-DOS, HX side (not DOSBox-X): in a waveOut test program a busy main
   thread halved how often WOM_DONE arrived (178 of 376 buffers in 8 s), and a
   main thread in timed waits on the audio thread crashed in HDPMI (exception
@@ -1589,17 +1890,37 @@ resource template checksums were wrong, no \_S5 and no power-off, the SCI was
 never released, TMR_STS came half as often as it should, no byte accesses to
 the PM1 registers, and the PM timer returned more than 24 bits.
 
-- [ ] The SCI has IRQ 9 alone: another device on IRQ 9 lowers or raises the line
-  without regard to it. Sharing needs a line state per source in the PIC.
-- [ ] GBL_RLS is only logged; the global lock and GBL_STS are not emulated.
+- [x] The SCI shares its IRQ with PCI devices: a line state per source in the
+  PIC (`PIC_SetIRQLine()`, pic.h).
+- [x] GBL_RLS is only logged and GBL_STS is never set: not needed (checked 2026-12-28). They are for the side that waits
+  for the global lock, and this BIOS never takes it or waits for it; no field in the DSDT uses it. The lock itself is in the
+  FACS, where the guest can take and release it. Linux 6.18 and the Setup of Windows XP SP3, Vista and 7 (KVM, start only)
+  enable the event (GBL_EN) and never write GBL_RLS. It would be needed for hardware that the BIOS and the guest share
+  through the lock, such as an embedded controller.
 - [x] INT 15h E820h reports the ACPI region. All of it is type 4 (NVS), also
   the tables: they are in memory of their own, not in RAM that the guest
   could reclaim.
 - [x] The GPE0 block (82Ch) has events for the keyboard (3) and the mouse (4) as
   wake-up devices. It must exist in any case: ACPI.SYS of Windows 98 allocates
   0 bytes for its event table without one and crashes in the VMM.
-- [ ] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
-  reserved size` are never read. Implement or remove them.
+- [x] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
+  reserved size` were never read, 2026-12-27. Checked with
+  `src/tools/acpitest/acpitest.py` (normal, dynamic_x86, dynamic_rec, KVM) and
+  Linux. The states have the I/O base at the end, states of older versions
+  are taken as 820h. A Windows 98 installed without ACPI starts with them.
+  Not tested: Windows installed with ACPI (needs a new installation). The
+  Windows 2000 in ~/emu/win2k_vm was installed without ACPI and stops with
+  7Bh when it is on, whatever the settings and also with `bios
+  date=01/01/92` (the same before this change). With `acpi=off` it starts.
+- [x] The debug port (`ACPI_DEBUG_IO`, 840h, `\DBGV` in the DSDT) was not
+  connected, 2026-12-27. AML code can write numbers of 32 bits to the log with
+  it (`misc=debug` in [log]). Checked by `acpitest.py`.
+- [x] A state of DOSBox-X's own DOS loads after another system was booted (2026-12-27): load() asks its questions, resets
+  the machine, and the first shell loads the state at its prompt instead of running AUTOEXEC.BAT (`after_reset` in
+  savestates.cpp). That needs the callbacks and DOS_GetMemory() blocks of the new DOS where a fresh start has them:
+  compared for svga_s3, cga, tandy and EMM386, and with IPX, NE2000 and GUS. Test: `savestatetest.py --what dB 8B`,
+  also with `--pc98`. A guest that only jumps to FFFF:0000 brings DOS back without VM_EVENT_RESET; IPX had no interrupt
+  handler then (fixed 2026-12-27, `ipxtest.py --restart jump`).
 - [x] Save states contain the ACPI registers, the PM timer event and the table
   memory (`ACPITEST S` in `src/tools/acpitest`, normal, dynamic_x86,
   dynamic_rec and KVM cores).
@@ -1626,14 +1947,18 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   before loading if the image was changed after that or is missing (entry "Disk_Images" of the state: time of the last
   write, and a write counter for the same session). Only hard disk images; for floppies and VHD parents it does not
   look. Open:
-  - Drive letters in DOS (Drives[]) whose image file is gone are still dropped with only a message in the log.
-  - A state saved during a ViRGE image transfer loses the rest of the transfer.
+  - Drive letters in DOS (Drives[]) whose image file is gone are dropped with a message in the log. Until 2026-12-28 that
+    crashed: the data of the drive in the state was not skipped, and the rest was read from the wrong place. Test:
+    src/tools/savestatetest/drivegone.py.
+  - [x] A state saved during a ViRGE image transfer lost the rest of the transfer, fixed on 2026-12-28. Test:
+    src/tools/savestatetest/virgexfer.py.
 
 ## ACPI version (`acpi=`)
 
 The setting decides which version of the specification is emulated, so
 everything the guest can see has to follow it (ACPI_version, 100h = 1.0,
-10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c). 1.0 and 1.0b differ only in the log so
+10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c, 300h to 30Bh = 3.0 to 3.0b,
+400h and 40Ah = 4.0 and 4.0a, 500h, 50Ah and 600h = 5.0, 5.0a and 6.0). 1.0 and 1.0b differ only in the log so
 far, and so do 2.0 to 2.0c.
 
 Reference: `apis/acpi` in the decomp-doc repository, compiled from every
@@ -1644,8 +1969,39 @@ table, field, flag, object and AML opcode.
 - [x] 2.0 to 2.0c (2026-12-23): RSD PTR revision 2, XSDT, FACP revision 3 with the
   X_ fields, PM profile, boot flags and the reset register (port 834h, value 1),
   FACS version 1, DSDT revision 2.
-- [ ] 3.0 and later. Until a version is done, selecting it leaves ACPI off and
-  logs a warning.
+- [x] 3.0 to 3.0b (2026-12-29): FACP of the XSDT revision 4, MADT revision 2, and from
+  3.0a on the flag "MSI Not Supported" (no emulated device has message signaled
+  interrupts; Linux turns them off then). The flag USE_PLATFORM_CLOCK is left clear:
+  it would keep Windows from using the time stamp counter, its fastest clock. The new
+  objects are optional or for things that are not emulated (thermal zones, batteries,
+  PCI Express). The tables that Windows 98 to XP read are the same as with 2.0c, byte
+  by byte, without an APIC; with one only the revision of the MADT differs.
+  Tested: src/tools/acpitest on normal, both dynamic cores and KVM; Linux 6.18 (3.0
+  and 3.0b on KVM, 3.0a on dynamic_x86) without ACPI errors, powers off; Windows 10
+  (3.0b, HPET, KVM) starts, and powers off; Windows 7 Setup (3.0b, KVM) up to its first page.
+- [x] 4.0 and 4.0a (2026-12-29): MADT revision 3 and FACS version 2, the FACP is the one
+  of 3.0b. The flag 64BIT_WAKE_SUPPORTED_F is clear: there is no sleep state that wakes
+  through the waking vector. The new tables and objects (hardware errors, power meters,
+  fans, batteries, wake alarm) are optional and for things that are not emulated.
+  Windows 98 to XP see the new version of the FACS, nothing else is new for them
+  without an APIC; not tested with 4.0. Tested as 3.0 above: ACPITEST, Linux (4.0 on
+  KVM, 4.0a on dynamic_x86), Windows 10 and the first page of Windows 7 Setup (4.0a).
+- [x] 5.0, 5.0a and 6.0 (2026-12-29): FACP revision 5 with 268 bytes, or 6 with 276. The
+  new fields are zero: the sleep registers are for machines without the PM1 registers,
+  the hypervisor name is for hypervisors. MADT and FACS as in 4.0.
+- [x] The access size in the register descriptions (GAS) of the FACP was 0, undefined. It
+  is set from 3.0 on, 2.0 has no such field. With a FACP of revision 5 or later the HAL
+  of Windows 10 takes 0 as byte access, too small for PM1 (hal.dll 22H2, C0000001h). It
+  then never sets up the 8259, whose timer interrupt arrives as vector 8: bug check 7Fh,
+  a "double fault", in an endless loop at the logo (4 of 4 starts). Windows 7 Setup and
+  Linux do not mind.
+  Tested with that: ACPITEST on normal, both dynamic cores and KVM; Linux 3.0b, 5.0 and
+  6.0 (KVM), 5.0a (dynamic_x86); Windows 10 with 4.0a, 5.0 and 6.0 (KVM, HPET) starts
+  and powers off; first page of Windows 7 Setup with 6.0. On KVM with cputype=opteron,
+  2026-12-29: Setup from the CD up to its first page, Windows 8 with 5.0 and 6.0, 8.1
+  with 6.0, and XP SP3 with 6.0 (it uses the APIC: all of the 8259 is masked, not with
+  acpi=off). Not tested: Windows 11, 98 and 2000 with 3.0 and later, and complete
+  installations other than Windows 10.
 - With 2.0 there are two FACPs: the RSDT has the one of ACPI 1.0 (116 bytes), the
   XSDT the one of 2.0 (244 bytes). Keep that for later versions. The HAL of Windows
   2000 copies the FACP of the RSDT with the length in its header into a global of
@@ -1658,7 +2014,7 @@ table, field, flag, object and AML opcode.
 - The word and dword address space descriptors have a length field in every
   version. The layout in the text of 1.0 has none, but its size for the word
   descriptor (13) includes it. Without it Windows 2000 and XP stop with A5h.
-- [ ] Table layouts per version:
+- [x] Table layouts per version:
 
   | `acpi=`      | RSDP revision | Root tables | FADT revision, length |
   |--------------|---------------|-------------|-----------------------|
@@ -1669,12 +2025,20 @@ table, field, flag, object and AML opcode.
   | 5.0, 5.0a    | 2             | RSDT + XSDT | 5, 268                |
   | 6.0          | 2             | RSDT + XSDT | 6.0, 276              |
 
-- [ ] FADT flags and fields only from the version that added them: DCK_CAP
-  1.0b, the reset register and the 64-bit X_ fields 2.0 (done), and so on.
-- [ ] AML: the writer must not emit opcodes that the selected version does not
+- [x] FADT flags and fields only from the version that added them: DCK_CAP
+  1.0b, the reset register and the 64-bit X_ fields 2.0, and so on.
+- [x] AML: the writer must not emit opcodes that the selected version does not
   have (the opcode enums in bios.cpp already note the version). DSDT revision
-  1 means 32-bit integers, 2 means 64-bit ones (2.0).
-- [ ] Methods: \_OSI is new in 3.0, guests before it are told apart by \_OS.
+  1 means 32-bit integers, 2 means 64-bit ones (2.0). Checked on 2026-12-29 with
+  a parser of our own: the DSDTs of all 14 versions, each without PCI, with the
+  defaults and with many PCI cards, HPET, APIC and PIIX4. All opcodes, predefined
+  names and resource types are of ACPI 1.0, and only the header differs between the
+  versions. The writer has no functions for newer opcodes: one that is added has to
+  look at ACPI_version.
+- PCI0 has both _HID and _ADR, of which ACPI 6.6 allows only one. Left as it is:
+  Windows 98 to 10 and Linux work with it.
+- [x] Methods: \_OSI is new in 3.0, guests before it are told apart by \_OS. The
+  guest provides both, and the DSDT calls neither.
 - [x] Test with more than one version (2026-12-23), each guest with the same
   installation, made with `acpi=1.0b`. `acpi=1.0`, `1.0b`, `2.0` and `2.0c`: Windows
   98, 2000 and XP start and power off by the power button (KVM). `1.0` (KVM) and
@@ -1699,12 +2063,14 @@ table, field, flag, object and AML opcode.
   resources of the current settings; the reserved ports of the ACPI
   registers; \_PR processor object.
 - [x] PCI interrupt routing: _PRT with one link device for each IRQ in use.
-- [ ] The link devices are fixed to the IRQ of dosbox.conf. Real ones
-  (_PRS/_SRS/_DIS on the PIRQ registers) depend on the PIIX IRQ routing in
-  the section above.
-- [ ] Put the registers where the chipset has them when PIIX4 is emulated:
-  the PIIX4 power management function (8086:7113) with its PMBASE register.
-  Only the PIIX4 IDE function (7111) exists now.
+- [x] The link devices are fixed to the IRQ of dosbox.conf. Real ones
+  (_PRS/_SRS/_DIS on the PIRQ registers) are not needed, no more than the PIRQ
+  registers themselves (see "The PIRQ registers of the bridge").
+- Not planned (user, 2026-12-29): the registers where the chipset has them when
+  PIIX4 is emulated, with the power management function (8086:7113) and its PMBASE
+  register. No guest is known to need it: Windows and Linux take the addresses from
+  the FACP, and in Linux 6.18 only a quirk (reserves the ports) and the SMBus
+  driver look for that function.
 - [x] No duplicate devices: the PnP BIOS reports the same motherboard devices
   as the DSDT, but Windows 98, 2000 and XP list each of them once.
 - [x] How each version decides to use ACPI: Windows 98 setup needs
@@ -1750,9 +2116,23 @@ table, field, flag, object and AML opcode.
   with ACPI and PIIX4, where the ISA bus in the DSDT has the address of the
   bridge: sound, power button. An XP or 2000 that was installed without the
   bridge stops with 7Bh when it is added. Windows 98 installs both bridges.
-- [ ] The PIRQ registers of the bridge have no effect, there is no $PIR table
-  (INT 1Ah AX=B10Eh). Windows 2000 and XP take the IRQ of the ES1371 from its
-  PCI configuration and do not need it.
+- [x] The PIRQ registers of the bridge have no effect, there is no $PIR table
+  (INT 1Ah AX=B10Eh): not needed. Each PCI card has the IRQ of dosbox.conf in
+  its interrupt line register, as if the BIOS had routed it. Windows 2000 and
+  XP take it from there (ES1371), and Linux 6.18 without ACPI too: its RTL8139
+  driver gets its interrupts on IRQ 10 and 11, with and without the PIIX4
+  bridge (KVM, dynamic_x86, 2026-12-28).
+- [x] PCI BIOS: the protected mode entry point that INT 1Ah AX=B101h returns in
+  EDI did nothing, and each 32-bit caller got a triple fault (IRETD for 16-bit
+  code instead of RETF). It works since 2026-12-28, with the functions of INT
+  1Ah. `pci bios protected mode entry point=false` turns it off. No guest that
+  uses it is known. Test: src/tools/pcibios. There is no BIOS32 directory: Linux
+  would use it instead of the direct access to the bus, which works.
+- [ ] When the Pentium MMX laptop is connected again (user, 2026-12-28): see if
+  the PCI BIOS entry point works there as expected, if its BIOS has one. Run
+  PCIBIOS.COM of src/tools/pcibios without W (that would write to a PCI device)
+  and without EMM386. It says if there is none. R and P lines should be the
+  same, with 0 at the end of P.
 - [x] Windows 2000 with `acpi=off` (upgrade from Windows 98 without ACPI, KVM,
   HAL "Standard PC") is like XP: with the date 01/01/92 no PCI bus and no
   ES1371; with `bios date=12/31/99` setup stops with 7Bh, with
@@ -1789,12 +2169,11 @@ table, field, flag, object and AML opcode.
   waiting (KVM: 17-21 s of CPU time): 13 s for the seeks and the rotation of the
   emulated disk (`hard disk instant mode=true`: 48 s, dynamic_x86 51 s), 20-25 s
   in pauses of 0.1 to 4 s without a disk command.
-- [ ] Test each version, both a new installation with ACPI and an existing
-  APM installation with `acpi=off`: boot, Device Manager without conflicts,
-  shutdown powers off, power button, sound/network/IDE interrupts. Run with
-  the normal, dynamic and KVM cores.
-- [ ] When this works, remove the "very experimental" warning from the
-  `acpi` help text and decide whether the default should change.
+- [ ] ACPI versions, not tested yet: complete installations with 3.0 and later other than Windows 10, Windows 98 and 2000
+  with 3.0 and later, Windows 11. Done, see above: Windows 98, 2000 and XP with 1.0b, 2000 and XP with `acpi=off`,
+  64-bit Vista with 2.0c, Windows 10 with 2.0 and 4.0a to 6.0 (KVM, partly dynamic_x86).
+- [x] The "very experimental" warning is gone from the `acpi` help text,
+  2026-12-29. The default stays `off`.
 
 
 # S3 emulation
@@ -2030,6 +2409,117 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   14h (FFh for text) and 12h bit 6 do, how long a load takes on the real
   hardware (the BIOS polls bit 7), how many scan lines it loads (16 here),
   and whether attribute bit 3 is what selects the half with 512 characters.
+
+# Pro AudioSpectrum emulation
+
+- [x] Built-in MS-DOS driver (user, 2026-12-26): `src/hardware/pasdrv.cpp`, `[sblaster]` `pas driver` = auto (on with
+  sbtype=pas, pasplus, pas16), `pas irq` and `pas dma`. INT 2Fh AH=BCh, state table, function table, device MVPROAS with
+  the command language. Test: `src/tools/pastest`, compared with MVSOUND.SYS 3.15 and 3.24. Without a driver the user's
+  DOOM (DOOM19S) has music but no sound effects, with it both, as loud as with sbtype=sb16. Also checked: Heretic, Duke
+  Nukem 3D ("MVSOUND.SYS not loaded." without it), Inca (device commands), DOS boxes of Windows 3.1 in standard and
+  enhanced mode, save states, guest MS-DOS 3.3 with the real driver.
+  - Mixer select 0 is the output mixer and 40h the input mixer (78Bh data bit 5). Media Vision's C header COMMON.H has it
+    the other way round, the assembler headers, MVSOUND.SYS 3.15 and the Windows NT driver agree on this.
+  - A level of 50% is half the amplitude, not half the steps of the chip as with MVSOUND.SYS: Inca sets three controls in
+    a row to 88%, 55% and 50%, about -68 dB with the attenuation tables of pas.cpp. With the real driver it is nearly
+    silent here. So those tables (from 86Box) may fall too fast, a measurement on a real card would tell.
+- [x] The card in save states (user, 2026-12-26): component "PAS" (pas.cpp), loaded after "DMA" and "Mixer" and before
+  "PASDriver" and "Pic" (the components load in alphabetical order). Test: `pastest.py --savestate`, also in a new process
+  with another IRQ and DMA channel. Found with it: the DMA state had no transfer mode, so in a new process no card got data
+  until the guest programmed the channel again (sb16 too), and a callback that is not in the table of dma.cpp was read
+  from beyond the end of the table.
+- [x] Pro AudioSpectrum leftovers: the volume keys (Ctrl+Alt+U/D/M) and INT 2Fh AX=BC05h of the DOS driver, and the FM level of
+  `pas` and `pasplus`. The LMC835 of these cards is an equalizer that is used as a mixer: bit 6 of a level selects the input or
+  output mixer and is not part of the loudness, and "flat" is off. The table had it as one range of 24 dB. That was the reason
+  for the FM scale of 7f7f3de92, and FM at 0% could be heard. Now all three cards are equally loud (`pastest.py --levels`).
+  MVSOUND.SYS 3.24 oddities in the emulation: see `src/tools/pastest/README.md`.
+
+# Recording from the host's microphone
+
+- [x] (user, 2026-12-29) Does recording from the host's microphone still work with the Sound Blaster, and can the other
+  cards use it? It gave sound, but at the wrong pitch, with gaps, and noise in 16 bits. Fixed in 3fd137fd3, with a checkbox
+  and a submenu in the Sound menu. Checked with the 64-bit MinGW build under Wine and a 1000 Hz tone from a private
+  PipeWire: Sound Blaster 16 and Pro (8 and 16 bits, mono, stereo, direct mode), WSS, GUS, AC'97, HD Audio.
+- [ ] Test in Windows with a real microphone; a Visual C++ build; the Sound Blaster Live! with the microphone (it is open
+  only while a capture buffer is active, so the monitoring of the input is silent without a recording).
+- [x] (user, 2026-12-29) Linux and macOS, also with SDL1. Done in 177dee102 without SDL: ALSA's default device and a CoreAudio
+  audio queue. Sound Blaster 16 and Pro, WSS and GUS checked with SDL1 builds and a 1000 Hz tone (Linux: a private
+  PipeWire; macOS: made in a test copy at the pace of a virtual input).
+- [x] Linux with SDL2 checked in the same way (2026-12-30), also with the ES1370, ES1371 and ES1373.
+- [ ] Linux and macOS: test with a real microphone, AC'97, HD Audio and the Sound Blaster Live!. macOS: an SDL2 build, the
+  permission question of the app bundle (does the sound start after "Allow", or only at the next recording?), the menu,
+  an input with two channels.
+- [x] 32-bit MinGW builds had no microphone: `__MINGW64__` is only set for 64-bit targets. Fixed in 2144c2ebe. Checked with a
+  32-bit SDL2 build (GCC 13) under Wine and a 1000 Hz tone: Sound Blaster, Sound Blaster 16 and WSS. GCC 7.3 of `lowend-bin`
+  compiles and links the code. Not tested: Windows itself, XP (no WASAPI, silence expected), complete lowend, lowend9x, HX-DOS
+  and SDL1 builds, the toolchain of the GitHub builds, Visual C++ with the local PKEY_Device_FriendlyName.
+- [x] The ES1370, ES1371 and ES1373 recorded silence only: "recording source" added in 65e355050 (apcitest.py --record).
+- [x] ES1370/ES1371/ES1373: they recorded silence from "stereo mix" (what the card plays). Now the ADC gets both DACs
+  through the mixer of the ES1370, or the stereo and mono mix of the ES1371/ES1373 (`apcitest.py --loop`), d5dcd51b4. Tried with
+  Ensoniq's driver on Windows 95: by default it records all inputs, playback and microphone together, "Wave" only the
+  playback. With the ES1371 on Windows 2000, "Sum" is the playback; the driver sets 22.5 dB of record gain for it, so loud
+  sound clips. The CD, aux, phone and video inputs are silent, nothing is connected to them.
+- [x] Pro AudioSpectrum and PC-9801-86: they did not record, except for the Sound Blaster part of the PAS. Added in
+  980a035f1, with a CS4231 for PC-98 mode ([wss] wss=true). Tests: `pastest.py --record`, `src/tools/pc98sound`. The
+  microphone was tested with the 86 board (Linux, virtual microphone). The PC-9801-14 and -26K have no input.
+- [ ] Not tested with real software: recording programs for the PAS and the 86 board, and the PC-98 WSS with the drivers of
+  Windows 3.1, 95 and 2000 for the PC-9821. 0F48h and 0F49h ("details unknown") and 0F4Ah/0F4Bh are not emulated: look
+  at what the drivers do with them.
+- [x] The PAS and the 86 board recorded only the chosen source, not FM music or a CD. Since b9485f3c4 the PAS records what is on its
+  input mixer (FM, CD, line, microphone, PC speaker, on the PAS 16 the Sound Blaster part, which is not tested), each with
+  its level there. "recording source" is the line input or the microphone, whichever is louder. The 86 board has two
+  volumes for the A/D converter at A466h, 001b for FM and 011b for line and CD. The cards get the sound of the other mixer
+  channels from `MixerTap` (mixer.h). Tests: `pastest.py --mixer`, `pc98sound.py --only mix`.
+- [x] The sample ports of the PAS (F88h, F89h), without DMA: playback, recording and the sample interrupt (341872026). Used by
+  Leather Goddesses of Phobos 2 (`MADE -a -m LGOP2`, timer 0 divisor 149, mono) and the demo of Star Control II
+  (`SC2_DEMO /s:PAS`, divisor 142, stereo bit; not on the PAS 16). Both write one byte per period from the timer of the PC. Most
+  other drivers only write silence there before they start DMA. It is on while DMA and the buffer counter are both off. F88h
+  is in PAS16REG.TXT ("Code Blue", 1993); nothing was found about F89h, the high byte of 16 bits is an assumption. Not tested on
+  a real card or by ear. Test: `pastest.py --direct`, also with `--savestate`.
+- [x] 86 board: the volumes of FM (A466h 000b) and of line and CD (010b) for the output, and the mute (A66Eh). The volumes after
+  a reset are those that the ITF writes (00h, 2Fh, 40h, 6Fh, AFh): FM and CD are heard, PCM is silent, and nothing is recorded
+  before a program sets 001b and 011b. The curve of the volumes is not known, linear is a guess. Bit 7 of A466h (FIFO full) never
+  came during playback, now it comes at 32 KB. Done in 025c37117. Test: `pc98sound.py --only vol mix`. Not tested: NEC's drivers.
+- [x] PC speaker: its sound was squeezed whenever something rendered the mixer within a millisecond: AdLib register writes, a
+  program that reads the DMA counter of the PAS, "sample accurate=true". Each change of the output now has an absolute
+  time, and the callback renders only the time it is asked for. `CheckPITSynchronization` also lost or added an edge if
+  the timer and the speaker were on different sides of it. Fixed in bffdb3b6d. Test: `src/tools/spktest`.
+- [x] Sound Blaster 16 in PC-98 mode: recording and playback are right with all IRQs and DMA channels (`src/tools/pc98sound`,
+  sb-*). 16-bit recordings were partly heard from the speakers, fixed in 25964edaf. PC mode with 16-bit sound on an 8-bit DMA
+  channel had the same fault, not tested there.
+
+# Moving I/O ports: ISA Plug & Play and PCI
+
+- [x] ISA Plug & Play devices have to move their base I/O port when the guest OS changes the ISA PnP configuration, as they
+  do with the IRQ and DMA channels (user, 2026-12-30). NE2000, AHA-1520 and InterWave did already, the Sound Blaster 16
+  PnP and its relatives (`SB16_PnP`) since 2026-12-30 (9dd0b5986). Test: src/tools/sbpnptest.
+  - Windows 95 and 98: moved to 240h in the Device Manager, while Windows runs, it plays sound there, also after a restart.
+  - With the DSP move the mixer and the FM ports of its range. 388h, the MPU-401, the game port and the wavetable of the
+    AWE cards have registers of their own. The wavetable only moves within 6xxh, Axxh and Exxh (`emu8k.cpp` decodes the port).
+  - Register 30h (activate) works. But the MPU-401 and the game port stay at their configured ports if the card gives them
+    none: Windows often has them as devices of their own, and the card gets a configuration without them then.
+  - A configuration without 388h leaves DOS games in a DOS box without an AdLib card, as on a real card.
+  - After a restart of the guest the card was listed once more each time, fixed too.
+  - Left: not tested with a second card (`sblaster2`), nor a move onto the ports of another device, which would take them away.
+- [x] PCI devices have to move their I/O ports when the guest OS changes the base address registers in the PCI configuration
+  space (user, 2026-12-30). All of them did, with two faults, fixed on that day (ac2af5b0a). Test: src/tools/pcimove.
+  - AC'97, AudioPCI, Live!, USB (UHCI) and the bus master IDE took over each byte of a 32-bit write. For a moment they were
+    at the address made of the new low byte and the old high byte, and a device that is there lost its ports for good.
+  - RTL8139, RTL8029, Am53C974 and BT-948 waited for the last byte and did not see a 16-bit write.
+  - Now `PCI_Device::config_written()` is called once after each write of the guest. New devices should move in it.
+  - Windows 98 moved the UHCI controller to D420h in the Device Manager. Linux 6.18 with `reserve=0xE000,0x1FA0` moves AC'97,
+    ES1371 and the Live!, and they play as before. Not tested with Windows XP.
+- [ ] The memory window (BAR0) of the S3 cards and of the DOSBox-X video device does not move: the register can be written,
+  but the window stays at `S3_LFB_BASE`, which the VESA BIOS also reports. First check whether a guest does that at all.
+- [ ] HD Audio and AHCI take over each byte of a memory base address on its own. No harm is known, the memory handlers do not
+  take each other's place. `config_written()` would fit.
+- [ ] Two devices configured to the same I/O ports: when one moves away, the other has lost the ports too (iohandler.cpp has one
+  handler for each port).
+- [x] Linux 6.18 with ata_piix and `pci bus master=piix3` or `piix4` did not recognize disks and CD-ROM drives: "failed to
+  IDENTIFY (I/O error, err_mask=0x2)". Fixed 2026-12-30 (0d7318762). Its driver reads the data port with 32-bit accesses, as a
+  PIIX allows. DOSBox-X made one access to the data port and one to port+2 of them without `enable pio32=true`, so half of
+  the data stayed in the drive. The channels of the PIIX function take them now without the setting.
+  - Disk (8 MB, read and written) and CD (6 MB) compare equal with DMA and PIO. Windows 98 on the PIIX4 works as before.
 
 # Sound Blaster 16 emulation
 
@@ -2320,16 +2810,15 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   PNPISA01.BIN is byte-identical to sbtype=sb16vibra's (checked 2026-12-06).
   The TXT decode in that archive comes from an older DUMP.EXE that misreads
   the IRQ descriptors (tag 22h has no information byte, so high-true edge).
-- Full duplex: according to the Windows 9x drivers, SB16 cards have a full
-  duplex mode (play and record at the same time). Not emulated, and how it
-  works on the card is not known yet. Probably one transfer runs on the
-  8-bit DMA channel and the other on the 16-bit one (playback 16-bit,
-  recording 8-bit or the other way), with both DSP commands active at
-  once and the IRQ status (mixer 82h) telling them apart. Find out by
-  decompiling the Windows 9x SB16 driver (the full duplex code path: which
-  DSP commands, in what order, which DMA channels), then emulate it and
-  test with a Windows 9x program that opens waveIn and waveOut at the
-  same time.
+- [x] Full duplex, 2026-12-30: worked out from the Windows 98 driver (SB16.VXD, port trace and code): two auto-init transfers
+  at once, `Cxh` on the 8-bit DMA channel and `Bxh` on the 16-bit one, always of different sizes, with one sampling rate.
+  Mixer 82h tells the interrupts apart. The description is at `SB16_Duplex` in sblaster.cpp. Test: `src/tools/sbduplex`,
+  also run with the Windows 98 driver in six combinations. The driver of the first Windows 95 has no full duplex.
+  - Not known, a real card would tell: what bit 0 and 1 of DSP register 5 do (`0Eh 05h`, the driver sets both after every
+    reset), what the card does if the two rates differ (here each has its own), and whether it also halts one direction
+    if its interrupt is not acknowledged (here as with one transfer).
+  - Not emulated: registers 08h and 10h, bit 1 (another way of the driver to stop one of the two), and mixer register
+    94h, with which some chip with two 8-bit DMA channels (not identified) selects the sizes.
 
 # Ensoniq AudioPCI emulation
 
@@ -2366,9 +2855,12 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     (the ES1370 has SERR_DISABLE; the ES1371/ES1373 use bit 8). HIB, JFAST
     and the IRQ (instead of SERR#) routing of legacy events are not
     emulated.
-  - The AK4531 codec registers are stored but its mixer (master, voice,
-    FM, CD, line, mic volumes and mutes, record source) is not applied.
-    The AK4531 datasheet is not in ~/doc/ensonigaudiopci.
+  - AK4531 mixer done, 2026-12-30, after the AK4531A data sheet (M0003-E, found at dtsheet.com): DAC1 is its FM DAC, DAC2 its
+    voice DAC. Volumes, mutes and switches of both, microphone and line for the ADC, reset and power down. Test:
+    `apcitest.py --mixer`. A program that does not set up the mixer is silent, as after a reset of the chip; the DOS driver
+    2.37 and the Windows driver set it up. The Windows driver always has the 30 dB microphone amplifier on, so the
+    recording source is taken as 30 dB below line level at that input. The ADC can record both DACs
+    (`apcitest.py --loop`). Not emulated: mono out, the clock selection (17h).
   - MIDI in (UART receive, RXRDY/RXINT, the UART FIFO pages 0Eh/0Fh),
     the joystick enable, XCTL0/XCTL1, MPEG/I2S input (M_CB, M_SBB),
     DAC_SYNC, P2_ST_INC/P2_END_INC, the CCB (PCI abort) interrupt, the 64
@@ -2377,8 +2869,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     component "AudioPCI").
   - The interrupt is raised as the mixer produces samples (about 1 ms
     granularity), not per sample.
-  - A PCI interrupt router ($PIR table, PIIX PIRQ registers) instead of the
-    fixed IRQ.
+  - The IRQ is fixed. A PCI interrupt router ($PIR table, PIIX PIRQ registers)
+    is not needed, see "The PIRQ registers of the bridge".
   - Windows 95 driver tested (57beace7b, src/tools/audiopci/w95test.py
     --image ~/emu/win95/hdd --package ~/emu/win95/ref/pci_1370.exe): it
     installs without questions, lists AudioPCI Wave Out, MIDI Synth, MIDI
@@ -2397,9 +2889,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   the ES1373 SRC bypass bits and 1Ch channel status. Tested with aptest
   (rates set as Linux's es1371 driver does) and apcitest.py --savestate
   (save/load mid-playback, all three types). Open:
-  - No ES1371/ES1373 driver tested yet: Windows 98 SE's built-in Creative
-    AudioPCI (ES1371/ES1373) driver, if it is there, and Creative's DOS
-    driver (not in ~/emu).
+  - ES1371 drivers tested: Windows 2000 and XP (their own), Linux 6.18. The
+    state bits of the sample rate converter that Linux waits for (a79541280)
+    make no difference to Windows 2000 (2026-12-29). Not tested: Creative's
+    DOS driver (not in ~/emu), any driver with type=es1373.
   - The SRC's TRUNC_START/accumulator words (the converter's internal
     state) are not updated in the RAM; AC'97 register reads other than the
     kept values (e.g. 3D, tone, other mixer inputs) have no effect on the
@@ -2454,6 +2947,122 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [ ] Changing the interrupt in the EEPROM takes effect at the next reset of the
   machine. Not tested. It is not saved when DOSBox-X ends.
 
+# Windows 10 Setup
+
+- [x] The CD of Windows 10 22H2 (32-bit) seemed not to boot (user, 2026-12-26, core=kvm, cputype=opteron). It did, but
+  its boot manager loads boot.wim (509 MB) through INT 13h with a black text screen, also in QEMU. That took 20 s,
+  because these reads waited at the hard drive data rate also with `cd-rom instant mode=true`. Now 3 s, and Setup is
+  there after about 30 s. Windows Vista, 7 and 8.1 boot from their CDs as well.
+- [x] Installed (32-bit Pro, core=kvm, cputype=opteron, memsize=4000, acpi=2.0, HD Audio, OHCI with the tablet, no
+  network, no product key), in about 20 minutes: desktop, shutdown with power off, start from the hard disk. No driver
+  for the Voodoo card and AC'97. Before there was SMBIOS, it stopped after the first restart with "could not configure
+  Windows to run on this computer's hardware": RdpSysPrepRestoreOnline of tssysprep.dll takes the ID of the machine from
+  the SMBIOS tables, and reads past its buffer if GetSystemFirmwareTable() returns 0 (setuperr.log: 0xc0000005).
+- SMBIOS 2.4 tables, BuildSMBIOSTable() in bios.cpp, option `smbios`. To check them: MEMDUMPBIN F000:0 10000 in the
+  debugger, put 960 KB of zeros before it, `dmidecode -d file`. Linux 6.18 reads them too.
+- [x] Sound and network in Windows 10 (2026-12-28, the same installation, core=kvm), with its own drivers. [ne2000] card
+  type=rtl8139 (the only one of our cards that it has a driver for): 20 MB in each direction over TCP twice without a wrong
+  byte, 6 to 7.5 MB/s, 20 of 20 pings with 20000 bytes, no errors in netstat. [hdaudio] type=ich6: 20 s of playback are the
+  same as the wave file except for the first 10 ms, 5 s of recording at the same time without breaks.
+- [x] The same disk on the dynamic core (dynamic_x86, 2026-12-28): works, but slowly. cycles=max: no desktop after 22
+  and after 19:48 minutes. cycles=fixed 400000: 12:44 and 14:10 minutes (KVM about 1 minute). Network (with the 256 MB
+  cache below): no wrong byte, 1.4 to 3.7 MB/s, 20 of 20 large pings. Playback (32 MB) the same as the file except for
+  one gap of 23 ms when the recording stopped. Two causes:
+  - [x] The code cache of 32 MB was far too small: in 7:40 minutes 69 million blocks were translated, nearly all of them
+    pushed out others; 30% of the time in translated code, about 60% translating. Now 256 MB (CACHE_LARGE_FACTOR) for
+    guests with more than 256 MB of memory on 64-bit hosts: desktop after 7:38 and 8:09 minutes instead of 12:44 and
+    14:10, 11 million blocks, up to about 350 MB more memory of the host. Doom, Quake and Windows 98 (128 and 300 MB):
+    no difference.
+  - [x] dynamic_rec: the same on x86-64 hosts. Desktop after 6:33 instead of 7:52 minutes, started together. Four sizes
+    together before that: 32 MB 8:34, 64 MB 8:20, 96 MB 7:46, 256 MB 7:36; blocks translated 102, 54, 36 and 11 million;
+    time spent translating 17%, 9%, 6% and 2%. Doom, Quake and Windows 98 (128 and 300 MB): no difference.
+  - [x] Restarts before the desktop, found on 2026-12-28 on both dynamic cores, on x86-64 and on the M1: blue screens
+    PAGE_FAULT_IN_NONPAGED_AREA (50h). The memory compression of Windows makes a read-only page writable and writes to
+    it at once, and the TLB still had the old entry. Now ExceptionPageHandler (paging.cpp) reads the page tables again
+    first, as the CPU does (0bf8a1e14, test: TLBUP). From the start to power-off, 1500 MB, cycles=fixed 400000, all with
+    0 restarts: dynamic_x86 15:28, dynamic_rec 17:16 minutes, on the M1 15:04 (32 MB cache). To find such dumps when
+    Windows has not written MEMORY.DMP yet: look for PAGEDUMP in the page file.
+  - [ ] First Encounters, the reason for the old check (word writes only), has not been tried with this.
+  - [x] dynamic_rec on ARM64 hosts: 64 MB (CACHE_LARGE_FACTOR 2). Not more, for the branches reach 128 MB for the cache
+    and the helper functions together: on the M1 they take 88 MB with it. From the start to power-off 13:23 instead of
+    15:04 minutes, started together, one pair of runs. 392 CPU tests with 16 and 300 MB give the same results. ARM64
+    hosts with Linux and Windows are not tested. Other 64-bit hosts keep 32 MB (PowerPC branches reach 32 MB).
+  - [ ] 256 MB is still too small for Windows 10: 95% of the blocks were pushed out, and the 16384 code pages ran out
+    too. Smaller blocks would help more than a larger cache: a block had 1115 bytes on average for 5 instructions (16
+    bytes) of the guest, and 62% of that hardly ever runs (3 memory accesses per block, each with all of it):
+    - [x] One check and one exit for page faults and other exceptions of a memory access (dyn_check_mem_exception_al):
+      about 990 bytes, desktop after 6:55 instead of 7:26 minutes, started together.
+    - [x] One slow path for the limit check and the access (dyn_access_*): 761 bytes, desktop after 5:44 instead of 6:54
+      minutes, started together. Doom 957 -> 740 bytes. Video memory has no TLB pointer and always takes this path:
+      without the quick compare at the start of dyn_access_limit_faults Doom was 2% slower.
+    - [x] The direct writes to code pages as shared routines, one for each combination of registers
+      (dyn_codepage_write_shared): 687 bytes, desktop after 5:28 instead of 5:50 minutes, started together. Doom 671
+      bytes, Doom and Quake as fast as before. A loop that writes nearly only to its own page is 7% slower for the call
+      (without direct writes a similar loop took 80% more host cycles, e1011c010).
+    - [ ] What is left in a block of Windows 10: exits 104 bytes, slow path 134, access 122, limit check 93,
+      instructions 59, start and end 108, stack address 47.
+  - [x] cycles=max is much slower than cycles=fixed 400000 here: desktop after 15:13 and 15:07 minutes instead of 8:09
+    (256 MB cache). Left as it is (2026-12-28). While Windows starts it mostly runs new code, and then about 70000
+    cycles are all the host can do; the 360000 are only for code that is already translated. The cut to a third in
+    increaseticks() never happened. The other immediate cut did, 3.6 times per second: after a step of more than 15 ms
+    (`ticksAdded > 15`) the cycles go down at once by 12% or more, and up only every 250 ms.
+    - Without any immediate cut: 10:40 minutes. But on a busy host Doom and Quake then lose 1.1 to 1.9 s in 20 s in
+      steps of more than 20 ms, instead of 0.1 to 0.3 s (cores normal, dynamic_x86, kvm; Quake on kvm about 2 s either
+      way). On an idle host no difference.
+    - Cut only if the step also took longer than the time that it emulated: games as before, but Windows 10 needs 15:45,
+      just as many cuts. Only if that happens twice in a row: 13:08, and the games lose 0.3 to 0.6 s.
+    - The rest is probably no fault: with fixed cycles the clock of the guest runs slower than real time, so Windows
+      does less of its regular work until the desktop is there (about 72 G cycles, estimated, instead of 105 G). Use
+      fixed cycles for Windows 10 on the dynamic core.
+- [ ] Not tested: 64-bit Windows 10, the other CPU cores, updates, a real network.
+- [x] Windows 11 25H2 (64-bit only) did not boot (user, 2026-12-27). Its kernel looks for CMPXCHG16B, LAHF/SAHF in 64-bit
+  mode and SSE4.2 in CPUID and uses POPCNT without looking, which the Opteron does not have (triple fault after the logo).
+  New: cputype=core_i7, the first Core i7 (Nehalem). It has no AVX, and AMD's CPUs with SSE4.2 do. Setup starts with
+  core=kvm (memsize=2000 to 4096, acpi=2.0).
+  - 5C HAL_INITIALIZATION_FAILED (110, 5250631, 14, C0000001), with the logo on the screen: the fourth number is a problem
+    code of the HAL's timers, 14h: no clock source (HalpTimerSelectRoles). It does not use the PIT and the RTC. It takes
+    the timer of the local APIC if CPUID leaf 6 EAX bit 2 (ARAT) says that it never stops, or an HPET. The real first
+    Core i7 has an HPET and no ARAT, ours the other way round.
+  - Method: the debugger over mcp_server, `EXEC MEMDUMPBIN 0:address length FILE` with 64-bit addresses; the names of the
+    functions from the .pdb of ntoskrnl.exe (Microsoft's symbol server; the kernel is in sources/boot.wim, image 2).
+- [ ] Windows 11 Setup then refuses the PC: "The processor needs to have two or more cores", "The PC must support TPM 2.0",
+  "The PC must support Secure Boot" (that means UEFI). It does not complain about the CPU type itself and 4 GB of RAM; the
+  disk was not checked, there was none. DOSBox-X has none of the three. Not tested: the installed system.
+- [x] core_i7 on the emulated cores: SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, LAHF/SAHF in 64-bit mode,
+  FISTTP. sse4.cpp and sse_fp.cpp have the arithmetic, core_normal/prefix_0f_sse4.h and prefix_0f_mmx.h the instructions
+  for all interpreters, Sse4() in core_long/dyn_translate.h emits them for a host that has them (x86-64-v2). The 32-bit
+  dynamic cores leave them to the normal core. Tests: SSE4 and LONG4 in src/tools/cputest, the same as under KVM.
+  - The interpreter runs CMPXCHG16B, RDTSCP and the SSSE3 instructions with MMX registers, also in the dynamic core.
+- [x] core_i7 with 64-bit Linux (6.14, Ubuntu's kernel, own init with glibc's SSE4.2 string functions): boots on the
+  dynamic core and on KVM, all results of the programs are the same.
+- [x] Windows 11 25H2 on the dynamic core (core=dynamic_x86, memsize=3000, acpi=2.0): Setup is at its first page, the
+  language settings, after 200 seconds. Not tested further, and not with the interpreters, which are too slow for it.
+- [ ] core_i7 is not tested on an Intel host.
+- [x] HPET (2026-12-29), option `hpet` in [dosbox], off by default (user): src/hardware/hpet.cpp, as in Intel's ICH. ACPI
+  table, device PNP0103, legacy replacement for IRQ 0 and 8, pins 20 to 23 of the I/O APIC, save states. No FSB
+  interrupts. Specification: IA-PC HPET 1.0a (Intel).
+  - Tests: src/tools/hpettest on all cores, with and without APIC. Linux 6.18 with clocksource=hpet: 10 s of the RTC are 10.00 s.
+    Windows 10: device without an error, clock right. Setup of Windows 7 and of 64-bit Vista starts. XP and 11 not tested.
+  - Windows 10 (core=kvm, opteron) has its desktop after 56 instead of 68 s, twice: its timer interrupts come from the HPET,
+    and it no longer reads register C of the RTC for each (370000 reads). QueryPerformanceCounter() takes 12 to 20 us with
+    the HPET or the ACPI timer, and 0.03 us with cputype=core_i7, whose time stamp counter it uses.
+- [x] src/tools/nettest.py --core kvm failed now and then with "time to send" of rtl8139test: it used 20000 cycles, which are
+  20 us of guest time per millisecond on KVM, 2% of a CPU. It uses 300000 there since 2026-12-29 (0 of 5 runs failed, 3 of 7
+  before, and 0 of 8 with cycles=max).
+  - [ ] "packets lost in a burst" of oditest and ndistest came in 3 of 16 of those runs, then not in 60 runs of the two tests
+    alone (30 with 20000 cycles) nor in 32 of all five. The queue of the NDIS driver (32 packets) is not the reason, 10 are
+    sent. Perhaps the other side was too slow with 20000 cycles.
+- [x] Linux on core=kvm measured its TSC too slow at the start when it printed little (`quiet`): 0.4 to 2.1 GHz on a host
+  with 4 GHz (6.18 i386, all starts), and its clock was too fast then, once 4.5 times. Fixed 2026-12-29, see "TSC" in
+  KVM-TODO.md: 3992 MHz in 12 of 12 starts, pentium_iii and opteron, cycles=max and fixed 100000.
+- [x] More than 3840 MB of RAM: HD Audio, SATA, USB and RTL8139 have their registers at F0000000h to F012xxxxh, where there
+  was RAM then (up to F8000000h). 64-bit Vista stopped with C000021A, Windows 11 restarted again and again. They move to
+  FE8xxxxxh and up in that case (MEM_DeviceBaseOutsideRAM()). RAM above 4 GB needs `memory file`.
+- [x] SMBIOS (2026-12-29): clock speed of the CPU (DSP0134 does not allow an unknown one), mainboard and the devices on it.
+  The speed is the usual one of the CPU type, not the cycles. No slots: the devices are all listed as part of the board,
+  so none are needed. The K6 and K6-2 had the family codes of the K5 and K6. Checked with dmidecode (12 CPU types, PCI and
+  ISA devices, after a restart), Linux 6.18 and Windows 10 (wmic). Windows measures the speed of the CPU itself.
+
 # RTL8139 network card
 
 - [x] [ne2000] card type=rtl8139 (user, 2026-12-26): Realtek RTL8139C, src/hardware/rtl8139.cpp. ne2000.cpp keeps the
@@ -2472,7 +3081,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - An installation of Windows 2000 without PCI bus gets it without a new Setup: expand pci.sys, pciide.sys, intelide.sys
   and pciidex.sys from driver.cab, set the Start value of pci, pciide and intelide to 0, and add *PNP0A03, PCI#CC_0601,
   PCI#CC_0101, PCI#VEN_8086&DEV_7110/7111 and Primary/Secondary_IDE_Channel to CriticalDeviceDatabase. Otherwise 7Bh.
-- [ ] Not tested: Windows 98 and XP, pcap and slirp.
+- [x] Windows 10 22H2 (32-bit): see "Windows 10 Setup".
+- [x] Windows ME (its own driver, dynamic_x86, 2026-12-28): found by itself, two restarts. Two machines connected with
+  ETHNET, two runs: 20 MB in each direction over TCP without a wrong byte, 40 of 40 pings with 20000 bytes, no errors in
+  netstat, 700 to 750 KB/s. A log of the frames shows no repeated ones and 2.3 ms from one machine to the other; 60% of
+  the time are pauses of about 170 ms after the last frame of each third 64 KB block, where Windows holds back its
+  acknowledgement (delayed ACK). On core=kvm one of the two stopped with 0E in KERNEL32 during the setup, as Windows 9x
+  without patcher9x does there (KVM-TODO.md); not examined.
+- [ ] Not tested: Windows XP (no installed copy at hand), pcap and slirp. Windows 98 SE brings no driver for it.
 - [x] Linux (core=kvm, cputype=opteron, cycles=max) measured its TSC much too fast at the start ("Fast TSC calibration
   using PIT", 18 to 22 GHz on a host with 4 GHz, in 10 of 12 starts on an idle host). See "RDTSC" in KVM-TODO.md.
 - Not emulated: early interrupts, wake-up, boot ROM, flow control, C+ mode (that is the RTL8139C+, revision 20h).
@@ -2494,8 +3110,11 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - Not emulated: the modem function, a secondary codec, the four and six channel
   output and the memory mapped registers of the later ICHs, the codec's analog
   inputs in the output (monitoring), its headphone and S/PDIF outputs.
+- [x] Recordings at another rate than 48000 Hz had noise 28 dB below a tone (a79541280). Tested on 2026-12-29 with Linux 6.18
+  and the driver that Windows 2000 brings (wdma_int.inf), old and new code: now -90 dB, -64 dB during a playback of
+  another rate. Not tested since then: Windows XP and Vista, a real microphone.
 - Ideas: an ICH4 type (8086h:24C5h) with six channels and S/PDIF; drivers for
-  Windows 98 and 2000 (Intel's own, not on their CDs) and DOS are not tested.
+  Windows 98 (Intel's own, not on its CD) and DOS are not tested.
 
 # SATA AHCI emulation
 
@@ -2573,24 +3192,57 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     reads, in the same (normal) and in another process (dynamic_x86, kvm). The other types without a change.
   - Linux 6.18 (i386) on normal, dynamic_x86 and kvm: disk and CD-ROM on both controllers at once, next to EHCI, OHCI
     and another xHCI controller; disk reads with 70 to 250 MB/s.
-  - Windows: not tested. There was no Windows 8 or later at hand, and no NEC driver for Windows XP to 7.
+  - Windows 10 (22H2, 32-bit) on kvm, 2026-12-28, with its own drivers: disk, CD-ROM and tablet. 100 MB read, written
+    and compared on the disk, 100 MB compared on the CD-ROM, file system clean, switches off. Disk 8 and 6.5 MB/s, with
+    `hard disk instant mode=true` in [usb1] about 140 and 115 MB/s. In the same way the disk on EHCI (about 17 MB/s) and
+    the CD-ROM on OHCI (1.1 MB/s).
+  - Unplugging the disk in Windows 10, the same day, with a test build: idle, while reading and while writing, on xHCI,
+    EHCI and UHCI. Windows sees that it is gone, the copy ends with an error, and plugged in again it can be used;
+    files copied after that were identical (xHCI, EHCI). OHCI: see below.
+  - Drive menu, 2026-12-28: "Unplug USB drive" and "Plug in USB drive" for every drive on a USB port, while the image
+    stays mounted. Tested with Windows 10 on xHCI (kvm, 3 times during a write), with save states, and the native menu
+    of the Windows build under Wine. The menu on macOS is not tested.
+  - Windows XP to 7: not tested, NEC's driver was not at hand.
+- [x] OHCI, blue screen of Windows 10 (32-bit, kvm, 1 CPU) when the disk is unplugged during a write: CEh,
+  USBSTOR.SYS+3915h, in 13 of 24 runs, and in 0 of 12 on UHCI. Examined on 2026-12-28, it looks like a race in Windows,
+  nothing to change here:
+  - The dumps: the thread of the program that writes (cmd.exe, FASTFAT, CLASSPNP, USBSTOR) is in IoStartPacket, and
+    Windows unloads USBSTOR.SYS before that call returns.
+  - A trace of the registers: a run with the crash and one without made the same 127 accesses in the same order after
+    the unplugging. Windows had taken all endpoints out of the lists, and did not use the controller again before the
+    crash.
+  - OHCI makes the three attempts for a device that is gone within one frame (the specification allows it), UHCI one
+    per frame. With one per frame on OHCI too, 2 of 4 runs still crashed.
+  - The numbers are approximate: the test could lose a command to unplug, so in some runs nothing was interrupted.
+  - Not proven: why UHCI never crashed, probably because of other timing. QEMU 8.2 is no help, it ends itself when the
+    disk is unplugged during a transfer. Not tried on a real controller.
+- [x] OHCI, unplugging the disk while idle and plugging it in 8 s later (Windows 10, kvm, 2026-12-29): 40 of 40 times
+  it was there again, and the 30 MB read from it were the same in every round, in about 30 s.
+- [x] Unplugging in Linux 6.18 (i386, 2026-12-29), on UHCI, OHCI, EHCI and xHCI, each with kvm, dynamic_x86, dynamic_rec
+  and normal: 144 times, a third each while idle, reading and writing. The transfer ended with "No such device", the
+  disk was gone 0.2 s later, and after plugging it in again reading, writing and comparing worked. No other
+  errors in the kernel's log, and Linux switched the PC off at the end.
 - [ ] USB, left:
   - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
-  - xHCI: Windows 8 and later, NEC's driver with Windows XP to 7, and suspend in a guest.
-  - EHCI: installed Windows systems (only their Setup was used), Windows 2000 SP4, and unplugging in Windows or Linux.
+  - xHCI: NEC's driver with Windows XP to 7, and suspend in Windows.
+  - EHCI: installed Windows systems other than 10 and 64-bit Vista, and Windows 2000 SP4.
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
-    `pci isa bridge=piix4` is added, with and without USB.
+    `pci isa bridge=piix4` is added. A copy sees it (2026-12-29) once pci.sys, intelide.sys, pciide.sys and pciidex.sys
+    of its driver.cab and Microsoft's registry entries for another IDE controller (KB 314082) are in it.
   - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
   - Not emulated: isochronous transfers, hubs, keyboards and mice, legacy support (SMI), PC-98.
 
 # Loading a save state writes through the guest's paging
 
-- [ ] Found on 2026-12-25 with Linux, not related to USB: loading a state that was saved while the guest had paging on
-  ends DOSBox-X (terminate after a triple fault) or resets the machine, if the guest does not map the low memory
-  that DOSBox-X's DOS uses. The CPU component is loaded before the DOS one, and POD_Load_DOS_Files()
-  (src/dos/dos_files.cpp) writes to guest memory with paging; so does ~DOS(), called from SerializeDos::setBytes()
-  when the state is loaded while DOSBox-X's own DOS still runs. Windows 7 and XP map that memory. To repeat: boot any
-  Linux, SAVESTATE and LOADSTATE.
+- [x] Fixed on 2026-12-27: loading a state of Linux or Windows 98 at the DOS prompt ended DOSBox-X with a triple fault. The
+  CPU component is loaded before the DOS one, which wrote to guest memory through the page tables of the guest. Paging is
+  off now while "Dos" is loaded (LoadWithoutPaging in src/dos/dos.cpp; "Memory" comes later and replaces the memory), and
+  DOS_Shell no longer frees its memory once the DOS kernel is gone. Tested with Linux 6.18 on the normal, dynamic_x86,
+  dynamic_rec and KVM cores, loaded at the DOS prompt and in a session with Linux, and with Windows 98 on KVM.
+- [x] The registers of the serial ports are in the component "Serial" (serialport.cpp), except those of a PC-98, which are in
+  "PC98_RS232C". What is connected (modem, nullmodem, mouse) keeps its own state and is not in the save state.
+- [x] A state of DOSBox-X's own DOS could not be loaded after another system was booted. Done on 2026-12-27, see "A state of
+  DOSBox-X's own DOS loads after another system was booted" above.
 
 # HD Audio (Intel High Definition Audio) emulation
 
@@ -2603,8 +3255,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   the wave file) and recording are without breaks.
 - Documentation: Intel High Definition Audio Specification 1.0a, and the ICH6
   manual at https://people.freebsd.org/~chuckr/audiotech/hdarefman-ich6.pdf.
-- Not tested: Windows Vista, Linux (snd-hda-intel), and Windows XP, which needs an
-  update (the UAA bus driver, KB888111).
+- [x] Linux 6.18 (i386, snd-hda-intel, 2026-12-29) on the cores kvm, normal, dynamic_x86 and dynamic_rec: playback and
+  recording at all rates from 8 to 96 kHz, both at once, pausing, and save states during a playback. With periods of
+  64 frames the driver says "IRQ timing workaround is activated": the mixer works in steps of 1 ms. Harmless.
+- [x] Windows 10 22H2 (32-bit, kvm, 2026-12-29): both inputs at six rates with WASAPI in exclusive mode. Recordings at
+  other rates than 48000 Hz had noise, fixed in 6f33a8eba. A gap in a recording is the guest being busy when its program
+  did not read for longer than its buffer.
+- Not tested: Windows Vista, Windows 7 with that fix, a real microphone (Windows builds only), and Windows XP, which
+  needs an update (the UAA bus driver, KB888111).
 - Not emulated: MSI, PCI power management, wake events, more than two channels,
   S/PDIF and HDMI, a beep generator, unsolicited responses (the jacks never
   change), mixing the inputs into the output.
@@ -2919,15 +3577,69 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   on normal and dynamic_x86 with the error alone (checked headless); the
   user confirmed it with the delay build, which was not run headless.
   Open:
-  - [ ] MSCDEX/DOS-level reads (CDROM_Interface::ReadSectors) do not check
-    SectorHasBadEDC; DOS-based protections reading bad sectors through
-    MSCDEX still get the data.
-  - [ ] MODE SELECT of the read error recovery page (01h) is only logged:
-    the retry count and DCR/TB bits a program sets are not used.
-  - [ ] C2 error information in READ CD is always "no errors"; a bad sector
-    asked for with C2 pointers but without user data/EDC reads clean.
-  - [ ] Bad sectors in images without whole sectors (ISO, 2048-byte
-    tracks, CHD/MDS sub-channel bad-sector maps) are not known.
+  - [x] MSCDEX: sectors that a program reads itself (INT 2Fh AX=1508h, READ
+    LONG) are checked with SectorHasBadEDC since 2026-12-27, with the error
+    codes of MSCDEX 2.23 (src/tools/mscdextest). In 31 raw images of games
+    only The Sims has bad sectors.
+  - [x] DOS files with bad sectors are read without an error (isoFile::Read).
+    Stays as it is, 2026-12-29: changed images (translated games) have files
+    with the wrong EDC. Do it if a protection needs it. Measured with MS-DOS
+    5.0 and MSCDEX 2.23: INT 24h once, AX=1E03h (drive D; Abort, Retry and Fail
+    allowed, not Ignore), DI=000Bh, also for a part of a file that is missing
+    from the image. INT 21h AH=3Fh then returns without carry, AX=0, and the
+    file position stays, even with good sectors in front of the bad one in the
+    same request (one read of 4000 bytes from the middle of a sector returned
+    the 2240 bytes in front of it).
+  - [x] MODE SELECT of the read error recovery page (01h): the retry count
+    and DCR are used since 2026-12-27 (src/tools/atapitest). TB and RC (the
+    bad sector is transferred, then the error) are reported as not
+    changeable. Windows 98 reads a CD with a bad sector correctly.
+  - [x] C2 error information in READ CD stays "no errors", also for a sector
+    with a wrong EDC: C2 belongs to the CIRC, for which such a sector as
+    copy protections record it is correct, and images do not have it.
+  - [x] Bad sectors in images without whole sectors (ISO, 2048-byte tracks)
+    cannot be known. CHD and MDS have no list of them either (libchdr,
+    libmirage), but a CHD with raw sectors has the wrong EDC: found since
+    2026-12-27, when raw reads of CHD images did not work at all yet.
+    Test for all sector formats: src/tools/atapitest/cdtrack.py.
+  - [x] MDS files (Alcohol 120%, version 1): track table, audio, sessions,
+    subchannel data, DVD. Tested with files written by cdtrack.py only, no
+    real version 1 file was at hand.
+  - [ ] MDS version 2 (DAEMON Tools) is encrypted (libmirage's image-mdx
+    reads it): mounted as a plain MDF, so without audio tracks.
+  - [x] Images split into several files (.mdf, .md1...), 2026-12-28. Version 1 has the names; for version 2 they are
+    found by their names (FindMdfParts, cdrom_image.cpp), and the volume descriptor decides whether .mdf is the first
+    or the last if there is a .md0 too. No real split image was at hand. The two real MDS files here (FMP music disc,
+    ~/emu/dostest/box) are version 2 with one data track.
+  - [x] Files beyond 4 GB of a DVD image had wrong data in DOS (32-bit positions on the disc in isoFile), and with UDF
+    the position in the file was wrong after a read, 2026-12-28. Test: src/tools/isotest.
+  - [x] READ(10) in the lead-out between two sessions failed with 3/11, READ CD with 5/21: both 5/21 since 2026-12-29, with
+    the address in the INFORMATION field. MMC-1 (draft 10a) wants ILLEGAL REQUEST there, cdemu returns 5/21 too; what real
+    drives return is not known (5/64 is possible as well).
+  - [x] A READ that ran from a data track into an audio track returned the audio as data, without an error, 2026-12-29. Now a
+    data block ends in front of the first sector that cannot be read (`readable_sectors()` in ide.cpp), and the next one
+    fails: 5/64 for audio, 5/21 between sessions, 3/11 for a bad sector. Before, the good sectors of the same data block were
+    lost. Tests: src/tools/atapitest/cdtrack.py; Linux 6.18 on IDE, SATA and SCSI (test program in
+    ~/.cache/dosbox-x-ai-kvm-tools/cdgap); Windows 98 copies a file that ends with the last sector in front of an audio track.
+  - [x] MSCDEX returned audio sectors as data too, 2026-12-29 (`ReadProgramSectors()`, INT 2Fh AX=1508h and READ LONG). Now as
+    MSCDEX 2.23 with ATAPICD.SYS in MS-DOS 5.0: an error, after the good sectors in front. Test: src/tools/mscdextest. The
+    CD-ROM drive on USB is the ATAPI one and was right already (Linux on UHCI, EHCI and xHCI).
+  - [x] MSCDEX, raw reads of data sectors that are not in the image as whole ones (ISO files, 2048 or 2336 bytes a sector, a
+    pregap that is not in the image) failed, 2026-12-29. Now made up with the ATAPI drive's `CDROM_EncodeSector()`, the same
+    bytes as with Microsoft's MSCDEX on that drive. Test: src/tools/mscdextest/cdraw.py.
+  - [x] Raw reads of images with 2336 bytes a sector made up the sub-header, EDC and ECC that the image has: sectors of form 2
+    (2324 bytes of data, Video CD) were wrong, 2026-12-29. Now `ReadSector()` makes up only sync and header. The EDC of such
+    images is not checked: `SectorHasBadEDC()` looks at whole sectors only. Tests: atapitest/cdtrack.py, mscdextest/cdraw.py.
+  - [x] MSCDEX, a cooked read past the end of the disc transferred the last sectors before the error, 2026-12-29. Now nothing, as
+    with Microsoft's: the drive refuses the whole command. Test: cdbad.py, no known difference in these reads is left.
+  - [ ] Not tested, no drive at hand: physical CD-ROM drives. `readable_sectors()` in ide.cpp and MSCDEX leave the checks to
+    the drive, since each question about a track is a command to it.
+  - [x] A message in the log for images of all formats without their end, 2026-12-29 (`LogIfPartMissing()`): the size of the
+    file system against the end of the data track. 8 of 124 local images are smaller than their file system, 7 of them by only
+    1 or 150 sectors; in the 2 of those that were looked at no file is past the end. So only from 151 on. Files on such a disc
+    still read as if they were shorter. Test: src/tools/atapitest/cdshort.py.
+  - [ ] CHD files made by chdman were not at hand, the test writes its own
+    (version 5, not compressed).
 
 # Hard disk BIOS
 
@@ -2944,7 +3656,7 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # SCSI host adapter emulation ([scsi])
 
-An Adaptec AHA-1542B, an AHA-1520 (AIC-6260) or an AMD Am53C974 with CD-ROM drives and hard disks
+An Adaptec AHA-1542B, an AHA-1520 (AIC-6260), an AMD Am53C974 or a BusLogic BT-948 with CD-ROM drives and hard disks
 (src/hardware/scsi.cpp, issue #4837). The drives are those of ide.cpp, on IDE
 controllers without registers.
 
@@ -2956,8 +3668,53 @@ controllers without registers.
 - [ ] AHA-1520: DMA, synchronous transfers and disconnection. The targets of both
   cards never disconnect from the bus, so with the AHA-1520 only one command
   runs at a time, as the jumpers tell the driver.
-- [ ] BusLogic cards, which are close to the AHA-1542.
-- [ ] The Drive menu has no entries for SCSI drives without a drive letter.
+- [x] ASPI for MS-DOS, built into DOSBox-X (user, 2026-12-26): src/hardware/aspi.cpp, [scsi] `aspi=auto|true|false`, with
+  every type of card. The device SCSIMGR$ is a header in the device chain, a real driver loaded later is found first. It
+  goes away when a guest OS is booted.
+  - Compared with Adaptec's ASPI4DOS.SYS 3.22 and ASPI2DOS.SYS 3.22: `scsitest.py --test aspi [--driver FILE]`, all CPU
+    cores, save states; ASPICD.SYS 4.01a finds the CD-ROM. (ASPI4DOS.SYS needs /p334: it looks for the card at 330h.)
+  - Windows 3.1, standard and enhanced mode: aspiwin.c with WINASPI.DLL 1.0 and VASPID.386 1.0, and aspitest in a DOS
+    window. What these need is not in Adaptec's specification, see the comments in aspi.cpp: the fifth byte of the IOCTL,
+    SRB command 7Fh, routines for protected mode, INT 2Fh AX=1605h, 1683h and 1685h.
+- [ ] ASPI, left: scatter/gather and the residual length (neither driver above has them, later ones do), CDBs longer than
+  12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups 3.11 (not tested).
+- [x] type=bt948: BusLogic BT-948, PCI 104B:1040 (slot 11, I/O D900h, memory F0300000h), 2026-12-29. A narrow card with
+  firmware 5.07B: it has the 8 SCSI IDs of our bus, and all BusLogic drivers below know it. `iobase` gives it an ISA
+  address too (off by default, as on the real card). A subclass of the AHA-1542 in scsi.cpp.
+  - Tests: `scsitest.py --test bt948` and `--test disk1542 --type bt948`, all cores, save states.
+  - Linux 6.18 (BusLogic.c; KVM and dynamic_x86): 48 MB written and read by three programs at once with the CD-ROM.
+  - Windows 98 finds it and installs BUSLOGIC.MPD; 20 MB to and from the SCSI disk and the 71 CAB files of its CD compare
+    equal (KVM and dynamic_x86).
+  - Windows 2000 Setup from its four floppies, ACPI 1.0b, KVM: finds the empty SCSI disk and reads the SCSI CD, stopped at
+    the license. Windows XP has no driver for the card.
+  - Windows NT 3.1 Advanced Server with `iobase=330` (KVM) and 334 (dynamic_x86), 2026-12-29: BUSLOGIC.SYS finds the card,
+    complete installation from the SCSI CD to the SCSI disk, starts from it, also after the cores were swapped. The 206 files
+    of the text mode part, a copy of I386 (1211 files, 30 MB) and a 16 MB file compare equal; shuts down.
+    With `iobase=0` its loader does not find the disk ("Could not read from the selected boot disk").
+    fsck reports a cluster chain that is too long for WINNT\NETLOGON.CHG, the same one on both: a file that NT allocates in
+    advance, probably not our matter.
+  - DOS: BTDOSM.SYS 4.32a, `scsitest.py --test aspi --type bt948 --driver BTDOSM.SYS`. It does not post an aborted command.
+- [ ] BT-948, not emulated or not tested: target mode, SCAM, commands 03h and 83h (a SCSI command without a mailbox), the
+  BIOS, Windows NT 3.5 to 4.0 (probably with `iobase=330`), a complete installation of Windows 2000. The revision, the
+  size of the memory space (4 KB) and the checksum of the AutoSCSI settings are assumptions, no document was at hand.
+- [x] CHOICE.COM seemed to hang in a DOS box of Windows 98 (`choice /c:y /t:y,25` in a batch file started by `run=`), not our
+  bug, 2026-12-29: after a key that is not in its list it beeps and waits for the next one without the time limit (code at
+  0460h), and by then the desktop has the focus, so no key arrives. With Alt+Tab to the DOS box "y" ends it. In tests,
+  let AUTOTYPE press no key after the logon.
+- [x] The Drive menu has entries for CD-ROM drives without a drive letter on SCSI,
+  SATA and USB too, 2026-12-27 (`IDE_MenuPlaces()` in ide.cpp), with the four
+  commands that such a drive can have. A new image (menu, `IMGMOUNT ... -replace`)
+  and "Unmount" are a medium change for the guest now; SATA had reported another
+  drive, the others nothing. Test: `src/tools/atapitest/cdswap.py`, also in
+  `ahcitest` and `usbtest`; the menu was checked by hand.
+- [x] Windows threw the new disc out when the disc was changed while it had the
+  tray locked ("Swap disk", new image, also with a drive letter), 2026-12-28: it
+  answers our EjectRequest event with START STOP UNIT (eject), which emptied the
+  drive. That eject is for the old disc now (`swapped_locked_at` in ide.cpp, up to
+  10 s after the change). Checked with Windows 98 on core=kvm: new image, swap with
+  and without a drive letter, unmount and a new image; `cdswap.py`. Windows 2000
+  did not lock the tray in this test (folder of the CD open), so it does not get
+  into this case; the same steps work there. Not checked: XP.
 - [x] type=aha1520pnp: ISA Plug & Play AHA-152x (ADP1522), Windows 98 finds and
   installs it. It installs the driver early in the start, when an IDE CD-ROM
   has no drive letter yet: the files of the Windows 98 CD have to be on a hard
@@ -2979,10 +3736,26 @@ controllers without registers.
   configuration space). Revision 10h is reported: for older ones the driver of
   Windows works around chip errors that are not emulated. Not tested: a DOS driver.
 - [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542).
-- [ ] Windows 95, OS/2 and later Windows NT versions are not tested. Windows 98
-  works with both cards. Its hardware detection does not find the AHA-1520 (it
-  makes no access that looks for the chip), and it offers I/O 140h for it: set
-  iobase=140, or change it in the Device Manager.
+- [x] Windows 95 works with all five cards, 2026-12-30 (KVM with `cycles=fixed 30000`, and dynamic_x86): the 19 CAB
+  files of its CD and 20 MB to and from the SCSI disk compare equal. It finds the Am53C974 (whose driver it has installed
+  already), the BT-948 and the Plug & Play AHA-1520 by itself, the AHA-1542B with the search for new hardware.
+  - Seen once: a blue screen (0E in CONFIGMG(09)+6773) at the end of that search, with the AHA-1542B on dynamic_x86. Not
+    in four more searches (two of them with this card, two without a card). The cause is not known.
+- [ ] Windows 95 often hangs on KVM at "Please wait while your computer shuts down" after 60 MB were copied in a DOS box
+  (2026-12-30). No SCSI problem, and not new (877df0a38: 6 of 6). Fresh copies of `~/emu/win95`, `cycles=fixed 30000`:
+  - Network card removed by the search for new hardware: 7 of 7 hang. 0 of 4 with a DOS box that copies nothing, 0 of 3
+    without a DOS box, 0 of 6 on dynamic_x86 with the copying. With the network card: 2 of 8.
+  - Windows idles. KERNEL32 waits without a time limit for the last process, MPREXE.EXE, whose thread is in ExitThread:
+    VWIN32's TERMINATE_THREAD handler, _PageFree, and there the VMM waits for the lock of a page (C00046B1). The page
+    table of MPREXE has the page (7FCF1000, once 00403000), but its frame is on the free list and has no owner any more,
+    so the lock that the VMM waits for is at address 0. Something released the frame before that.
+  - Probably the missing TLB flush of Windows 9x (see FlushMappedCacheBlock), not proven. A flush before every KVM_RUN
+    did not help (3 of 4 hang), as with Windows 98. DOSBox-X passes on the flushes that the guest does on the normal core.
+  - To do: the same test with an image that is patched with patcher9x.
+- [ ] OS/2 and later Windows NT versions are not tested. Windows 98 works with
+  both cards. Its hardware detection, and that of Windows 95, does not find the
+  AHA-1520 (it makes no access that looks for the chip), and it offers I/O 140h
+  for it: set iobase=140, or change it in the Device Manager.
 - The registers of the AHA-1520 follow Adaptec's AIC-6360 Data Book, as far as
   the AIC-6260 has them, and what ASPI2DOS.SYS and SPARROW.SYS expect.
 - WINNT.EXE from DOS copies all files to the hard disk, so Setup does not read
@@ -3011,16 +3784,37 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
   if it was active at the first access, so with a disk in the drive at startup the
   first access after the first disk change fails once. With an empty drive at
   startup (`imgmount 0 empty a.img b.img`) all changes work.
-- Windows 2000/XP has no 720 KB drive type and takes such a drive for a 1.2 MB one,
-  where it steps two tracks at a time: only the first track can be read. DOSBox-X
-  reports the drive type that fits the disk in the drive at startup, so a 720 KB
-  image must not be there when Windows starts. A 720 KB disk put into a 1.44 MB
-  drive later works.
-- [ ] Decide whether the drive type should be a setting, or 1.44 MB for all 3.5"
-  disks up to that size: DOS and FORMAT use the type and geometry of INT 13h.
-- [ ] Windows 98 with ACPI: one of the two "Standard IDE/ESDI Hard Disk Controller"
-  entries has code 10. The CD-ROM of the secondary one can not be read while the
-  devices are installed again (copy the W98 folder to C: first).
+- [x] Windows 2000/XP has no 720 KB drive type and takes such a drive for a 1.2 MB one,
+  where it steps two tracks at a time: only the first track of 720 KB disks can be read.
+  The drive type is that of the disk in the drive at startup, so a 640 or 720 KB disk now
+  counts as type 4 (1.44 MB). Windows XP takes the sectors per track of 1.44 MB disks from
+  the table at ES:DI of INT 13h AH=08h: it has 18 for such a drive, with 9 XP read garbage.
+  CL stays that of the disk: with 18 MS-DOS 5.0 does not format 720 KB disks, also not with
+  /F:720. No setting for the type: nobody needed another one so far.
+  Tested 2026-12-29: XP SP2 Setup (Recovery Console, reading) with and without ACPI, Windows
+  98, FORMAT of MS-DOS 5.0, 3.21, 3.30, 4.0 and Compaq 3.31; test src/tools/floppytype.
+  FORMAT.COM on decomp-001/DOS/3.3-msdos/bin-image/disk1.ima is damaged and hangs (see the
+  Knowledge.md there), use another copy. That of Zenith 3.30 Plus cannot write the boot sector
+  on Microsoft's 3.30: it uses INT 26h with CX=FFFFh, which that version does not have.
+- [x] Windows 98, one of the two "Standard IDE/ESDI Hard Disk Controller" entries has code 10: not ACPI, but
+  `int13fakev86io=false` in [ide, primary], which was the default until 2026-12-28. Windows 95 the same.
+- With its own IDE driver Windows 98 copies files more slowly than through the BIOS (30 MB: dynamic_x86 45 against 35 s,
+  KVM 79 against 16 s): each sector is 256 port accesses with the ISA I/O delay (0.18 ms), and KVM emulates REP OUTSW one
+  word at a time (0.4-0.6 ms a sector). Measured 2026-12-28, first edition, one run each (30 MB, KVM / dynamic_x86):
+  - default 77 / 39 s, `int13fakev86io=false` 17 / 22 s (35 s in an earlier run), `pci bus master=piix3` without DMA
+    48 / 33 s, with DMA 35-36 / 35 s: what is left is the seek and rotation time of the emulated disk.
+  - with `hard disk instant mode=true`: default 41 / 24 s, piix3 without DMA 23 s (KVM), with DMA 0.7 / 1.2 s, through the
+    BIOS 1.4 s (KVM).
+  - DMA was turned on in the registry: IDEDMADrive0=hex:03 in the Class\hdc key of the primary channel, and
+    DMACurrentlyUsed=hex:01 in the Enum\ESDI key of the disk.
+- `int13fakev86io` with other versions, tested 2026-12-28 (copied files right in all runs):
+  - Windows ME: code 10 without it, works with it. Copying 32 MB: dynamic_x86 30 s with it, 9 s without; KVM 47 and 9 s.
+    DMA not tested.
+  - Windows for Workgroups 3.1 and Windows 3.11, with 32-bit disk access (WDCTRL) and through the BIOS: no difference.
+  - 32-bit disk access of Windows 3.x needs `int13fakeio=true` in [ide, primary] and `-reservecyl 1` for IMGMOUNT, else
+    Windows stops at the start: "validation failed at phase 03, 3F" (the BIOS has to report one cylinder less than the
+    drive parameter table).
+  - [ ] Windows for Workgroups 3.11 is not tested, nor its 32-bit file access (VFAT.386): no copy at hand.
 
 # DEVICE.COM and network drivers
 
@@ -3034,3 +3828,41 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
   the last MCB in conventional memory while the driver initializes. PROTMAN.DOS,
   NE2000.DOS and MSIPX work with DEVICE and with LH DEVICE. PROTMAN.DOS keeps
   about 100 KB of memory until NETBIND has run.
+
+# 80-bit floating point (x87) on ARMv8 and other hosts without it
+
+(user, 2026-12-27): Is it possible to emulate 80-bit precision on ARMv8 targets like macOS? Can it be a
+dosbox.conf option, so that the user can choose between floating point precision and performance?
+
+Yes to both. ARMv8 has no 80-bit format in hardware, and `long double` does not help: on macOS it is a 64-bit double, on
+ARM64 Linux a 128-bit format that the compiler's library calculates in software. So HAS_LONG_DOUBLE is not defined there
+(include/dosbox.h), nor with Visual Studio, and fpu.cpp uses doubles (FPU_HOST_DOUBLE): 53 bits of mantissa instead of
+64, 11 bits of exponent instead of 15, and the precision control is ignored (the rounding control was too, see below).
+
+- [x] Software arithmetic with integers, src/fpu/fpu_soft80.cpp: FADD, FSUB, FMUL, FDIV, FSQRT, FPREM/FPREM1, FRNDINT,
+  FSCALE, FXTRACT and the compares, with precision and rounding control, denormals, exception flags and C1. The same
+  bits as the x87 of a Zen 4 in 60 million random tests of each (src/tools/fpu80test).
+- [x] "fpu precision" in [cpu]: auto, double, extended. Only for the builds that calculate with doubles.
+  Checked on x86-64 with a build as on ARM (--disable-fpu-x86 and FPU_NO_LONG_DOUBLE), core=normal, full and
+  dynamic_rec: the x87 test programs are the same as with the host's x87 but for last bits, see below.
+- [x] Speed on x86-64 (Zen 4), Quake timedemo demo1, core=dynamic_rec, fixed 150000 cycles, host CPU time: old code
+  11.6 s, double 11.6 s, extended 14.6 s, host x87 8.5 s. On the busy host two more runs gave 18 and 34% for extended.
+- [x] The transcendental instructions (FSIN, FCOS, FSINCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1) with 128 bits inside.
+  Real CPUs differ from each other in the last bit, so the results are the correctly rounded ones: 0 wrong of 4 million
+  each against libquadmath, and never more than one last bit from a Zen 4. 60 to 135 ns each on a Zen 4, whose x87
+  needs 80 to 100. Of the 700 sequences of LONGX 11 still differ from the host's x87, and 13 of LONGU, by such bits.
+- [x] On a MacBook Pro with an M1 (macOS 26, core=normal, full and dynamic_rec): the 15 x87, MMX and 3DNow! programs of
+  src/tools/cputest print exactly what the x86-64 build as on ARM prints. Host CPU time with core=dynamic_rec: Quake as
+  above 12.0 to 12.5 s with double and 12.5 to 12.7 s with extended. Worst case, loops of nothing but x87 instructions:
+  2.5 times for FMUL and FADD, 2.3 with an FDIV, 5 times for FSIN. So auto is extended on Apple Silicon.
+- [x] double follows the rounding direction: when the program does not round to nearest, FADD, FSUB, FMUL, FDIV and FSQRT
+  use the software arithmetic. The demo Explora (Hornet 1996/e/explora.zip) rounds up for its polygon edges and drew stray
+  lines with double. On the M1 5233 of 5241 frames are now the same as with the x87, as with extended; before it were 446.
+  To switch the rounding mode of the host for each operation instead took 2.7 s in a loop where the software needs 1.7.
+- [ ] Measure it on other ARM hosts (Raspberry Pi) and in 64-bit Visual Studio builds, where auto is still double.
+- [ ] If it has to be faster: a double gives the same result as the x87 if the operands are exact doubles and the
+  result is exact, or if the program has set the precision control to 53 bits and the exponent stays in the range
+  of a double. Then the host FPU can be used, with the software only for the rest.
+
+Who needs it: programs that move 64-bit integers through FILD, FMUL and FISTP, compilers and mathematics programs that
+use `long double`, tests for the FPU. Copying with FILD/FISTP qword is already exact. Most games do not need it.

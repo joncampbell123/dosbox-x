@@ -8,6 +8,7 @@
  *   - plays 3 s of 16 bit stereo at 22050 Hz from a ring of 32 descriptors with an interrupt every 512 frames: left
  *     93 and right 46 sine cycles per 2048 frames (about 1001 and 495 Hz)
  *   - at the same time PCM in records at 44100 Hz, faster than the playback. With [ac97] recording source=1khz tone the recording must be 1 kHz
+ *   - then PCM in records alone at 44100 Hz. Neither recording may have noise
  *   - with the DOSBox-X integration device (port 28h) the playback is captured to a WAV file for ac97test.py
  *
  * Writes AC97TEST.LOG (PASSED or FAILED on the last line).
@@ -86,6 +87,22 @@ static void __interrupt __far irq_handler(void) {
 	if (!(st & 0x60)) other_irqs++;
 	if (irq_line >= 8) outp(0xA0,0x20);
 	outp(0x20,0x20);
+}
+
+/* the newest 1764 frames (40 cycles) of the recording, 1 kHz at 44100 Hz: the tone must have half the full volume, and
+ * everything else together may be at most max of it. A card that runs at 48000 Hz and takes the nearest sample has 0.038. */
+static void check_noise(const char *what,short far *rec,double max) {
+	const unsigned end = (inp(nabm + 0x04) & 3u) * PIECE + PIECE - inpw(nabm + 0x08) / 2u + REC_FRAMES;
+	double re = 0,im = 0,all = 0,tone,noise;
+	unsigned i;
+	for (i = 0; i < 1764u; i++) {
+		const double x = rec[((end - 1764u + i) % REC_FRAMES) * 2u] / 32768.0,a = 2.0 * 3.14159265358979 * 1000.0 * i / 44100.0;
+		re += x * cos(a); im += x * sin(a); all += x * x;
+	}
+	tone = 2.0 * (re * re + im * im) / (1764.0 * 1764.0);	/* the power of the tone, and of everything else */
+	noise = all / 1764.0 - tone;
+	fprintf(lg,"%s: amplitude %.3f, noise %.6f of it\n",what,sqrt(2.0 * tone),tone > 0 && noise > 0 ? sqrt(noise / tone) : 0.0);
+	if (tone < 0.12 || tone > 0.13 || noise > tone * max * max) { fprintf(lg,"  WRONG\n"); ok = 0; }
 }
 
 int main(void) {
@@ -213,7 +230,17 @@ int main(void) {
 	for (i = zc = 0; i + 1 < REC_FRAMES; i++) if ((rec[i * 2u] < 0) != (rec[i * 2u + 2u] < 0)) zc++;
 	fprintf(lg,"recording: %u zero crossings\n",zc);
 	if (zc < 90 || zc > 96) { fprintf(lg,"  WRONG (needs [ac97] recording source=1khz tone)\n"); ok = 0; }
+	check_noise("recording during the playback",rec,0.004);
 	outp(nabm + 0x1B,2); outp(nabm + 0x0B,2);
+
+	/* PCM in alone */
+	_fmemset(rec,0x55,REC_FRAMES * 4u);
+	outpd(nabm + 0x00,phys(bdi)); outp(nabm + 0x05,31);
+	outp(nabm + 0x0B,1);
+	wait_ticks(3);
+	outp(nabm + 0x0B,0);
+	check_noise("recording alone",rec,0.001);
+	outp(nabm + 0x0B,2);
 
 	fprintf(lg,"%s\n",ok ? "PASSED" : "FAILED");
 	fclose(lg);

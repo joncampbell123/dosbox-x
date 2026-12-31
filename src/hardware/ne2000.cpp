@@ -2358,15 +2358,8 @@ public:
 		const uint32_t bar = host_readd(config+0x10) & 0xFFFFFFE0u;
 		test->Configure(bar <= 0xFFE0u ? bar : 0,test->irq,(config[0x04] & 1) != 0);
 	}
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		if (iolen != 1) {
-			PCI_Device::config_write(regnum,iolen,value); /* byte by byte */
-			return;
-		}
-		const unsigned char old = config[regnum];
-		PCI_Device::config_write(regnum,iolen,value);
-		/* the base address takes effect with the last byte, not half written */
-		if ((regnum == 0x04 && config[regnum] != old) || regnum == 0x13) Apply();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (config_touches(regnum,iolen,0x04,0x04) || config_touches(regnum,iolen,0x10,0x13)) Apply();
 	}
 	void config_loaded() override {
 		Apply();
@@ -2460,7 +2453,7 @@ void NE2K_OnReset(Section* sec) {
 			}
 		}
 		else if (theNE2kDevice->s.rtl8139) {
-			if (!RTL8139_Create((uint32_t)test->base,RTL8139_MEMBASE,(unsigned int)test->irq,theNE2kDevice->s.physaddr)) {
+			if (!RTL8139_Create((uint32_t)test->base,MEM_DeviceBaseOutsideRAM("RTL8139",RTL8139_MEMBASE),(unsigned int)test->irq,theNE2kDevice->s.physaddr)) {
 				delete test;
 				test = NULL;
 			}
@@ -2477,7 +2470,7 @@ void NE2K_OnReset(Section* sec) {
 		}
 		if (ne2k_pnp) ne2k_pnp->BIOSConfigure();
 		if (ne2k_pci) ne2k_pci->BIOSConfigure();
-		if (theNE2kDevice->s.rtl8139) RTL8139_Reset((uint32_t)test->base,RTL8139_MEMBASE);
+		if (theNE2kDevice->s.rtl8139) RTL8139_Reset((uint32_t)test->base,MEM_DeviceBaseOutsideRAM("RTL8139",RTL8139_MEMBASE));
 	}
 }
 

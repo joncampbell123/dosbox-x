@@ -18,6 +18,7 @@
 
 #include <stdarg.h>
 #include <string.h>
+#include <unordered_map>
 
 #include "config.h"
 
@@ -37,6 +38,7 @@
 
 #include "callback.h"
 #include "cpu.h"
+#include "control.h"
 #include "cpu_state.h"
 #include "debug.h"
 #include "logging.h"
@@ -51,11 +53,15 @@
 # define CACHE_TOTAL	(1024*1024*32)
 # define CACHE_PAGES	(2048)
 # define CACHE_BLOCKS	(256*1024)
+/* Windows 10 translated the same code again and again with 32 MB: eight times as much for a guest with a lot of memory */
+# define CACHE_LARGE_FACTOR	(8)
 #else
 # define CACHE_TOTAL	(1024*1024*8)
 # define CACHE_PAGES	(512)
 # define CACHE_BLOCKS	(64*1024)
+# define CACHE_LARGE_FACTOR	(1)
 #endif
+#define CACHE_LARGE_MEMORY	(256)		/* MB of guest memory above which the cache is larger */
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
 #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)
@@ -219,7 +225,8 @@ static struct dyn_dh_fpu_struct {
 extern bool use_dynamic_core_with_paging;
 static bool dyn_translated_with_paging = false;	/* its value when the code in the cache was translated */
 
-#define DYN_PAGEFAULT_CHECK(x) { \
+/* runs x, which returns the result; a page fault sets core_dyn.pagefault and returns fault_result */
+#define DYN_PAGEFAULT_CHECK_RET(x,fault_result) { \
 	try { \
 		x; \
 	} catch (const GuestPageFaultException &pf) { \
@@ -227,23 +234,26 @@ static bool dyn_translated_with_paging = false;	/* its value when the code in th
 		core_dyn.pagefault = true; \
 		DYN_PF_LOG_MSG("Caught pagefault at %s:%d (%s)", __FILE__, __LINE__, __FUNCTION__); \
 	} \
-	return 0; \
+	return fault_result; \
 }
+#define DYN_PAGEFAULT_CHECK(x) DYN_PAGEFAULT_CHECK_RET(x,0)
+/* for the memory accesses: true for a page fault as for any other exception, see dyn_check_mem_exception_al() */
+#define DYN_PAGEFAULT_CHECK_MEM(x) DYN_PAGEFAULT_CHECK_RET(x,true)
 
 static INLINE bool mem_writeb_checked_pagefault(const PhysPt address,const uint8_t val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_writeb_checked(address, val);
 	});
 }
 
 static INLINE bool mem_writew_checked_pagefault(const PhysPt address,const uint16_t val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_writew_checked(address, val);
 	});
 }
 
 static INLINE bool mem_writed_checked_pagefault(const PhysPt address,const uint32_t val) {
-	DYN_PAGEFAULT_CHECK({
+	DYN_PAGEFAULT_CHECK_MEM({
 		return mem_writed_checked(address, val);
 	});
 }
@@ -315,9 +325,7 @@ static void dyn_restoreregister(DynReg * src_reg, DynReg * dst_reg) {
  * the debugger cleared the FPU of a guest that never ran on this core */
 static bool using_normal_core = true;
 static bool dh_fpu_mode_changed = false;
-static bool dh_fpu_exception_pending = false;
 static bool dh_fpu_update_mode();
-static bool dh_fpu_take_numeric_exception(void);
 static bool dh_fpu_mode_change_pending(void);
 #endif
 
@@ -361,8 +369,7 @@ static void dh_fpu_switch_limit_reset()
 /* called before switching the host FPU on: false keeps the common FPU code */
 static bool dh_fpu_switch_on_allowed()
 {
-	/* An unmasked exception that FNSTENV or FLDCW has masked since still has IRQ 13 raised. Only the
-	 * common FPU code lowers it (FNCLEX, FNINIT), so stay there until then. */
+	/* an exception is pending: the common FPU code handles it and IRQ 13 */
 	if (fpu.sw.ES) return false;
 	if (dh_fpu_paused) {
 		if ((PIC_Ticks - dh_fpu_pause_until) > (Bitu)INT32_MAX) return false; /* not yet */
@@ -392,6 +399,7 @@ static void dh_fpu_copy_to_common()
 	FPU_SetTag(dyn_dh_fpu.state.tag);
 	fpu.cw = dyn_dh_fpu.cw;
 	fpu.sw = dyn_dh_fpu.state.sw;
+	fpu_detail::UpdateSummary();
 	const uint8_t* buffer = &dyn_dh_fpu.state.st_reg[0][0];
 	for (Bitu i = 0; i < 8; ++i)
 		memcpy(&fpu.p_regs[STV(i)], buffer + i * 10, 10);
@@ -413,14 +421,11 @@ static void dh_fpu_copy_from_common()
 
 static bool dh_fpu_update_mode()
 {
-	dh_fpu_exception_pending = false;
-
 	if (dyn_dh_fpu.dh_fpu_enabled) {
 		if (dh_fpu_exceptions_masked(dyn_dh_fpu.cw)) return false;
 
 		if (dyn_dh_fpu.state_used) gen_dh_fpu_save();
 		dh_fpu_copy_to_common();
-		dh_fpu_exception_pending = FPU_NumericExceptionPending();
 		dyn_dh_fpu.dh_fpu_enabled = false;
 		using_normal_core = true;
 		dh_fpu_mode_changed = true;
@@ -438,13 +443,6 @@ static bool dh_fpu_update_mode()
 	using_normal_core = false;
 	dh_fpu_mode_changed = true;
 	return true;
-}
-
-static bool dh_fpu_take_numeric_exception()
-{
-	const auto pending = dh_fpu_exception_pending;
-	dh_fpu_exception_pending = false;
-	return pending;
 }
 
 static bool dh_fpu_mode_change_pending()
@@ -604,6 +602,7 @@ run_block:
 	block_entry=block->cache.xstart;
 run_block_at:
 	cache.block.running=nullptr;
+	cache_cleared=0;
 	core_dyn.pagefault = false;
 	BlockReturnDynX86 ret=safe_gen_runcode(block_entry);
 
@@ -743,13 +742,15 @@ run_block_at:
 }
 
 Bits CPU_Core_Dyn_X86_Trap_Run(void) {
-	int32_t oldCycles = (int32_t)CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
 	Bits ret=Safe_CPU_Core_Normal_Run();
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	cpudecoder = &CPU_Core_Dyn_X86_Run;
 
 	return ret;

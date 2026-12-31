@@ -94,8 +94,8 @@ CardIRQ::CardIRQ() {
 	const auto emit = [&p](std::initializer_list<unsigned int> bytes) {
 		for (const unsigned int b : bytes) phys_writeb(p++,(uint8_t)b);
 	};
-	const auto emit_callback = [&emit](unsigned int cb) {
-		emit({0xFE,0x38,cb & 0xFFu,cb >> 8u});
+	const auto emit_callback = [&p](unsigned int cb) {
+		p += (PhysPt)CALLBACK_WriteInstr(p,cb);	/* 4 bytes, or 5 with the INT3 that the KVM core needs */
 	};
 
 	emit({0x50,0x53,0x51,0x52,0x56,0x57,0x55,0x1E,0x06}); /* PUSH AX BX CX DX SI DI BP DS ES */
@@ -103,7 +103,7 @@ CardIRQ::CardIRQ() {
 	const PhysPt loop = p;
 	emit({0xFA,0xFC});					/* CLI, CLD */
 	emit_callback(cb_next.Get_callback());			/* ZF=1: nothing to call. Else pushes the call. */
-	emit({0x74,0x07});					/* JZ done */
+	emit({0x74,3u + (unsigned int)CALLBACK_InstrLength()});	/* JZ done */
 	emit({0xCF});						/* IRET: call the routine */
 	return_ofs = (uint16_t)(p-PhysMake(seg,0));
 	emit_callback(cb_return.Get_callback());		/* pops the client */

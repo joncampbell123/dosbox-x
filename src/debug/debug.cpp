@@ -48,6 +48,7 @@ using namespace std;
 #include "agent/agent_bridge.h"
 #endif
 #include "cross.h" //snprintf
+#include "fpu.h"
 #include "fpu_state.h"
 #include "logging.h"
 #include "bios.h"
@@ -429,6 +430,15 @@ static list<string>::iterator histBuffPos = histBuff.end();
 /* Helpers */
 /***********/
 
+#if !C_FPU_X86 && !defined(HAS_LONG_DOUBLE)
+/* near enough to show it: the lowest bits of the significand are lost, and what a double cannot hold becomes 0 or infinity */
+static double F80AsDouble(const FPU_Reg_80 &reg) {
+	if (reg.f.exponent == 0x7FFFu) return (reg.f.mantissa << 1u) ? NAN : (reg.f.sign ? -HUGE_VAL : HUGE_VAL);
+	const double v = ldexp((double)reg.f.mantissa, (int)reg.f.exponent - FPU_Reg_80_exponent_bias - 63);
+	return reg.f.sign ? -v : v;
+}
+#endif
+
 /* dest here must be a string with a minimum length of 11. */
 static char* F80ToString(int regIndex, char* dest) {
 #if C_FPU_X86
@@ -436,7 +446,7 @@ static char* F80ToString(int regIndex, char* dest) {
 #elif defined(HAS_LONG_DOUBLE)
 	snprintf(dest, 11, "%08.2Lf", fpu.regs_80[regIndex].v);
 #else
-	snprintf(dest, 11, "%08.2f", fpu.regs[regIndex].v);
+	snprintf(dest, 11, "%08.2f", fpu.use80[regIndex] ? F80AsDouble(fpu.regs_80[regIndex]) : fpu.regs[regIndex].v);
 #endif
 	
 	return dest;
@@ -452,7 +462,9 @@ static bool F80TestUpdate(int regIndex) {
 #elif defined(HAS_LONG_DOUBLE)
 	return fpu.regs_80[regIndex].v != oldfpu.regs_80[regIndex].v; /* I'm certain that strict float equality can be used here. */
 #else
-	return fpu.regs[regIndex].v != oldfpu.regs[regIndex].v;
+	if (fpu.use80[regIndex] != oldfpu.use80[regIndex]) return true;
+	if (fpu.use80[regIndex]) return fpu.regs_80[regIndex].raw.l != oldfpu.regs_80[regIndex].raw.l || fpu.regs_80[regIndex].raw.h != oldfpu.regs_80[regIndex].raw.h;
+	return fpu.regs[regIndex].raw != oldfpu.regs[regIndex].raw;
 #endif
 }
 
@@ -3311,7 +3323,15 @@ bool ParseCommand(char* str) {
 			DEBUG_ShowMsg("DEBUG: %s failed: %s (the log says why)\n", command.c_str(), target.c_str());
 			return false;
 		}
+		bool SaveState_LoadsAfterReset(void);
+		if (load && SaveState_LoadsAfterReset()) {
+			DEBUG_ShowMsg("DEBUG: RUN resets the machine, DOSBox-X's own DOS then loads %s\n", target.c_str());
+			return true;
+		}
 		DEBUG_ShowMsg("DEBUG: %s %s\n", load ? "Loaded" : "Saved", target.c_str());
+		bool SaveState_SavedNested(void);
+		if (!load && SaveState_SavedNested())
+			DEBUG_ShowMsg("DEBUG: The stop is in the middle of a DOS or BIOS call that DOSBox-X runs: load this state only in the same call\n");
 		if (load) {
 			/* the machine was replaced: show the loaded one, as the F10/F11 keys would */
 			DrawRegistersUpdateOld();
@@ -4801,7 +4821,7 @@ bool ParseCommand(char* str) {
 		DEBUG_ShowMsg("OUT[P|W|D] [port] [data]  - I/O port write byte/word/dword.\n");
 
 		DEBUG_ShowMsg("HELP                      - Help\n");
-		DEBUG_ShowMsg("In 64-bit mode (cputype=opteron)--------------------\n");
+		DEBUG_ShowMsg("In 64-bit mode (cputype=opteron, core_i7)--------------------\n");
 		DEBUG_ShowMsg("Registers: RAX to R15 and parts of them (R8D, R8W, R8B), RIP, CR8, FSBASE, GSBASE, KGSBASE.\n");
 		DEBUG_ShowMsg("Addresses have 64 bits. FS:[offset] and GS:[offset] add the 64-bit base of the segment.\n");
 		DEBUG_ShowMsg("SM/SMV/SMP take q: as well as d: and w: before a value. SSE shows XMM0-XMM15 (reg 0-F).\n");
@@ -6482,8 +6502,10 @@ static void LogFPUInfo(void) {
         DEBUG_ShowMsg(" st(%u): %s val=%.20Lg (0x%04x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
                       fpu.regs_80[adj].v, fpu.regs_80[adj].raw.h, (unsigned long long)fpu.regs_80[adj].raw.l);
 #else
-        DEBUG_ShowMsg(" st(%u): %s use80=%u val=%.16g (0x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
-                       fpu.use80[adj], fpu.regs[adj].v, (unsigned long long)fpu.regs[adj].raw);
+        FPU_Reg_80 reg80;
+        FPU_GetRegister80((int)adj, reg80);
+        DEBUG_ShowMsg(" st(%u): %s use80=%u val=%.17g (0x%04x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
+                       fpu.use80[adj], F80AsDouble(reg80), reg80.raw.h, (unsigned long long)reg80.raw.l);
 #endif
     }
 

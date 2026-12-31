@@ -100,6 +100,10 @@ def main():
         else: build(work)
         image(os.path.join(work, 'disk.img'), CYLINDERS * HEADS * SECTORS, 512)
         image(os.path.join(work, 'cd.iso'), 1000, 2048, True)
+        shutil.copy(os.path.join(work, 'cd.iso'), os.path.join(work, 'other.iso'))
+        with open(os.path.join(work, 'other.iso'), 'r+b') as f: # another disc: block 300 is different
+            f.seek(300 * 2048)
+            f.write(b'Z' * 2048)
         result = []
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         out = os.path.join(work, 'dosbox.txt')

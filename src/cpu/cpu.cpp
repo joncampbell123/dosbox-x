@@ -36,6 +36,7 @@
 
 // TODO: #ifdef FPU...
 #include "fpu.h"
+#include "weitek.h"
 
 /* dynamic core, policy, method, and flags.
  * We're going to make dynamic core more flexible, AND make sure
@@ -73,7 +74,6 @@ public:
 bool lmsw_allow_clear_pe_bit = false;
 bool mask_stack_ptr_on_enter = false;
 
-bool enable_weitek = false;
 
 bool CPU_NMI_gate = true;
 bool CPU_NMI_active = false;
@@ -107,6 +107,8 @@ bool do_pae = false;
 bool do_nxe = false;
 static bool p4_msr_valid = false; /* false after a reset, see CPU_P4_InitMSRs() */
 static bool k8_msr_valid = false; /* the same for the Opteron */
+static bool i7_msr_valid = false; /* and the Core i7 */
+bool CPU_CPUIDForKVM = false; /* CPUID reports SYSCALL also outside of 64-bit code, see CPU_I7_CPUID() */
 
 /* The MSRs of the AMD K6 and K6-2, besides the time stamp counter. Only EFER.SCE and STAR do anything (SYSCALL).
  * The Opteron uses those two as well. */
@@ -149,21 +151,22 @@ static inline bool CPU_HasPAE(void) {
 	return enable_pae && CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
 }
 
-/* The NX (no execute) bit of PAE page table entries, enabled with EFER.NXE. The Opteron has it. No real CPU of the other
+/* The NX (no execute) bit of PAE page table entries, enabled with EFER.NXE. The Opteron and the Core i7 have it. No real CPU of the other
  * types does, only the last ones of the Pentium 4 family. */
 static inline bool CPU_HasNX(void) {
-	return (enable_nx > 0 || (enable_nx < 0 && CPU_IsOpteron())) && enable_msr && CPU_HasPAE();
+	return (enable_nx > 0 || (enable_nx < 0 && CPU_Is64BitType())) && enable_msr && CPU_HasPAE();
 }
 
 /* a local APIC, see apic.cpp */
 bool CPU_CanHaveAPIC(void) {
-	return (enable_apic > 0 || (enable_apic < 0 && CPU_IsOpteron())) && enable_msr &&
+	return (enable_apic > 0 || (enable_apic < 0 && CPU_Is64BitType())) && enable_msr &&
 		CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
 }
 
 /* its version register: the version and the number of the last entry in its local vector table */
 unsigned int CPU_APICVersion(void) {
 	if (CPU_IsOpteron()) return 0x50010u;
+	if (CPU_IsCoreI7()) return 0x50015u; /* a real one has a 7th entry, for corrected machine check errors */
 	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 ? 0x50014u : 0x40011u;
 }
 
@@ -173,7 +176,7 @@ unsigned int CPU_PhysicalAddressBits(void) {
 
 /* CPUID has leaves from 80000000h on: core=kvm copies them */
 bool CPU_HasExtendedCPUID(void) {
-	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsK6() || CPU_IsOpteron() || CPU_HasNX();
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsK6() || CPU_Is64BitType() || CPU_HasNX();
 }
 
 /* The parts of the Pentium 4 that only cputype=pentium_4 has: global pages, the MTRRs and the other MSRs,
@@ -182,9 +185,9 @@ static inline bool CPU_IsPentium4(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4;
 }
 
-/* family 15, both Intel's and AMD's: what the Pentium 4 and the Opteron have in common there */
+/* family 15, both Intel's and AMD's, and the Core i7: what these have in common there */
 static inline bool CPU_IsFamily15(void) {
-	return CPU_IsPentium4() || CPU_IsOpteron();
+	return CPU_IsPentium4() || CPU_Is64BitType();
 }
 
 /* CR4.DE: I/O breakpoints, #UD for DR4 and DR5 */
@@ -193,7 +196,7 @@ static inline bool CPU_HasDE(void) {
 }
 
 /* the bits of CR4 that exist, for the CPU types that raise #GP for the others: VME, PVI, TSD, DE, PSE, MCE
- * and PGE (K6-2), all up to OSXMMEXCPT (Pentium 4, Opteron). PAE only if there is PAE, on all types; if it was turned off in the
+ * and PGE (K6-2), all up to OSXMMEXCPT (Pentium 4, Opteron, Core i7). PAE only if there is PAE, on all types; if it was turned off in the
  * settings while the guest uses it, the guest can still write CR4 as it is. */
 static inline uint32_t CPU_CR4Mask(void) {
 	const uint32_t pae = (CPU_HasPAE() || (cpu.cr4 & 0x20u)) ? 0x20u : 0u;
@@ -201,6 +204,7 @@ static inline uint32_t CPU_CR4Mask(void) {
 		case CPU_ARCHTYPE_K6:		return 0x5Fu;
 		case CPU_ARCHTYPE_K6_2:		return 0xDFu;
 		case CPU_ARCHTYPE_PENTIUM4:
+		case CPU_ARCHTYPE_COREI7:
 		case CPU_ARCHTYPE_OPTERON:	return 0x7DFu | pae;
 		default:			return 0xFFFFFFDFu | pae;
 	}
@@ -510,6 +514,9 @@ void menu_update_cputype(void) {
     mainMenu.get_item("cputype_opteron").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON).
         refresh_item(mainMenu);
+    mainMenu.get_item("cputype_core_i7").
+        check(CPU_ArchitectureType == CPU_ARCHTYPE_COREI7).
+        refresh_item(mainMenu);
     mainMenu.get_item("cputype_experimental").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL).
         refresh_item(mainMenu);
@@ -562,6 +569,8 @@ const char *GetCPUType() {
         return "Pentium 4";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON)
         return "AMD Opteron";
+    else if (CPU_ArchitectureType == CPU_ARCHTYPE_COREI7)
+        return "Core i7";
     else
         return "Mixed/other x86";
 }
@@ -1537,24 +1546,28 @@ static bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old
 	return true;
 }
 
-bool CPU_IO_Exception(Bitu port,Bitu size) {
+/* whether the current code gets an exception if it accesses the port: by IOPL and the I/O permission bitmap of the TSS */
+bool CPU_IO_IsTrapped(Bitu port,Bitu size) {
+	bool trapped=false;
 	if (cpu.pmode && ((GETFLAG_IOPL<cpu.cpl) || GETFLAG(VM))) {
+		trapped=true;
 		cpu.mpl=0;
-		if (!cpu_tss.is386) goto doexception;
 		/* the offset of the bitmap, and always two bytes of the bitmap, must be within the limit */
-		if (cpu_tss.limit<0x67) goto doexception;
-		PhysPt bwhere=cpu_tss.base+0x66;
-		uint16_t ofs=mem_readw(bwhere);
-		if ((Bitu)ofs+(port/8)+1u>cpu_tss.limit) goto doexception;
-		bwhere=(PhysPt)(cpu_tss.base+ofs+(port/8));
-		uint16_t map=mem_readw(bwhere);
-		uint16_t mask=(0xffffu >> (16u - size)) << (port & 7u);
-		if (map & mask) goto doexception;
+		if (cpu_tss.is386 && cpu_tss.limit>=0x67) {
+			const uint16_t ofs=mem_readw((PhysPt)(cpu_tss.base+0x66));
+			if ((Bitu)ofs+(port/8)+1u<=cpu_tss.limit) {
+				const uint16_t map=mem_readw((PhysPt)(cpu_tss.base+ofs+(port/8)));
+				const uint16_t mask=(0xffffu >> (16u - size)) << (port & 7u);
+				trapped=(map & mask)!=0;
+			}
+		}
 		cpu.mpl=3;
 	}
-	return false;
-doexception:
-	cpu.mpl=3;
+	return trapped;
+}
+
+bool CPU_IO_Exception(Bitu port,Bitu size) {
+	if (!CPU_IO_IsTrapped(port,size)) return false;
 	LOG(LOG_CPU,LOG_NORMAL)("IO Exception port %X",port);
 	return CPU_PrepareException(EXCEPTION_GP,0);
 }
@@ -1661,9 +1674,11 @@ bool CPU_IsTrapDecoder(void) {
 		|| cpudecoder == &CPU_Core_Prefetch_Trap_Run;
 }
 
+Bits HLT_Decode(void);
+static Bits Reset_Decode(void);
 Bits CPU_Debug_Run(void) {
-	/* the 64-bit core does it itself */
-	if (cpudecoder == &CPU_Core_Long_Run)
+	/* the 64-bit core does it itself, and there is no instruction to run in HLT or before a reset */
+	if (cpudecoder == &CPU_Core_Long_Run || cpudecoder == &HLT_Decode || cpudecoder == &Reset_Decode)
 		return (*cpudecoder)();
 #if C_KVM
 	if (cpudecoder == &CPU_Core_KVM_Run)
@@ -1692,9 +1707,10 @@ Bits CPU_Debug_Run(void) {
 
 		/* one instruction. A trap flag decoder runs exactly one instruction too */
 		const bool trap = CPU_IsTrapDecoder();
-		const Bits old_cycles = CPU_Cycles;
+		const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
 		Bits ret;
 
+		CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 		CPU_Cycles = 1;
 		cpu.trap_skip = true;
 		cpu_dbg_pending = 0;
@@ -1707,7 +1723,8 @@ Bits CPU_Debug_Run(void) {
 			throw;
 		}
 		cpu_dbg_in_step = false;
-		CPU_Cycles = old_cycles - 1;
+		CPU_CycleLeft -= rest;
+		CPU_Cycles = rest;
 
 		if (rf) reg_flags &= ~FLAG_RF;
 
@@ -1884,6 +1901,12 @@ static bool CPU_FaultingAccessWrites(void) {
 
 void CPU_Exception(Bitu which, Bitu error)
 {
+    if (which == EXCEPTION_FPU_IRQ) {
+        PIC_IRQCheck = 1;
+        PIC_runIRQs();
+        return;
+    }
+
     assert(which < 0x20);
 //  LOG_MSG("Exception %d error %x", which, error);
 
@@ -3668,9 +3691,9 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 	if (cr == 0) load_pdptes = (value & 0x80000001u) == 0x80000001u && do_pae && ((value ^ cpu.cr0) & 0xE0000000u);
 	else if (cr == 3) load_pdptes = paging.enabled && do_pae;
 	else if (cr == 4) load_pdptes = paging.enabled && (value & 0x20u) && ((value ^ cpu.cr4) & 0xB0u);
-	if (load_pdptes && !(cr == 0 && CPU_IsOpteron() && (k6_msr.efer & 0x100u)) && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
+	if (load_pdptes && !(cr == 0 && CPU_Is64BitType() && (k6_msr.efer & 0x100u)) && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
 		return CPU_PrepareException(EXCEPTION_GP,0);
-	const bool enter_long = cr == 0 && CPU_IsOpteron() && (k6_msr.efer & 0x100u) && !paging.enabled && (value & 0x80000001u) == 0x80000001u;
+	const bool enter_long = cr == 0 && CPU_Is64BitType() && (k6_msr.efer & 0x100u) && !paging.enabled && (value & 0x80000001u) == 0x80000001u;
 	if (enter_long && !do_pae) return CPU_PrepareException(EXCEPTION_GP,0);
 	CPU_SET_CRX(cr,value);
 	if (GCC_UNLIKELY(enter_long)) {
@@ -4149,6 +4172,7 @@ uint32_t CPU_Signature(void) {
 		case CPU_ARCHTYPE_PPROSLOW:	return 0x612; /* intel pentium pro */
 		case CPU_ARCHTYPE_PENTIUMII:	return enable_syscall?0x633:0x631; /* intel pentium II */
 		case CPU_ARCHTYPE_PENTIUM4:	return 0xF24; /* intel pentium 4 (Northwood): family 15, model 2, stepping 4 */
+		case CPU_ARCHTYPE_COREI7:	return 0x106A5; /* intel Core i7 (Nehalem): family 6, model 26, stepping 5 */
 		case CPU_ARCHTYPE_OPTERON:	return 0xF58; /* AMD Opteron, revision C0: family 15, model 5, stepping 8 */
 		case CPU_ARCHTYPE_PENTIUMIII:
 		case CPU_ARCHTYPE_EXPERIMENTAL:	return 0x686; /* intel pentium III (Coppermine): family 6, model 8, stepping 6 */
@@ -4234,6 +4258,93 @@ static void CPU_K8_CPUID(void) {
 	}
 }
 
+/* CPUID features of the Core i7. A real one has BFEBFBFFh; not here: SpeedStep and thermal monitoring, debug store,
+ * hyper-threading. */
+static uint32_t CPU_I7_Features(void) {
+	uint32_t f = CPU_K8_Features() | 0x06080000u; /* CLFLUSH, SSE, SSE2 */
+	if (enable_syscall) f |= 0x800; /* SYSENTER, SYSEXIT */
+	return f;
+}
+
+/* CPUID of the Core i7 920. The values are those of a real one, for one core without hyper-threading. MONITOR,
+ * VMX, SpeedStep, thermal and performance monitoring are not there. */
+static void CPU_I7_CPUID(void) {
+	static const char brand[49] = "Intel(R) Core(TM) i7 CPU         920  @ 2.67GHz"; /* as on the real one */
+	uint32_t leaf = reg_eax;
+	const uint32_t index = reg_ecx;
+
+	/* a leaf that does not exist: the last basic one */
+	if (leaf >= 0x80000000u ? leaf > 0x80000008u : leaf > 0xBu) leaf = 0xB;
+
+	reg_eax = reg_ebx = reg_ecx = reg_edx = 0;
+	switch (leaf) {
+		case 0: {
+			uint8_t v[12];
+			memcpy(v,"GenuineIntel",12);
+			if (cpu_custom_cpuid[0] != 0) for (unsigned int i=0;i < 12;i++) v[i] = (uint8_t)cpu_custom_cpuid[i];
+			reg_eax = 0xB;
+			reg_ebx = host_readd(v); reg_edx = host_readd(v+4); reg_ecx = host_readd(v+8);
+			break;
+		}
+		case 1:
+			reg_eax = CPU_Signature();
+			reg_ebx = 0x00010800;		/* one logical processor, CLFLUSH line size 64 */
+			/* SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT */
+			reg_ecx = 0x00982201u;
+			reg_edx = CPU_I7_Features();
+			break;
+		case 2: /* TLBs and caches: 32 KB L1 each, 256 KB L2, 8 MB L3 */
+			reg_eax = 0x55035A01; reg_ebx = 0x00F0B2E4; reg_edx = 0x09CA212C;
+			break;
+		case 4: { /* the caches one by one: type and level, ways and line size, sets, flags */
+			static const uint32_t c[4][4] = {
+				{ 0x00000121,0x01C0003F,0x003F,0 }, { 0x00000122,0x00C0003F,0x007F,0 },
+				{ 0x00000143,0x01C0003F,0x01FF,0 }, { 0x00000163,0x03C0003F,0x1FFF,2 }
+			};
+			if (index < 4) { reg_eax = c[index][0]; reg_ebx = c[index][1]; reg_ecx = c[index][2]; reg_edx = c[index][3]; }
+			break;
+		}
+		case 6: /* The timer of the local APIC never stops, which the CPU after this one can report (ARAT). Windows 11
+			 * takes only such a timer or an HPET for its clock, without them it stops with 5C HAL_INITIALIZATION_FAILED */
+			reg_eax = 4;
+			break;
+		case 0xB: /* topology: one thread, one core */
+			if (index < 2) { reg_ebx = 1; reg_ecx = ((index + 1u) << 8u); }
+			reg_ecx |= index & 0xFFu;
+			break;
+		case 0x80000000u:
+			reg_eax = 0x80000008u;
+			break;
+		case 0x80000001u:
+			reg_ecx = 1; /* LAHF and SAHF in 64-bit mode */
+			/* SYSCALL is only there in 64-bit mode, and reported only there. KVM cannot do that */
+			if (CPU_HasLongMode && (CPU_CPUIDForKVM || (cpu_long.active && cpu_long.seg[cs].l))) reg_edx |= 0x800;
+			if (CPU_HasNX()) reg_edx |= 0x00100000; /* no execute */
+			reg_edx |= 0x08000000; /* RDTSCP */
+			if (CPU_HasLongMode) reg_edx |= 0x20000000; /* long mode */
+			break;
+		case 0x80000002u: /* the processor brand string, 48 bytes */
+		case 0x80000003u:
+		case 0x80000004u: {
+			uint8_t b[16];
+			memcpy(b,brand + (leaf - 0x80000002u) * 16u,16);
+			reg_eax = host_readd(b); reg_ebx = host_readd(b+4); reg_ecx = host_readd(b+8); reg_edx = host_readd(b+12);
+			break;
+		}
+		case 0x80000006u: /* L2 cache: 256 KB, 8-way, 64 bytes per line */
+			reg_ecx = 0x01006040;
+			break;
+		case 0x80000007u: /* the time stamp counter has a constant rate */
+			reg_edx = 0x100;
+			break;
+		case 0x80000008u:
+			reg_eax = 0x3024;		/* 36 bits of physical and 48 of linear address */
+			break;
+		default:
+			break;
+	}
+}
+
 bool CPU_CPUID(void) {
 	/* NTS: This function must return false ONLY if CPUID is not supported.
 	 *      Otherwise, it must always return true even if it doesn't recognize
@@ -4247,6 +4358,11 @@ bool CPU_CPUID(void) {
 			reg_edx=cpu_custom_cpuid[4] | (cpu_custom_cpuid[5] << 8) | (cpu_custom_cpuid[ 6] << 16) | (cpu_custom_cpuid[ 7] << 24);
 			reg_ecx=cpu_custom_cpuid[8] | (cpu_custom_cpuid[9] << 8) | (cpu_custom_cpuid[10] << 16) | (cpu_custom_cpuid[11] << 24);
 		}
+		return true;
+	}
+
+	if (CPU_IsCoreI7()) {
+		CPU_I7_CPUID();
 		return true;
 	}
 
@@ -4844,57 +4960,6 @@ void CPU_Reset_AutoAdjust(void) {
 	ticksScheduled = 0;
 }
 
-class Weitek_PageHandler : public PageHandler {
-public:
-	Weitek_PageHandler(HostPt /*addr*/){
-		flags=PFLAG_NOCODE;
-	}
-
-	~Weitek_PageHandler() {
-	}
-
-	uint8_t readb(PhysPt addr) override;
-	void writeb(PhysPt addr,uint8_t val) override;
-	uint16_t readw(PhysPt addr) override;
-	void writew(PhysPt addr,uint16_t val) override;
-	uint32_t readd(PhysPt addr) override;
-	void writed(PhysPt addr,uint32_t val) override;
-};
-
-uint8_t Weitek_PageHandler::readb(PhysPt addr) {
-	LOG_MSG("Weitek stub: readb at 0x%lx",(unsigned long)addr);
-	return (uint8_t)-1;
-}
-void Weitek_PageHandler::writeb(PhysPt addr,uint8_t val) {
-	LOG_MSG("Weitek stub: writeb at 0x%lx val=0x%lx",(unsigned long)addr,(unsigned long)val);
-}
-
-uint16_t Weitek_PageHandler::readw(PhysPt addr) {
-	LOG_MSG("Weitek stub: readw at 0x%lx",(unsigned long)addr);
-	return (uint16_t)-1;
-}
-
-void Weitek_PageHandler::writew(PhysPt addr,uint16_t val) {
-	LOG_MSG("Weitek stub: writew at 0x%lx val=0x%lx",(unsigned long)addr,(unsigned long)val);
-}
-
-uint32_t Weitek_PageHandler::readd(PhysPt addr) {
-	LOG_MSG("Weitek stub: readd at 0x%lx",(unsigned long)addr);
-	return (uint32_t)-1;
-}
-
-void Weitek_PageHandler::writed(PhysPt addr,uint32_t val) {
-	LOG_MSG("Weitek stub: writed at 0x%lx val=0x%lx",(unsigned long)addr,(unsigned long)val);
-}
-
-Weitek_PageHandler weitek_pagehandler(nullptr);
-
-PageHandler* weitek_memio_cb(MEM_CalloutObject &co,Bitu phys_page) {
-    (void)co; // UNUSED
-    (void)phys_page; // UNUSED
-    return &weitek_pagehandler;
-}
-
 bool CpuType_Auto(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
     (void)menu;//UNUSED
     (void)menuitem;//UNUSED
@@ -4918,40 +4983,6 @@ bool CpuType_ByName(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
 }
 
 static int pcpu_type = -1;
-
-static MEM_Callout_t weitek_lfb_cb = MEM_Callout_t_none;
-static Bitu weitek_lfb = 0xC0000000UL;
-static Bitu weitek_lfb_pages = 0x2000000UL >> 12UL; /* "The coprocessor will respond to memory addresses 0xC0000000-0xC1FFFFFF" */
-
-void Weitek_Init() {
-	// weitek coprocessor emulation?
-	if (CPU_ArchitectureType == CPU_ARCHTYPE_386 || CPU_ArchitectureType == CPU_ARCHTYPE_486OLD || CPU_ArchitectureType == CPU_ARCHTYPE_486NEW) {
-		const Section_prop *dsection = static_cast<Section_prop *>(control->GetSection("dosbox"));
-
-		enable_weitek = dsection->Get_bool("weitek");
-		if (enable_weitek) {
-			LOG_MSG("Weitek coprocessor emulation enabled");
-
-			if (weitek_lfb_cb == MEM_Callout_t_none) {
-				weitek_lfb_cb = MEM_AllocateCallout(MEM_TYPE_MB);
-				if (weitek_lfb_cb == MEM_Callout_t_none) E_Exit("Unable to allocate weitek cb for LFB");
-			}
-
-			{
-				MEM_CalloutObject *cb = MEM_GetCallout(weitek_lfb_cb);
-
-				assert(cb != NULL);
-				cb->Uninstall();
-				cb->Install(weitek_lfb>>12UL,MEMMASK_Combine(MEMMASK_FULL,MEMMASK_Range(weitek_lfb_pages)),weitek_memio_cb);
-
-				MEM_PutCallout(cb);
-			}
-		}
-	}
-	else {
-		enable_weitek = false;
-	}
-}
 
 class CPU: public Module_base {
 private:
@@ -5105,6 +5136,8 @@ public:
 			set_text("Pentium 4").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_opteron").
 			set_text("AMD Opteron").set_callback_function(CpuType_ByName);
+		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_core_i7").
+			set_text("Core i7").set_callback_function(CpuType_ByName);
 
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_experimental").
 			set_text("Experimental").set_callback_function(CpuType_ByName);
@@ -5330,9 +5363,9 @@ public:
 		const unsigned char old_type = CPU_ArchitectureType;
 		CPU_ArchitectureType = CPU_ARCHTYPE_MIXED;
 		std::string cputype(section->Get_string("cputype"));
-		if (cpu_long.active && cputype != "opteron") {
-			LOG_MSG("CPU: the guest runs in 64-bit mode: it stays cputype=opteron");
-			cputype = "opteron";
+		if (cpu_long.active && !(old_type == CPU_ARCHTYPE_COREI7 && cputype == "core_i7") && cputype != "opteron") {
+			cputype = old_type == CPU_ARCHTYPE_COREI7 ? "core_i7" : "opteron";
+			LOG_MSG("CPU: the guest runs in 64-bit mode: it stays cputype=%s",cputype.c_str());
 		}
 		if (cputype == "auto") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_MIXED;
@@ -5459,14 +5492,23 @@ public:
 #else
 			E_Exit("AMD Opteron emulation requires FPU emulation, which was not compiled into this binary");
 #endif
+		} else if (cputype == "core_i7") {
+#if C_FPU
+			CPU_ArchitectureType = CPU_ARCHTYPE_COREI7;
+#else
+			E_Exit("Core i7 emulation requires FPU emulation, which was not compiled into this binary");
+#endif
 		}
-		if ((CPU_IsK6() || CPU_IsOpteron()) && CPU_ArchitectureType != old_type) CPU_K6_ResetMSRs(); /* another CPU: its reset values */
+		if ((CPU_IsK6() || CPU_Is64BitType()) && CPU_ArchitectureType != old_type) CPU_K6_ResetMSRs(); /* another CPU: its reset values */
 
 		cpu_custom_cpuid[0] = 0;
 
 		CPU_fixed_RDTSC_rate = section->Get_int("rdtsc rate");
 
 		const char *fpus = section->Get_string("fpu");
+#if C_FPU
+		FPU_SetPrecision(section->Get_string("fpu precision"));
+#endif
 
 		{
 			size_t o=0;
@@ -5790,7 +5832,7 @@ void CPU_OnReset(Section* sec) {
 	CPU_Snap_Back_Forget();
 	CPU_SetFlags(0,~0UL);
 
-	p4_msr_valid = k8_msr_valid = false;
+	p4_msr_valid = k8_msr_valid = i7_msr_valid = false;
 	CPU_K6_ResetMSRs();
 	do_pse = do_pae = do_nxe = false;
 	if(CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) {
@@ -5822,6 +5864,7 @@ void CPU_OnReset(Section* sec) {
 
 void CPU_OnSectionPropChange(Section *x) {
 	if (test != NULL) test->Change_Config(x);
+	Weitek_ConfigChanged();	/* the coprocessor depends on cputype */
 }
 
 void CPU_PreInit() {
@@ -6349,17 +6392,23 @@ static struct CPU_P4MSR const k8_msrs[] = {
 };
 static uint64_t k8_msr[160]; /* in the order of the table, see CPU_K8_MSR() */
 
-static uint64_t *CPU_K8_MSR(const uint32_t index,const CPU_P4MSR *&desc) {
+/* where the value of an MSR is: they are in the order of the table */
+template <size_t N,size_t V> static uint64_t *CPU_MSRInTable(const CPU_P4MSR (&table)[N],uint64_t (&values)[V],
+	const uint32_t index,const CPU_P4MSR *&desc) {
 	size_t n = 0;
-	for (const auto &m : k8_msrs) {
+	for (const auto &m : table) {
 		if (index >= m.first && index <= m.last && (index - m.first) % m.step == 0) {
 			desc = &m;
-			return &k8_msr[n + (index - m.first) / m.step];
+			return &values[n + (index - m.first) / m.step];
 		}
 		n += (m.last - m.first) / m.step + 1u;
-		assert(n <= sizeof(k8_msr) / sizeof(k8_msr[0]));
+		assert(n <= V);
 	}
 	return NULL;
+}
+
+static uint64_t *CPU_K8_MSR(const uint32_t index,const CPU_P4MSR *&desc) {
+	return CPU_MSRInTable(k8_msrs,k8_msr,index,desc);
 }
 
 /* what the BIOS leaves in them. The memory types are those of the Pentium 4 */
@@ -6392,11 +6441,102 @@ static void CPU_K8_InitMSRs(void) {
 	k8_msr_valid = true;
 }
 
-/* the value of this MSR of the Pentium 4 or the Opteron, or NULL if it is none of them */
+/* The MSRs of the Core i7, in the same way */
+static struct CPU_P4MSR const i7_msrs[] = {
+	{ 0x017,0x017,~0ull,P4_RO,1 },				/* PLATFORM_ID */
+	{ 0x034,0x034,0xFFFFFFFFu,P4_RO,1 },			/* SMI_COUNT */
+	{ 0x03A,0x03A,0xFF03u,P4_RO,1 },			/* FEATURE_CONTROL: locked, no VMX */
+	{ 0x079,0x079,0,P4_RW,1 },				/* BIOS_UPDT_TRIG: the microcode stays as it is */
+	{ 0x08B,0x08B,0,P4_RW,1 },				/* BIOS_SIGN_ID, see CPU_P4_WriteMSR() */
+	{ 0x0C1,0x0C4,0xFFFFFFFFFFFFull,P4_RW,1 },		/* PMC0-3 */
+	{ 0x0CE,0x0CE,~0ull,P4_RO,1 },				/* PLATFORM_INFO */
+	{ 0x0E2,0x0E2,0x0F008407u,P4_RW,1 },			/* PKG_CST_CONFIG_CONTROL */
+	{ 0x0E4,0x0E4,0x7FFFFu,P4_RW,1 },			/* PMG_IO_CAPTURE_BASE */
+	{ 0x0E7,0x0E8,~0ull,P4_RW,1 },				/* MPERF, APERF */
+	{ 0x0FE,0x0FE,0xFFFu,P4_RO,1 },				/* MTRRCAP */
+	{ 0x179,0x179,0xFFFFFFFFu,P4_RO,1 },			/* MCG_CAP */
+	{ 0x17A,0x17A,7,P4_GP,1 },				/* MCG_STATUS */
+	{ 0x186,0x189,0xFFFFFFFFu,P4_RW,1 },			/* PERFEVTSEL0-3 */
+	{ 0x198,0x198,0xFFFFu,P4_RO,1 },			/* PERF_STATUS */
+	{ 0x199,0x199,0x10000FFFFull,P4_RW,1 },			/* PERF_CTL */
+	{ 0x19A,0x19A,0x1E,P4_RW,1 },				/* CLOCK_MODULATION */
+	{ 0x19B,0x19B,0x1FFFFFFu,P4_RW,1 },			/* THERM_INTERRUPT */
+	{ 0x19C,0x19C,0x80000000u,P4_RO,1 },			/* THERM_STATUS */
+	{ 0x1A0,0x1A0,0x400C51889ull,P4_RW,1 },			/* MISC_ENABLE */
+	{ 0x1A2,0x1A2,0xFF0000u,P4_RO,1 },			/* TEMPERATURE_TARGET */
+	{ 0x1A4,0x1A4,0xF,P4_RW,1 },				/* MISC_FEATURE_CONTROL */
+	{ 0x1A6,0x1A6,0xFFFFu,P4_RW,1 },			/* OFFCORE_RSP_0 */
+	{ 0x1AA,0x1AA,3,P4_RW,1 },				/* MISC_PWR_MGMT */
+	{ 0x1AC,0x1AD,0xFFFFFFFFu,P4_RO,1 },			/* TURBO_POWER_CURRENT_LIMIT, TURBO_RATIO_LIMIT */
+	{ 0x1C8,0x1C8,0x1FF,P4_RW,1 },				/* LBR_SELECT */
+	{ 0x1C9,0x1C9,0xF,P4_RO,1 },				/* LASTBRANCH_TOS */
+	{ 0x1D9,0x1D9,0x7FC3,P4_RW,1 },				/* DEBUGCTL */
+	{ 0x1DD,0x1DE,~0ull,P4_RO,1 },				/* LER_FROM_LIP, LER_TO_LIP */
+	{ 0x1FC,0x1FC,0xFFFFFFFFu,P4_RW,1 },			/* POWER_CTL */
+	{ 0x200,0x20E,0xFFFFFF0FFull,P4_TYPE,2 },		/* MTRR_PHYSBASE0-7 */
+	{ 0x201,0x20F,0xFFFFFF800ull,P4_GP,2 },			/* MTRR_PHYSMASK0-7 */
+	{ 0x250,0x250,~0ull,P4_TYPES,1 },			/* MTRR_FIX64K_00000 */
+	{ 0x258,0x259,~0ull,P4_TYPES,1 },			/* MTRR_FIX16K_80000, A0000 */
+	{ 0x268,0x26F,~0ull,P4_TYPES,1 },			/* MTRR_FIX4K_C0000-F8000 */
+	{ 0x277,0x277,~0ull,P4_PAT,1 },				/* PAT */
+	{ 0x2FF,0x2FF,0xCFF,P4_TYPE,1 },			/* MTRR_DEF_TYPE */
+	{ 0x309,0x30B,0xFFFFFFFFFFFFull,P4_RW,1 },		/* FIXED_CTR0-2 */
+	{ 0x345,0x345,0,P4_RO,1 },				/* PERF_CAPABILITIES */
+	{ 0x38D,0x38D,0xFFF,P4_RW,1 },				/* FIXED_CTR_CTRL */
+	{ 0x38E,0x38E,0,P4_RO,1 },				/* PERF_GLOBAL_STATUS */
+	{ 0x38F,0x38F,0x70000000Full,P4_RW,1 },			/* PERF_GLOBAL_CTRL */
+	{ 0x390,0x390,0,P4_RW,1 },				/* PERF_GLOBAL_OVF_CTRL */
+	{ 0x3F8,0x3FA,~0ull,P4_RO,1 },				/* PKG_C3, C6, C7_RESIDENCY */
+	{ 0x3FC,0x3FD,~0ull,P4_RO,1 },				/* CORE_C3, C6_RESIDENCY */
+	{ 0x400,0x420,~0ull,P4_RW,4 },				/* MC0-8_CTL */
+	{ 0x401,0x421,~0ull,P4_ZERO,4 },			/* MC0-8_STATUS */
+	{ 0x402,0x422,~0ull,P4_ZERO,4 },			/* MC0-8_ADDR */
+	{ 0x403,0x423,~0ull,P4_ZERO,4 },			/* MC0-8_MISC */
+	{ 0xC0000082,0xC0000083,~0ull,P4_RW,1 },		/* LSTAR, CSTAR (not used: no SYSCALL in 32-bit code) */
+	{ 0xC0000084,0xC0000084,0xFFFFFFFFu,P4_RW,1 },		/* FMASK */
+	{ 0xC0000102,0xC0000102,~0ull,P4_RW,1 },		/* KERNEL_GS_BASE */
+	{ 0xC0000103,0xC0000103,0xFFFFFFFFu,P4_GP,1 },		/* TSC_AUX */
+};
+static uint64_t i7_msr[160]; /* in the order of the table */
+
+static uint64_t *CPU_I7_MSR(const uint32_t index,const CPU_P4MSR *&desc) {
+	return CPU_MSRInTable(i7_msrs,i7_msr,index,desc);
+}
+
+/* what the BIOS leaves in them. The memory types are those of the Pentium 4 */
+static void CPU_I7_InitMSRs(void) {
+	const CPU_P4MSR *m;
+	const auto set = [&m](const uint32_t index,const uint64_t v) { *CPU_I7_MSR(index,m) = v; };
+
+	memset(i7_msr,0,sizeof(i7_msr));
+	CPU_P4_InitMSRs();
+	for (uint32_t i=0x200;i <= 0x2FF;i++) {
+		if (CPU_I7_MSR(i,m) != NULL) set(i,p4_msr[i - P4_MSR_BASE]);
+	}
+	set(0x017,1ull << 50u);			/* platform 1: socket 1366 */
+	set(0x03A,1);
+	set(0x08B,0x1100000000ull);		/* a microcode was loaded */
+	set(0x0CE,0x0000000C00001400ull);	/* 20 x 133 MHz, at least 12 x */
+	set(0x0FE,0x508);			/* 8 variable ranges, fixed ranges, write combining */
+	set(0x179,9);				/* 9 banks of machine check registers */
+	set(0x198,0x14);
+	set(0x199,0x14);
+	set(0x19C,0x80000000u);
+	set(0x1A0,0x1801);			/* fast strings; no performance monitoring, BTS and PEBS */
+	set(0x1A2,0x640000);			/* 100 degrees */
+	set(0x1AD,0x14141414);			/* no turbo */
+	i7_msr_valid = true;
+}
+
+/* the value of this MSR of the Pentium 4, the Opteron or the Core i7, or NULL if it is none of them */
 static uint64_t *CPU_P4_MSR(const uint32_t index,const CPU_P4MSR *&desc) {
 	if (CPU_IsOpteron()) {
 		if (!k8_msr_valid) CPU_K8_InitMSRs();
 		return CPU_K8_MSR(index,desc);
+	}
+	if (CPU_IsCoreI7()) {
+		if (!i7_msr_valid) CPU_I7_InitMSRs();
+		return CPU_I7_MSR(index,desc);
 	}
 	if (!CPU_IsPentium4()) return NULL;
 	for (const auto &m : p4_msrs) {
@@ -6420,6 +6560,7 @@ static bool CPU_P4_WriteMSR(const CPU_P4MSR &m,uint64_t &reg,uint64_t v) {
 		for (unsigned int i=0;i < 64;i += 8) if (!good((uint8_t)(v >> i),m.type == P4_PAT)) return false;
 	}
 	v &= m.mask;
+	if (m.first == 0x08B && CPU_IsCoreI7()) return true; /* write 0, CPUID, read: gives the revision of the microcode */
 	if (m.first == 0x1A0) v = (v & ~0x1880ull) | (reg & 0x1880u); /* these say what the CPU has */
 	reg = v;
 	return true;
@@ -6433,24 +6574,30 @@ uint64_t *CPU_K8_MSRPointer(const uint32_t index) {
 	return CPU_P4_MSR(index,m);
 }
 
-/* the MSRs of the Opteron that the CPU itself uses, for moving the state between the cores */
-bool CPU_K8_GetState(uint64_t (&v)[5],uint32_t &efer) {
+/* the MSRs of the 64-bit types that the CPU itself uses, for moving the state between the cores */
+bool CPU_K8_GetState(uint64_t (&v)[6],uint32_t &efer) {
 	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };
 	const CPU_P4MSR *m;
 	memset(v,0,sizeof(v));
 	efer = 0;
-	if (!CPU_IsOpteron()) return false;
+	if (!CPU_Is64BitType()) return false;
 	v[0] = k6_msr.star;
 	for (unsigned int i=0;i < 4;i++) v[i + 1] = *CPU_P4_MSR(index[i],m);
+	if (CPU_IsCoreI7()) v[5] = *CPU_P4_MSR(0xC0000103,m);
 	efer = (uint32_t)(k6_msr.efer & 0x101u);
 	return true;
 }
-void CPU_K8_SetState(const uint64_t (&v)[5],const uint32_t efer) {
+uint32_t CPU_TSC_AUX(void) {
+	const CPU_P4MSR *m;
+	return CPU_IsCoreI7() ? (uint32_t)*CPU_P4_MSR(0xC0000103,m) : 0u;
+}
+void CPU_K8_SetState(const uint64_t (&v)[6],const uint32_t efer) {
 	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };
 	const CPU_P4MSR *m;
-	if (!CPU_IsOpteron()) return;
+	if (!CPU_Is64BitType()) return;
 	k6_msr.star = v[0];
 	for (unsigned int i=0;i < 4;i++) *CPU_P4_MSR(index[i],m) = v[i + 1];
+	if (CPU_IsCoreI7()) *CPU_P4_MSR(0xC0000103,m) = v[5];
 	k6_msr.efer = efer & 0x101u;
 }
 
@@ -6544,13 +6691,13 @@ static bool CPU_IntelOnlyMSR(const uint32_t index) {
 }
 
 bool CPU_CanHaveLongMode(void) {
-	return CPU_IsOpteron() && enable_msr && CPU_HasPAE();
+	return CPU_Is64BitType() && enable_msr && CPU_HasPAE();
 }
 
-/* EFER, STAR and the bases of FS and GS of the Opteron: 1 done, 0 not one of them, -1 #GP. EFER.LME is one of the bits that
+/* EFER, STAR and the bases of FS and GS of the 64-bit types: 1 done, 0 not one of them, -1 #GP. EFER.LME is one of the bits that
  * do not exist without long mode. */
 static int CPU_K8_AccessMSR(const uint32_t index,uint64_t &v,const bool write) {
-	if (!CPU_IsOpteron()) return 0;
+	if (!CPU_Is64BitType()) return 0;
 	switch (index) {
 		case 0xC0000080:
 			if (!write) v = (k6_msr.efer & 0x101u) | (cpu_long.active ? 0x400u : 0u) | (do_nxe ? 0x800u : 0u);
@@ -6920,9 +7067,19 @@ bool FPU_WaitException(void) {
 
 bool FPU_NumericException(void)
 {
-	if (!FPU_NumericExceptionPending()) return false;
+	if (!FPU_UnmaskedExceptionPending()) return false;
 
-	cpu.exception.which = EXCEPTION_MF;
+	if (cpu.cr0 & CR0_NUMERICERROR) {
+		cpu.exception.which = EXCEPTION_MF;
+	}
+	else {
+		/* Without CR0.NE the CPU stops here until an interrupt comes, normally IRQ 13, which the
+		 * exception has raised. Windows 98 counts on the program not getting any further. Go on if
+		 * the interrupt cannot come: the handler has it already (it writes to port F0h, and the
+		 * CPU ignores the exception until FNCLEX), or it is masked, where a PC would hang. */
+		if (!FPU_IRQWaiting()) return false;
+		cpu.exception.which = EXCEPTION_FPU_IRQ;
+	}
 	cpu.exception.error = 0;
 	return true;
 }
@@ -7194,7 +7351,7 @@ void setBytes(std::istream& stream) override
     READ_POD( &psn, psn );
     rdtsc_pic_base = (pic_tickindex_t)tsc_time;
 #if C_KVM
-    KVM_SetTSC((int64_t)rdtsc_count_base);
+    KVM_SetTSC((int64_t)rdtsc_count_base,tsc_time);
 #endif
     p3psn.enabled = psn != 0;
 
@@ -7274,6 +7431,19 @@ SerializeCPUK8() : SerializeGlobalPOD("CPU_K8")
 
 bool optional() const override { return true; }
 } dummy_k8;
+
+/* the MSRs of the Core i7 */
+class SerializeCPUI7 : public SerializeGlobalPOD
+{
+public:
+SerializeCPUI7() : SerializeGlobalPOD("CPU_I7")
+{
+    registerPOD(i7_msr_valid);
+    registerPOD(i7_msr);
+}
+
+bool optional() const override { return true; }
+} dummy_i7;
 
 /* the MSRs of the AMD K6; states saved before they existed do not have them */
 class SerializeCPUK6 : public SerializeGlobalPOD

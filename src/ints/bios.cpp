@@ -59,6 +59,8 @@ extern bool PS1AudioCard;
 #include <sys/stat.h>
 #include "version_string.h"
 #include "floppy.h"
+#include "weitek.h"
+#include "hpet.h"
 
 #define DOSBOX_INCLUDE
 #include "iglib.h"
@@ -121,10 +123,45 @@ unsigned int ACPI_PM_TMR_BLK = 0x830;
 unsigned int ACPI_GPE0_BLK = 0x82C;
 static constexpr unsigned int ACPI_GPE0_BLK_LEN = 4; /* half status, half enable */
 /* reset register, ACPI 2.0 or later */
-static constexpr unsigned int ACPI_RESET_REG = 0x834;
+static unsigned int ACPI_RESET_REG = 0x834;
 static constexpr unsigned char ACPI_RESET_VALUE = 0x01;
 /* debug region 0x840-0x84F */
 unsigned int ACPI_DEBUG_IO = 0x840;
+
+static constexpr unsigned int ACPI_IO_BASE_DEFAULT = 0x820;
+
+/* all ACPI ports, 48 of them */
+static void ACPI_SetIOBase(const unsigned int base) {
+	ACPI_IO_BASE = base;
+	ACPI_PM1A_EVT_BLK = base;
+	ACPI_PM1A_CNT_BLK = base + 0x04;
+	ACPI_SMI_CMD = base + 0x08;
+	ACPI_GPE0_BLK = base + 0x0C;
+	ACPI_PM_TMR_BLK = base + 0x10;
+	ACPI_RESET_REG = base + 0x14;
+	/* base + 0x18: INT10_EmuCallRead() */
+	ACPI_DEBUG_IO = base + 0x20;
+}
+
+/* "acpi iobase" */
+static void ACPI_ChooseIOBase(const unsigned int base) {
+	bool PCI_UsesIO(const uint32_t first,const uint32_t last);
+
+	ACPI_SetIOBase(ACPI_IO_BASE_DEFAULT);
+	if (base == 0) return;
+	/* bits 8 and 9: ISA cards decode 10 bits of the address, 100h to 3FFh are theirs. CF8h: the PCI configuration ports */
+	if (base < 0x800 || base > 0xFFC0 || (base & 0x31Fu) != 0 || (base + 0x2Fu >= 0xCF8 && base <= 0xCFF))
+		LOG_MSG("ACPI: \"acpi iobase\" cannot be %xh, using %xh. It has to be a multiple of 20h from 800h on, with 0, 4, 8 or C as the third digit from the right",
+			base,ACPI_IO_BASE_DEFAULT);
+	else if (pcibus_enable && PCI_UsesIO(base,base + 0x2Fu))
+		LOG_MSG("ACPI: \"acpi iobase\" %xh is in use by a PCI device, using %xh",base,ACPI_IO_BASE_DEFAULT);
+	else
+		ACPI_SetIOBase(base);
+}
+
+/* "acpi rsd ptr location": 1KB at the top of conventional memory, the Extended BIOS Data Area. 0 if there is none. */
+static bool ACPI_WantEBDA = false;
+static PhysPt BIOS_EBDA_base = 0;
 
 std::string ibm_rom_basic;
 size_t ibm_rom_basic_size = 0;
@@ -324,6 +361,7 @@ static constexpr unsigned char ACPI_SLP_TYP_S5 = 5;
 static bool ACPI_Sleeping = false; /* in S1, until a wake event */
 
 static IO_Callout_t acpi_iocallout = IO_Callout_t_none;
+static IO_Callout_t acpi_debug_iocallout = IO_Callout_t_none;
 
 static unsigned int ACPI_PM1_Enable = 0;
 static unsigned int ACPI_PM1_Status = 0;
@@ -418,7 +456,7 @@ void ACPI_PMTIMER_Event(Bitu /*val*/) {
 
 /* you can't very well write strings with this, but you could write codes */
 static void acpi_cb_port_debug_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI debug: 0x%x\n",(unsigned int)val);
+	LOG(LOG_MISC,LOG_DEBUG)("ACPI debug: 0x%x",(unsigned int)val);
 }
 
 static void acpi_cb_port_smi_cmd_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
@@ -623,8 +661,6 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 		return acpi_cb_port_smi_cmd_w;
 	else if (port == ACPI_RESET_REG && ACPI_version >= 0x200)
 		return acpi_cb_port_reset_w;
-	else if (port == ACPI_DEBUG_IO && iolen >= 4)
-		return acpi_cb_port_debug_w;
 	else if (port == (ACPI_IO_BASE+0x18u) && iolen <= 2)
 		return INT10_EmuCallWrite;
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK) {
@@ -632,6 +668,15 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 	}
 
 	return NULL;
+}
+
+/* the debug ports have a callout of their own: with the other registers they are 48 ports, not a power of 2 */
+static IO_ReadHandler* acpi_debug_cb_port_r(IO_CalloutObject &/*co*/,Bitu /*port*/,Bitu /*iolen*/) {
+	return NULL;
+}
+
+static IO_WriteHandler* acpi_debug_cb_port_w(IO_CalloutObject &/*co*/,Bitu port,Bitu iolen) {
+	return (port == ACPI_DEBUG_IO && iolen >= 4) ? acpi_cb_port_debug_w : NULL;
 }
 
 bool MEM_map_ROM_physmem(Bitu start,Bitu end);
@@ -2136,10 +2181,26 @@ void ISA_PNP_FreeAllDevs() {
 }
 
 void ISA_PNP_devreg(ISAPnPDevice *x) {
-    if (ISA_PNP_devnext < MAX_ISA_PNP_DEVICES) {
+    Bitu i = 0;
+
+    while (i < MAX_ISA_PNP_DEVICES && ISA_PNP_devs[i] != NULL) i++; /* the place of a card that was taken out, or the next */
+    if (i < MAX_ISA_PNP_DEVICES) {
         if (ISA_PNP_WPORT_BIOS == 0 && ISAPNPPORT) ISA_PNP_WPORT_BIOS = ISA_PNP_WPORT;
-        ISA_PNP_devs[ISA_PNP_devnext++] = x;
-        x->CSN = ISA_PNP_devnext;
+        ISA_PNP_devs[i] = x;
+        x->CSN = i + 1;
+        if (ISA_PNP_devnext <= i) ISA_PNP_devnext = i + 1;
+    }
+}
+
+void ISA_PNP_devunreg(ISAPnPDevice *x) {
+    if (x == NULL) return;
+    if (ISA_PNP_selected == x) ISA_PNP_selected = NULL;
+    for (Bitu i=0;i < MAX_ISA_PNP_DEVICES;i++) {
+        if (ISA_PNP_devs[i] == x) {
+            ISA_PNP_devs[i] = NULL;
+            delete x;
+            return;
+        }
     }
 }
 
@@ -3278,6 +3339,139 @@ static void InitRtc () {
     WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7bu/*clear=SET[7]|DM[2]*/) | 0x02u/*set=24/12[1]*/);
 }
 
+/* PCI BIOS function in AL, for INT 1Ah AH=B1h and the protected mode entry point (pci_bus.cpp). The registers are those of
+ * the guest. Returns false if the function failed: the caller sets the carry flag, which is in another place for each. */
+bool PCI_BIOS_Call(void) {
+    bool error = true;
+
+    if (!pcibus_enable) return false;
+
+    LOG(LOG_BIOS,LOG_WARN)("PCI BIOS call %2X",reg_al);
+    switch (reg_al) {
+        case 0x01:  // installation check
+            if (PCI_IsInitialized()) {
+                reg_ah=0x00;
+                reg_al=0x01;    // cfg space mechanism 1 supported
+                reg_bx=0x0210;  // ver 2.10
+                reg_cx=0x0000;  // only one PCI bus
+                reg_edx=0x20494350;
+                /* PCI BIOS 2.0c of Intel: physical address of the entry point. Later versions do not have it. */
+                if (PCI_GetPModeInterface() != 0) reg_edi=(uint32_t)PCI_GetPModeInterface();
+                error=false;
+            } else {
+                error=true;
+            }
+            break;
+        case 0x02: {    // find device
+            if (reg_dx==0xffff) { // what an empty slot has
+                reg_ah=0x83;    // bad vendor ID
+                error=true;
+                break;
+            }
+            Bitu devnr=0u;
+            Bitu count=0x100u;
+            uint32_t devicetag=((unsigned int)reg_cx<<16u)|reg_dx;
+            Bits found=-1;
+            for (Bitu i=0; i<=count; i++) {
+                IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
+                if (IO_ReadD(0xcfc)==devicetag) {
+                    if (devnr==reg_si) {
+                        found=(Bits)i;
+                        break;
+                    } else {
+                        // device found, but not the SIth device
+                        devnr++;
+                    }
+                }
+            }
+            if (found>=0) {
+                reg_ah=0x00;
+                reg_bh=0x00;    // bus 0
+                reg_bl=(uint8_t)(found&0xff);
+                error=false;
+            } else {
+                reg_ah=0x86;    // device not found
+                error=true;
+            }
+            }
+            break;
+        case 0x03: {    // find device by class code
+            Bitu devnr=0;
+            Bitu count=0x100u;
+            uint32_t classtag=reg_ecx&0xffffffu;
+            Bits found=-1;
+            for (Bitu i=0; i<=count; i++) {
+                IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
+                if (IO_ReadD(0xcfc)!=0xffffffffu) {
+                    IO_WriteD(0xcf8,0x80000000u|(i<<8u)|0x08u);
+                    if ((IO_ReadD(0xcfc)>>8u)==classtag) {
+                        if (devnr==reg_si) {
+                            found=(Bits)i;
+                            break;
+                        } else {
+                            // device found, but not the SIth device
+                            devnr++;
+                        }
+                    }
+                }
+            }
+            if (found>=0) {
+                reg_ah=0x00;
+                reg_bh=0x00;    // bus 0
+                reg_bl=(uint8_t)found & 0xffu;
+                error=false;
+            } else {
+                reg_ah=0x86;    // device not found
+                error=true;
+            }
+            }
+            break;
+        case 0x08:  // read configuration byte
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_cl=IO_ReadB(0xcfc+(reg_di&3u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x09:  // read configuration word
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_cx=IO_ReadW(0xcfc+(reg_di&2u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0a:  // read configuration dword
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_ecx=IO_ReadD(0xcfc+(reg_di&3u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0b:  // write configuration byte
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteB(0xcfc+(reg_di&3u),reg_cl);
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0c:  // write configuration word
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteW(0xcfc+(reg_di&2u),reg_cx);
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0d:  // write configuration dword
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteD(0xcfc+((unsigned int)reg_di&3u),reg_ecx);
+            error=false;
+            reg_ah=0x00;
+            break;
+        default:
+            LOG(LOG_BIOS,LOG_ERROR)("PCI BIOS: unknown function %x (%x %x %x)",
+                reg_ax,reg_bx,reg_cx,reg_dx);
+            reg_ah=0x81;    // function not supported
+            error=true;
+            break;
+    }
+    return !error;
+}
+
 static Bitu INT1A_Handler(void) {
     CALLBACK_SIF(true);
     switch (reg_ah) {
@@ -3361,127 +3555,7 @@ static Bitu INT1A_Handler(void) {
         TandyDAC_Handler(reg_ah);
         break;
     case 0xb1:      /* PCI Bios Calls */
-        if (pcibus_enable) {
-            LOG(LOG_BIOS,LOG_WARN)("INT1A:PCI bios call %2X",reg_al);
-            switch (reg_al) {
-                case 0x01:  // installation check
-                    if (PCI_IsInitialized()) {
-                        reg_ah=0x00;
-                        reg_al=0x01;    // cfg space mechanism 1 supported
-                        reg_bx=0x0210;  // ver 2.10
-                        reg_cx=0x0000;  // only one PCI bus
-                        reg_edx=0x20494350;
-                        reg_edi=PCI_GetPModeInterface();
-                        CALLBACK_SCF(false);
-                    } else {
-                        CALLBACK_SCF(true);
-                    }
-                    break;
-                case 0x02: {    // find device
-                    Bitu devnr=0u;
-                    Bitu count=0x100u;
-                    uint32_t devicetag=((unsigned int)reg_cx<<16u)|reg_dx;
-                    Bits found=-1;
-                    for (Bitu i=0; i<=count; i++) {
-                        IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
-                        if (IO_ReadD(0xcfc)==devicetag) {
-                            if (devnr==reg_si) {
-                                found=(Bits)i;
-                                break;
-                            } else {
-                                // device found, but not the SIth device
-                                devnr++;
-                            }
-                        }
-                    }
-                    if (found>=0) {
-                        reg_ah=0x00;
-                        reg_bh=0x00;    // bus 0
-                        reg_bl=(uint8_t)(found&0xff);
-                        CALLBACK_SCF(false);
-                    } else {
-                        reg_ah=0x86;    // device not found
-                        CALLBACK_SCF(true);
-                    }
-                    }
-                    break;
-                case 0x03: {    // find device by class code
-                    Bitu devnr=0;
-                    Bitu count=0x100u;
-                    uint32_t classtag=reg_ecx&0xffffffu;
-                    Bits found=-1;
-                    for (Bitu i=0; i<=count; i++) {
-                        IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
-                        if (IO_ReadD(0xcfc)!=0xffffffffu) {
-                            IO_WriteD(0xcf8,0x80000000u|(i<<8u)|0x08u);
-                            if ((IO_ReadD(0xcfc)>>8u)==classtag) {
-                                if (devnr==reg_si) {
-                                    found=(Bits)i;
-                                    break;
-                                } else {
-                                    // device found, but not the SIth device
-                                    devnr++;
-                                }
-                            }
-                        }
-                    }
-                    if (found>=0) {
-                        reg_ah=0x00;
-                        reg_bh=0x00;    // bus 0
-                        reg_bl=(uint8_t)found & 0xffu;
-                        CALLBACK_SCF(false);
-                    } else {
-                        reg_ah=0x86;    // device not found
-                        CALLBACK_SCF(true);
-                    }
-                    }
-                    break;
-                case 0x08:  // read configuration byte
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_cl=IO_ReadB(0xcfc+(reg_di&3u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x09:  // read configuration word
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_cx=IO_ReadW(0xcfc+(reg_di&2u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0a:  // read configuration dword
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_ecx=IO_ReadD(0xcfc+(reg_di&3u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0b:  // write configuration byte
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteB(0xcfc+(reg_di&3u),reg_cl);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0c:  // write configuration word
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteW(0xcfc+(reg_di&2u),reg_cx);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0d:  // write configuration dword
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteD(0xcfc+((unsigned int)reg_di&3u),reg_ecx);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                default:
-                    LOG(LOG_BIOS,LOG_ERROR)("INT1A:PCI BIOS: unknown function %x (%x %x %x)",
-                        reg_ax,reg_bx,reg_cx,reg_dx);
-                    CALLBACK_SCF(true);
-                    break;
-            }
-        }
-        else {
-            CALLBACK_SCF(true);
-        }
+        CALLBACK_SCF(!PCI_BIOS_Call());
         break;
     default:
         LOG(LOG_BIOS,LOG_ERROR)("INT1A:Undefined call %2X",reg_ah);
@@ -4762,6 +4836,7 @@ static Bitu INT18_PC98_Handler(void) {
                 IO_WriteB(0x02,IO_ReadB(0x02) & (~(1u << /*IRQ*/1u))); // unmask IRQ1
 
                 reg_ip += 1; /* step over IRET, to NOPs which then JMP back to callback */
+                CALLBACK_HaltFor(1.0);
             }
             break;
         case 0x01: /* Sense of key buffer state (キー・バッファ状態のセンス) */
@@ -7729,7 +7804,6 @@ static Bitu PC98_BIOS_LIO(void) {
 }
 
 
-extern bool enable_weitek;
 
 static Bitu INT11_Handler(void) {
     if (enable_weitek) reg_eax = (1u << 24u)/*Weitek math coprocessor present*/;
@@ -8067,7 +8141,7 @@ static bool INT14_Wait(uint16_t port, uint8_t mask, uint8_t timeout, uint8_t* re
         if (starttime < (PIC_FullIndex() - timeout_f)) {
             return false;
         }
-        CALLBACK_Idle();
+        CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
     }
     return true;
 }
@@ -8304,6 +8378,16 @@ static Bitu INT15_Handler(void) {
         reg_ah = 0;
         CALLBACK_SCF(false);
         break;
+    case 0xC1:  /* Get the segment of the Extended BIOS Data Area */
+        if (BIOS_EBDA_base != 0) {
+            CPU_SetSegGeneral(es,(uint16_t)(BIOS_EBDA_base >> 4u));
+            CALLBACK_SCF(false);
+        }
+        else {
+            reg_ah = 0x86;
+            CALLBACK_SCF(true);
+        }
+        break;
     case 0x4f:  /* BIOS - Keyboard intercept */
         /* Carry should be set but let's just set it just in case */
         CALLBACK_SCF(true);
@@ -8416,7 +8500,8 @@ static Bitu INT15_Handler(void) {
                     }
                 }
 
-                CALLBACK_Idle();
+                /* the RTC interrupt ends it */
+                CALLBACK_IdleUntil(PIC_FullIndex()+1.0);
             }
             CALLBACK_SCF(false);
             break;
@@ -10509,6 +10594,7 @@ class ACPIAMLWriter {
 		ACPIAMLWriter &rtDMA(const unsigned char bitmask,const unsigned char flags);
 		ACPIAMLWriter &rtMemRange24(const unsigned int flags,const unsigned int minr,const unsigned int maxr,const unsigned int alignr,const unsigned int rangr);
 		ACPIAMLWriter &rtMemRange32(const unsigned int flags,const unsigned int minr,const unsigned int maxr,const unsigned int alignr,const unsigned int rangr);
+		ACPIAMLWriter &rtMemFixed32(const unsigned int flags,const uint32_t base,const uint32_t length);
 		ACPIAMLWriter &rtIO(const unsigned int flags,const uint16_t minport,const uint16_t maxport,const uint8_t alignment,const uint8_t rlength);
 		ACPIAMLWriter &rtIRQ(const uint16_t bitmask/*bits [15:0] correspond to IRQ 15-0*/,const bool pciStyle=false);
 		ACPIAMLWriter &rtIRQNoFlags(const uint16_t bitmask);
@@ -10813,6 +10899,14 @@ ACPIAMLWriter &ACPIAMLWriter::rtMemRange32(const unsigned int flags,const unsign
 	host_writed(w,maxr); w += 4;
 	host_writed(w,alignr); w += 4;
 	host_writed(w,rangr); w += 4;
+	return *this;
+}
+
+ACPIAMLWriter &ACPIAMLWriter::rtMemFixed32(const unsigned int flags,const uint32_t base,const uint32_t length) {
+	rtHdrLarge(6/*32-bit fixed memory range format*/,9/*length*/);
+	*w++ = (unsigned char)flags;
+	host_writed(w,base); w += 4;
+	host_writed(w,length); w += 4;
 	return *this;
 }
 
@@ -11275,9 +11369,9 @@ static void ACPI_DSDT_PCI(ACPIAMLWriter &aml) {
 			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000A0000,0x000BFFFF,true);
 			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000C0000,0x000DFFFF,true);
 			{
-				/* everything from the end of RAM to the ACPI tables, or to the APICs */
+				/* everything from the end of RAM to the ACPI tables, or to the APICs and the HPET */
 				const uint64_t top = (uint64_t)MEM_TotalPages() * 4096u;
-				const uint32_t end = apic_present ? IOAPIC_BASE : ACPI_BASE;
+				const uint32_t end = apic_present ? IOAPIC_BASE : hpet_present ? HPET_BASE : ACPI_BASE;
 				if (top < end) aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,(uint32_t)top,end-1u,true);
 			}
 			aml.rtEnd();
@@ -11307,7 +11401,7 @@ static unsigned char *ACPI_MADT(unsigned char *w,unsigned char *f) {
 	static constexpr unsigned int madt_len = 36+8+8+12+10+10+6;
 	ACPISysDescTableWriter madt;
 
-	madt.begin(w,f,madt_len).setSig("APIC").setRev(1);
+	madt.begin(w,f,madt_len).setSig("APIC").setRev(ACPI_version >= 0x400 ? 3 : (ACPI_version >= 0x300 ? 2 : 1));
 	host_writed(w+36,LAPIC_DEFAULT_BASE);
 	host_writed(w+40,1); // PCAT_COMPAT: there is a pair of 8259 too
 	unsigned char *p = w+44;
@@ -11346,18 +11440,318 @@ static unsigned char *ACPI_MADT(unsigned char *w,unsigned char *f) {
 	return madt.finish();
 }
 
-/* Generic Address Structure (ACPI 2.0): a register block in I/O space */
-static void ACPI_WriteGASIO(unsigned char *w,const unsigned int port,const unsigned int bytes) {
+/* HPET description table (IA-PC HPET specification 1.0a, 3.2.4) */
+static unsigned char *ACPI_HPET(unsigned char *w,unsigned char *f) {
+	ACPISysDescTableWriter hpet;
+
+	hpet.begin(w,f,56).setSig("HPET").setRev(1);
+	host_writed(w+36,HPET_ID);
+	w[40] = 0; w[41] = 64; w[42] = 0; w[43] = 0; // generic address: in memory, 64-bit registers
+	host_writed(w+44,HPET_BASE);
+	host_writed(w+48,0);
+	w[52] = 0; // the first one, _UID of the device in the DSDT
+	host_writew(w+53,(uint16_t)(100000000000ull / HPET_CLOCK_FS)); // shortest period in ticks: 0.1 ms
+	w[55] = 1; // the rest of the 4 KB page has nothing in it
+	return hpet.finish();
+}
+
+/* Generic Address Structure (ACPI 2.0): a register block in I/O space, and the size of an access to it. With a FACP of
+ * revision 5 or later Windows 10 takes an undefined size as bytes, finds that too small for the PM1 registers and stops
+ * setting up ACPI and the interrupt controllers. It hangs at its logo then. */
+static void ACPI_WriteGASIO(unsigned char *w,const unsigned int port,const unsigned int bytes,const unsigned int access_bytes) {
 	w[0] = 1; // address space: system I/O
 	w[1] = (unsigned char)(bytes * 8u); // register bit width
 	w[2] = 0; // register bit offset
-	w[3] = 0; // reserved, the access size of ACPI 3.0
+	w[3] = ACPI_version < 0x300 ? 0 : (access_bytes == 4 ? 3 : (unsigned char)access_bytes); // reserved before ACPI 3.0
 	host_writed(w+4,port);
 	host_writed(w+8,0);
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * SMBIOS 2.4 (System Management BIOS, DMTF DSP0134): what the machine is, for the guest's inventory.
+ * Windows takes the ID of the machine from here, and Setup of Windows 10 crashes without it: tssysprep.dll
+ * (RdpSysPrepRestoreOnline) does not check that GetSystemFirmwareTable() found nothing. */
+static PhysPt smbios_base = 0;		/* in the ROM BIOS area, 0 if there is none */
+
+class SMBIOSWriter {
+public:
+	std::vector<uint8_t> t;		/* the structures */
+	unsigned int count = 0,largest = 0;
+
+	void begin(uint8_t type,uint16_t handle) {
+		s.assign(4,0);
+		s[0] = type;
+		s[2] = (uint8_t)handle; s[3] = (uint8_t)(handle >> 8u);
+		str.clear();
+		strings = 0;
+	}
+	void b(uint8_t v) { s.push_back(v); }
+	void w(uint16_t v) { b((uint8_t)v); b((uint8_t)(v >> 8u)); }
+	void d(uint32_t v) { w((uint16_t)v); w((uint16_t)(v >> 16u)); }
+	void text(const std::string &x) {	/* a string is a number in the structure and follows after it */
+		if (x.empty()) { b(0); return; }
+		b(++strings);
+		str.insert(str.end(),x.begin(),x.end());
+		str.push_back(0);
+	}
+	void end(void) {
+		s[1] = (uint8_t)s.size();
+		if (str.empty()) str.push_back(0);	/* no strings: two zero bytes */
+		str.push_back(0);
+		largest = std::max(largest,(unsigned int)(s.size() + str.size()));
+		t.insert(t.end(),s.begin(),s.end());
+		t.insert(t.end(),str.begin(),str.end());
+		count++;
+	}
+private:
+	std::vector<uint8_t> s,str;
+	uint8_t strings = 0;
+};
+
+static void BuildSMBIOSTable(void) {
+	enum : uint16_t { H_BIOS = 0x000, H_SYSTEM = 0x100, H_BOARD = 0x200, H_CHASSIS = 0x300, H_CPU = 0x400,
+		H_L1 = 0x700, H_L2 = 0x701, H_DEVICES = 0xA00, H_ARRAY = 0x1000, H_MODULE = 0x1100,
+		H_MAPPED = 0x1300, H_BOOT = 0x2000, H_END = 0x7F00, NONE = 0xFFFF };
+	const char maker[] = "DOSBox-X";
+	SMBIOSWriter m;
+
+	if (smbios_base != 0) ROMBIOS_FreeMemory(smbios_base);	/* from before a restart */
+	smbios_base = 0;
+	if (IS_PC98_ARCH || CPU_ArchitectureType < CPU_ARCHTYPE_486NEW) return;
+	{
+		const std::string s = static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("smbios");
+		if (s == "false" || s == "0" || (s == "auto" && !ACPI_enabled)) return;
+	}
+
+	/* the CPU as CPUID has it */
+	uint32_t signature = 0,features = 0;
+	char vendor[13] = "";
+	{
+		const uint32_t a = reg_eax,b = reg_ebx,c = reg_ecx,d = reg_edx;
+		reg_eax = 0;
+		if (CPU_CPUID()) {
+			host_writed((HostPt)vendor,reg_ebx); host_writed((HostPt)vendor+4,reg_edx); host_writed((HostPt)vendor+8,reg_ecx);
+			reg_eax = 1; reg_ecx = 0;
+			CPU_CPUID();
+			signature = reg_eax;
+			features = reg_edx;
+		}
+		reg_eax = a; reg_ebx = b; reg_ecx = c; reg_edx = d;
+	}
+	/* The speeds are those of a CPU with this signature or brand string. The specification does not allow an unknown
+	 * speed, and the cycles are not one: they can change at any time. */
+	static const struct { unsigned int arch; uint8_t family; const char *name; uint16_t mhz,bus_mhz; } cpus[] = {
+		{ CPU_ARCHTYPE_486NEW,       0x06, "80486",         33,  33 },
+		{ CPU_ARCHTYPE_MIXED,        0x06, "80486",         33,  33 },
+		{ CPU_ARCHTYPE_PENTIUM,      0x0B, "Pentium",       66,  66 },
+		{ CPU_ARCHTYPE_PMMXSLOW,     0x0E, "Pentium MMX",  200,  66 },
+		{ CPU_ARCHTYPE_K6,           0x1A, "K6",           266,  66 },
+		{ CPU_ARCHTYPE_K6_2,         0x1B, "K6-2",         350, 100 },
+		{ CPU_ARCHTYPE_PPROSLOW,     0x0C, "Pentium Pro",  200,  66 },
+		{ CPU_ARCHTYPE_PENTIUMII,    0x0D, "Pentium II",   266,  66 },
+		{ CPU_ARCHTYPE_PENTIUMIII,   0x11, "Pentium III",  866, 133 },
+		{ CPU_ARCHTYPE_EXPERIMENTAL, 0x11, "Pentium III",  866, 133 },
+		{ CPU_ARCHTYPE_PENTIUM4,     0xB2, "Pentium 4",   2000, 100 },
+		{ CPU_ARCHTYPE_OPTERON,      0x84, "Opteron",     2000, 200 },
+		{ CPU_ARCHTYPE_COREI7,       0xC6, "Core i7",     2667, 133 }
+	};
+	uint8_t family = 0x01;/*other*/
+	const char *name = "CPU";
+	uint16_t mhz = 33,bus_mhz = 33;
+	for (const auto &c : cpus) {
+		if (c.arch == CPU_ArchitectureType) { family = c.family; name = c.name; mhz = c.mhz; bus_mhz = c.bus_mhz; }
+	}
+
+	/* the date with four digits for the year */
+	std::string date = bios_date_string;
+	if (date.length() == 8) date.insert(6,date[6] >= '8' ? "19" : "20");
+
+	m.begin(0/*BIOS*/,H_BIOS);
+	m.text(maker);
+	m.text(VERSION);
+	m.w(0xF000);			/* segment */
+	m.text(date);
+	m.b(0);				/* 64 KB of ROM */
+	/* PCI if it is there, Plug & Play, APM, boot from CD, EDD, INT 5h, 9h, 14h, 17h and 10h */
+	m.d((pcibus_enable ? 0x80u : 0u) | (ISAPNPBIOS ? 0x200u : 0u) | (APMBIOS ? 0x400u : 0u) | 0x8000u | 0x80000u | 0x7C000000u);
+	m.d(0);
+	m.b(ACPI_enabled ? 0x01 : 0x00);
+	m.b(0x04);			/* these tables describe the machine as far as it matters */
+	m.b(0xFF); m.b(0xFF);		/* no BIOS release number, nor one of an embedded controller */
+	m.b(0xFF); m.b(0xFF);
+	m.end();
+
+	m.begin(1/*system*/,H_SYSTEM);
+	m.text(maker);
+	m.text("DOSBox-X");
+	m.text("1.0");
+	m.text("0");
+	/* The same for every DOSBox-X, and not taken from the host: a guest does not get to know which machine it runs on.
+	 * Neither all 00h nor all FFh, that would mean "none". */
+	for (const uint8_t v : { 0x44,0x4F,0x53,0x42,0x6F,0x78,0x40,0x58,0x80,0x00,0x44,0x4F,0x53,0x42,0x6F,0x78 }) m.b(v);
+	m.b(0x06);			/* started by the power switch */
+	m.text("");
+	m.text("");
+	m.end();
+
+	m.begin(2/*mainboard*/,H_BOARD);
+	m.text(maker);
+	m.text("DOSBox-X");
+	m.text(""); m.text(""); m.text("");
+	m.b(0x01);			/* it hosts the others */
+	m.text("");
+	m.w(H_CHASSIS);
+	m.b(0x0A);			/* motherboard */
+	m.b(0);				/* no list of what is on it */
+	m.end();
+
+	m.begin(3/*chassis*/,H_CHASSIS);
+	m.text(maker);
+	m.b(0x03);			/* desktop */
+	m.text(""); m.text(""); m.text("");
+	m.b(0x03); m.b(0x03); m.b(0x03);	/* boot-up, power supply, thermal: safe */
+	m.b(0x02);			/* security: unknown */
+	m.d(0);
+	m.b(0); m.b(0);			/* height, power cords: not specified */
+	m.b(0); m.b(0);			/* no contained elements */
+	m.end();
+
+	m.begin(4/*CPU*/,H_CPU);
+	m.text("CPU 1");
+	m.b(0x03);			/* central processor */
+	m.b(family);
+	m.text(vendor);
+	m.d(signature); m.d(features);
+	m.text(name);
+	m.b(0);				/* voltage: unknown */
+	m.w(bus_mhz); m.w(mhz); m.w(mhz);	/* external clock, highest and current speed */
+	m.b(0x41);			/* socket populated, CPU enabled */
+	m.b(0x01);			/* upgrade: other */
+	m.w(H_L1); m.w(H_L2); m.w(NONE);
+	m.text(""); m.text(""); m.text("");
+	m.end();
+
+	for (unsigned int l=0;l < 2;l++) {
+		const uint16_t kb = CPU_IsOpteron() ? (l == 0 ? 128 : 1024) : CPU_IsCoreI7() ? (l == 0 ? 64 : 256) :
+			(l == 0 ? 32 : 512); /* those of the Opteron and the Core i7 as in CPUID */
+		m.begin(7/*cache*/,l == 0 ? H_L1 : H_L2);
+		m.text(l == 0 ? "L1" : "L2");
+		m.w((uint16_t)(0x0180u | l));	/* enabled, internal, write-back */
+		m.w(kb); m.w(kb);
+		m.w(0x02); m.w(0x02);		/* SRAM type, unknown */
+		m.b(0); m.b(0x02); m.b(0x05); m.b(0x02); /* speed, error correction and associativity unknown; unified */
+		m.end();
+	}
+
+	/* The devices are all part of the board, there are no slots. PCI graphics, network, SCSI and IDE are not taken from the
+	 * PCI bus, because they exist without it, too. */
+	{
+		unsigned int NE2K_GetIOBase(void);
+		bool SCSI_AdapterPresent(void);
+		bool isIDEControllerPresent(int8_t idx);
+		enum : uint8_t { OTHER = 0x81, VIDEO = 0x83, SCSI = 0x84, ETHERNET = 0x85, SOUND = 0x87, PATA = 0x88, SATA = 0x89 };/* 80h: enabled */
+		Bitu sbaddr,sbirq,sbdma;
+
+		m.begin(10/*devices on the board*/,H_DEVICES);
+		m.b(VIDEO); m.text("Graphics");
+		if (SB_GetPASType() != 0) { m.b(SOUND); m.text("Pro AudioSpectrum"); }
+		else if (SB_Get_Address(sbaddr,sbirq,sbdma)) { m.b(SOUND); m.text("Sound Blaster"); }
+		if (NE2K_GetIOBase() != 0) { m.b(ETHERNET); m.text("Ethernet"); }
+		for (int8_t i=0;i < MAX_IDE_CONTROLLERS;i++) {
+			if (isIDEControllerPresent(i)) { m.b(PATA); m.text("IDE " + std::to_string(i + 1)); }
+		}
+		if (SCSI_AdapterPresent()) { m.b(SCSI); m.text("SCSI"); }
+		for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+			switch (PCI_GetDeviceClass(0,slot)) {
+				case 0x0106: m.b(SATA);  m.text("SATA"); break;
+				case 0x0400: m.b(VIDEO); m.text("3D accelerator"); break;
+				case 0x0401: m.b(SOUND); m.text("PCI sound"); break;
+				case 0x0403: m.b(SOUND); m.text("HD Audio"); break;
+				case 0x0C03: m.b(OTHER); m.text("USB"); break;
+				default: break;
+			}
+		}
+		m.end();
+	}
+
+	const uint64_t ram_kb = ((uint64_t)MEM_TotalPages() + (uint64_t)MEM_TotalPagesAt4GB()) * 4u;
+	m.begin(16/*memory array*/,H_ARRAY);
+	m.b(0x03); m.b(0x03); m.b(0x03);	/* on the board, system memory, no error correction */
+	m.d((uint32_t)std::min(ram_kb,(uint64_t)0x80000000u));
+	m.w(NONE);			/* no error information */
+	m.w(1);				/* one module */
+	m.end();
+
+	m.begin(17/*memory module*/,H_MODULE);
+	m.w(H_ARRAY); m.w(NONE);
+	m.w(64); m.w(64);
+	if (ram_kb < 0x7FFFu) m.w((uint16_t)(0x8000u | ram_kb));	/* in KB */
+	else m.w((uint16_t)std::min(ram_kb / 1024u,(uint64_t)0x7FFEu));	/* in MB */
+	m.b(0x09); m.b(0);		/* DIMM, not in a set */
+	m.text("DIMM 1"); m.text("");
+	m.b(0x02); m.w(0x0004);		/* type and details unknown */
+	m.w(0);				/* speed unknown */
+	m.text(""); m.text(""); m.text(""); m.text("");
+	m.end();
+
+	/* where the memory is, in KB: from 0, with what is above 4 GB on its own */
+	for (unsigned int i=0;i < 2;i++) {
+		const uint64_t from = i == 0 ? 0 : 0x400000u,kb = (uint64_t)(i == 0 ? MEM_TotalPages() : MEM_TotalPagesAt4GB()) * 4u;
+		if (kb == 0) continue;
+		m.begin(19/*mapped address*/,(uint16_t)(H_MAPPED + i));
+		m.d((uint32_t)from); m.d((uint32_t)(from + kb - 1u));
+		m.w(H_ARRAY);
+		m.b(1);
+		m.end();
+	}
+
+	m.begin(32/*boot*/,H_BOOT);
+	for (unsigned int i=0;i < 7;i++) m.b(0);	/* no errors */
+	m.end();
+
+	m.begin(127/*end*/,H_END);
+	m.end();
+
+	/* The entry point is on a 16-byte boundary in F0000h-FFFFFh, the structures follow it */
+	const Bitu size = 32u + m.t.size();
+	const Bitu base = ROMBIOS_GetMemory(size,"SMBIOS tables",/*paragraph align*/16);
+	if (base == 0) {
+		LOG_MSG("SMBIOS: no room in the ROM BIOS area for %u bytes",(unsigned int)size);
+		return;
+	}
+	if (base < 0xF0000u) {
+		LOG_MSG("SMBIOS: no room above F0000h");
+		ROMBIOS_FreeMemory(base);
+		return;
+	}
+	smbios_base = (PhysPt)base;
+
+	uint8_t e[32];
+	memset(e,0,sizeof(e));
+	memcpy(e,"_SM_",4);
+	e[0x05] = 0x1F;				/* length */
+	e[0x06] = 2; e[0x07] = 4;		/* version */
+	host_writew(e+0x08,(uint16_t)m.largest);
+	memcpy(e+0x10,"_DMI_",5);
+	host_writew(e+0x16,(uint16_t)m.t.size());
+	host_writed(e+0x18,smbios_base + 32u);
+	host_writew(e+0x1C,(uint16_t)m.count);
+	e[0x1E] = 0x24;				/* version, BCD */
+	uint8_t c = 0;
+	for (unsigned int i=0x10;i < 0x1F;i++) c += e[i];
+	e[0x15] = (uint8_t)(0u - c);
+	c = 0;
+	for (unsigned int i=0;i < 0x1F;i++) c += e[i];
+	e[0x04] = (uint8_t)(0u - c);
+
+	for (unsigned int i=0;i < sizeof(e);i++) phys_writeb(smbios_base + i,e[i]);
+	for (size_t i=0;i < m.t.size();i++) phys_writeb(smbios_base + 32u + (PhysPt)i,m.t[i]);
+	LOG(LOG_MISC,LOG_DEBUG)("SMBIOS: tables at 0x%lx, %u bytes",(unsigned long)smbios_base,(unsigned int)size);
+}
+
 void BuildACPITable(void) {
 	const bool acpi2 = ACPI_version >= 0x200; /* 64-bit tables */
+	const bool no_msi_flag = ACPI_version >= 0x30A; /* ACPI 3.0a: a flag for machines without message signaled interrupts */
 	const unsigned int rsdptr_len = acpi2 ? 36 : 20;
 	uint32_t rsdt_reserved = 16384;
 	unsigned char *w,*f;
@@ -11372,8 +11766,9 @@ void BuildACPITable(void) {
 	/* XSDT (ACPI 2.0): the list for the guests that know ACPI 2.0, with 64-bit addresses. The others use the RSDT. */
 	unsigned char *xsdt = f + (rsdt_reserved / 2u);
 
-	/* RSD PTR is written to the legacy BIOS region, on a 16-byte boundary */
-	Bitu rsdptr = ROMBIOS_GetMemory(rsdptr_len,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
+	/* RSD PTR is written to the legacy BIOS region or the first KB of the EBDA, on a 16-byte boundary */
+	Bitu rsdptr = BIOS_EBDA_base != 0 ? (BIOS_EBDA_base + 0x10u) :
+		ROMBIOS_GetMemory(rsdptr_len,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
 	if (rsdptr == 0) E_Exit("ACPI BIOS RSD PTR alloc fail");
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI: RSD PTR at 0x%lx",(unsigned long)rsdptr);
 
@@ -11416,7 +11811,7 @@ void BuildACPITable(void) {
 		ACPI_buffer_global_lock = acpiptr2ofs(facs+0x10);
 		host_writed(facs+0x10,0); // global lock
 		host_writed(facs+0x14,0); // S4BIOS_REQ not supported
-		if (acpi2) facs[0x20] = 1; // version: with the 64-bit waking vector at 0x18
+		if (acpi2) facs[0x20] = ACPI_version >= 0x400 ? 2 : 1; // version: with the 64-bit waking vector at 0x18, 2 also with flags of the guest at 0x24
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACS at 0x%lx len 0x%lx",(unsigned long)acpiofs2phys( acpiptr2ofs( facs ) ),(unsigned long)facs_size);
 	}
 
@@ -11475,6 +11870,16 @@ void BuildACPITable(void) {
 				ACPI_DSDT_PCI(aml);
 			else
 				ACPI_DSDT_ISA(aml);
+			if (hpet_present) {
+				aml.DeviceOp("HPET");
+					aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x01,0x00,0x03));
+					aml.NameOp("_UID").DwordOp(0); /* as in the HPET table */
+					aml.NameOp("_CRS").BufferOp().rtBegin();
+						aml.rtMemFixed32(0/*read only*/,HPET_BASE,0x400);
+						aml.rtEnd();
+					aml.BufferOpEnd();
+				aml.DeviceOpEnd();
+			}
 		aml.ScopeOpEnd();
 
 		ACPI_DSDT_GPE(aml);
@@ -11490,6 +11895,9 @@ void BuildACPITable(void) {
 	/* Fixed ACPI Description Table (FACP). With ACPI 2.0 there are two: the RSDT has one as in ACPI 1.0, the XSDT has the
 	 * longer one. The HAL of Windows 2000 needs that: it copies the FACP of the RSDT, however long it is, into a buffer of
 	 * 132 bytes, over pointers that it frees when the machine wakes from standby (blue screen 1Eh). */
+	const unsigned char facp2_rev = ACPI_version >= 0x600 ? 6 : (ACPI_version >= 0x500 ? 5 : (ACPI_version >= 0x300 ? 4 : 3));
+	/* ACPI 5.0 adds the sleep registers of machines without the PM1 registers, 6.0 the name of a hypervisor. Zero: not there. */
+	const unsigned int facp2_len = facp2_rev >= 6 ? 276 : (facp2_rev >= 5 ? 268 : 244);
 	for (unsigned int pass=0;pass < (acpi2 ? 2u : 1u);pass++) {
 		const bool facp2 = pass != 0;
 		ACPISysDescTableWriter facp;
@@ -11506,7 +11914,7 @@ void BuildACPITable(void) {
 			rsdt_tw_ofs += 4;
 		}
 
-		facp.begin(w,f,facp2 ? 244 : 116).setSig("FACP").setRev(facp2 ? 3 : 1);
+		facp.begin(w,f,facp2 ? facp2_len : 116).setSig("FACP").setRev(facp2 ? facp2_rev : 1);
 		host_writed(w+36,acpiofs2phys( acpiptr2ofs( facs ) ) ); // FIRMWARE_CTRL (FACS table)
 		host_writed(w+40,acpiofs2phys( acpiptr2ofs( dsdt_base ) ) ); // DSDT
 		w[44] = 0; // dual PIC PC-AT type implementation, reserved in ACPI 2.0
@@ -11531,15 +11939,15 @@ void BuildACPITable(void) {
 		host_writed(w+112,(1u << 0u)/*WBINVD*/|(1u << 2u)/*PROC_C1*/|(1u << 5u)/*SLP_BUTTON: no fixed sleep button*/|(1u << 6u)/*FIX_RTC: no RTC wake status in PM1*/|
 			(facp2 ? (1u << 10u) : 0u)/*RESET_REG_SUP*/);
 		if (facp2) {
-			host_writew(w+109,(1u << 0u)/*LEGACY_DEVICES*/|(1u << 1u)/*8042*/); // IAPC_BOOT_ARCH
-			ACPI_WriteGASIO(w+116,ACPI_RESET_REG,1); // RESET_REG
+			host_writew(w+109,(1u << 0u)/*LEGACY_DEVICES*/|(1u << 1u)/*8042*/|(no_msi_flag ? (1u << 3u) : 0u)/*MSI not supported*/); // IAPC_BOOT_ARCH
+			ACPI_WriteGASIO(w+116,ACPI_RESET_REG,1,1); // RESET_REG
 			w[128] = ACPI_RESET_VALUE; // RESET_VALUE
 			host_writed(w+132,host_readd(w+36)); // X_FIRMWARE_CTRL
 			host_writed(w+140,host_readd(w+40)); // X_DSDT
-			ACPI_WriteGASIO(w+148,ACPI_PM1A_EVT_BLK,w[88]); // X_PM1a_EVT_BLK
-			ACPI_WriteGASIO(w+172,ACPI_PM1A_CNT_BLK,w[89]); // X_PM1a_CNT_BLK
-			ACPI_WriteGASIO(w+208,ACPI_PM_TMR_BLK,w[91]); // X_PM_TMR_BLK
-			ACPI_WriteGASIO(w+220,ACPI_GPE0_BLK,w[92]); // X_GPE0_BLK
+			ACPI_WriteGASIO(w+148,ACPI_PM1A_EVT_BLK,w[88],2); // X_PM1a_EVT_BLK
+			ACPI_WriteGASIO(w+172,ACPI_PM1A_CNT_BLK,w[89],2); // X_PM1a_CNT_BLK
+			ACPI_WriteGASIO(w+208,ACPI_PM_TMR_BLK,w[91],4); // X_PM_TMR_BLK
+			ACPI_WriteGASIO(w+220,ACPI_GPE0_BLK,w[92],1); // X_GPE0_BLK
 			/* the blocks that do not exist are all zero */
 		}
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACP at 0x%lx len 0x%lx",(unsigned long)facp_offset,(unsigned long)facp.get_tablesize());
@@ -11558,6 +11966,21 @@ void BuildACPITable(void) {
 		}
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: MADT at 0x%lx",(unsigned long)madt_offset);
 		w = ACPI_MADT(w,f);
+	}
+
+	if (hpet_present) {
+		/* ACPI 2.0 has this table, but it is there for the guests that use the RSDT as well */
+		const PhysPt hpet_offset = acpiofs2phys( acpiptr2ofs( w ) );
+		host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)hpet_offset);
+		rsdt_tw_ofs += 4;
+		if (acpi2) {
+			unsigned char *entry = xsdt_tw.getptr(xsdt_tw_ofs,8);
+			host_writed(entry,(uint32_t)hpet_offset);
+			host_writed(entry+4,0);
+			xsdt_tw_ofs += 8;
+		}
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI: HPET at 0x%lx",(unsigned long)hpet_offset);
+		w = ACPI_HPET(w,f);
 	}
 
 	if (acpi2) {
@@ -11701,24 +12124,37 @@ private:
 			else if (s != "off") {
 				static const struct { const char *name; uint32_t version; } versions[] = {
 					{ "1.0",  0x100 }, { "1.0b", 0x10B },
-					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C }
+					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C },
+					{ "3.0",  0x300 }, { "3.0a", 0x30A }, { "3.0b", 0x30B },
+					{ "4.0",  0x400 }, { "4.0a", 0x40A },
+					{ "5.0",  0x500 }, { "5.0a", 0x50A }, { "6.0",  0x600 }
 				};
 				for (const auto &v : versions) {
 					if (s == v.name) {
 						ACPI_version = v.version;
+						/* a power of 2, with room for the tables and below 8MB for the APICs */
+						const int kb = section->Get_int("acpi reserved size");
 						ACPI_REGION_SIZE = (256u << 10u); // 256KB
+						if (kb > 0) {
+							ACPI_REGION_SIZE = (64u << 10u);
+							while (ACPI_REGION_SIZE < (8u << 20u) && (ACPI_REGION_SIZE >> 10u) < (uint32_t)kb) ACPI_REGION_SIZE <<= 1u;
+							if ((ACPI_REGION_SIZE >> 10u) != (uint32_t)kb)
+								LOG_MSG("ACPI: \"acpi reserved size\" is %u KB instead of %d",(unsigned int)(ACPI_REGION_SIZE >> 10u),kb);
+						}
 					}
 				}
 				if (ACPI_version == 0)
-					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. The newest one is acpi=2.0c",s.c_str());
+					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not known, ACPI is off",s.c_str());
 			}
 		}
 
-		/* TODO: Read from dosbox.conf */
+		ACPI_WantEBDA = false;
 		if (ACPI_version != 0) {
+			const int irq = section->Get_int("acpi sci irq");
 			ACPI_IRQ = 9;
-			ACPI_IO_BASE = 0x820;
-			ACPI_SMI_CMD = 0x828;
+			if (irq == 10 || irq == 11) ACPI_IRQ = irq;
+			else if (irq != 9 && irq != 2 && irq >= 0) LOG_MSG("ACPI: \"acpi sci irq\" cannot be %d, only 9, 10 or 11. Using 9",irq);
+			ACPI_WantEBDA = std::string(section->Get_string("acpi rsd ptr location")) == "ebda";
 		}
 	}
 
@@ -12010,6 +12446,14 @@ private:
         bios_has_exec_vga_bios = false;
         LOG(LOG_MISC,LOG_DEBUG)("BIOS: executing POST routine");
 
+	HPET_BIOSInit(ACPI_REGION_SIZE != 0 && !IS_PC98_ARCH); /* as ACPI_enabled below */
+	if (hpet_present && E280_table_entries < MAX_E280) {
+		BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+		ent.base = HPET_BASE;
+		ent.length = 0x1000;
+		ent.type = 2;/*Reserved*/
+	}
+
 	if (apic_present && E280_table_entries+2 <= MAX_E280) {
 		for (const uint32_t base : { IOAPIC_BASE, LAPIC_DEFAULT_BASE }) {
 			BIOS_E280_entry &ent = E280_table[E280_table_entries++];
@@ -12102,6 +12546,10 @@ private:
         if (acpi_iocallout != IO_Callout_t_none) {
             IO_FreeCallout(acpi_iocallout);
             acpi_iocallout = IO_Callout_t_none;
+        }
+        if (acpi_debug_iocallout != IO_Callout_t_none) {
+            IO_FreeCallout(acpi_debug_iocallout);
+            acpi_debug_iocallout = IO_Callout_t_none;
         }
 
         if (BOCHS_PORT_E9) {
@@ -12483,11 +12931,35 @@ private:
             callback[13].Set_RealVec(0x0E,/*reinstall*/true);
             callback[15].Set_RealVec(0x18,/*reinstall*/true);
             callback[19].Set_RealVec(0x1B,/*reinstall*/true);
+
+            /* INT 75h: IRQ 13, an x87 exception. As the PC/AT BIOS does it, INT 2, where programs
+             * for the PC/XT expect the exceptions of the 8087 */
+            if (enable_slave_pic) {
+                static Bitu call_irq13 = 0;
+                /* the highest free callback: the other callbacks keep their numbers (save states) */
+                if (call_irq13 == 0) call_irq13 = CALLBACK_AllocateLast();
+                CALLBACK_Setup(call_irq13,NULL,CB_IRQ13,"irq 13 fpu");
+                RealSetVec(0x75,CALLBACK_RealPointer(call_irq13));
+            }
         }
 
         // FIXME: We're using IBM PC memory size storage even in PC-98 mode.
         //        This cannot be removed, because the DOS kernel uses this variable even in PC-98 mode.
         mem_writew(BIOS_MEMORY_SIZE,t_conv);
+
+        /* The Extended BIOS Data Area takes the last KB of conventional memory */
+        BIOS_EBDA_base = 0;
+        if (ACPI_enabled && ACPI_WantEBDA) {
+            if (t_conv >= 128 && t_conv <= 640 && machine != MCH_TANDY && machine != MCH_PCJR) {
+                BIOS_EBDA_base = (PhysPt)((t_conv - 1u) << 10u);
+                for (unsigned int i=0;i < 1024;i++) phys_writeb(BIOS_EBDA_base+i,0);
+                phys_writeb(BIOS_EBDA_base,1); /* size in KB */
+                mem_writew(BIOS_MEMORY_SIZE,(uint16_t)(t_conv - 1u));
+                mem_writew(BIOS_EXTENDED_BIOS_DATA_SEGMENT,(uint16_t)(BIOS_EBDA_base >> 4u));
+                if (E280_table_entries != 0 && E280_table[0].base == 0 && E280_table[0].length > BIOS_EBDA_base) E280_table[0].length = BIOS_EBDA_base;
+            }
+            else LOG_MSG("ACPI: no room for an Extended BIOS Data Area, the RSD PTR is in the BIOS");
+        }
         // According to Ripsaw, Tandy systems hold the real memory size in a normally reserved field [https://www.vogons.org/viewtopic.php?p=948898#p948898]
         // According to the PCjr hardware reference library that memory location means the same thing
         if (machine == MCH_PCJR || machine == MCH_TANDY) mem_writew(BIOS_MEMORY_SIZE+2,t_conv_real);
@@ -12536,7 +13008,10 @@ private:
                     real_writew(0x40,0xd2,0x0000);
                     real_writeb(0x40,0xd4,0xff);    /* tandy DAC init value */
                     real_writed(0x40,0xd6,0x00000000);
-                    /* install the DAC callback handler */
+                    /* install the DAC callback handler. A reset runs this again: free the ones from
+                     * before first, or all later callbacks get other numbers */
+                    delete tandy_DAC_callback[0];
+                    delete tandy_DAC_callback[1];
                     tandy_DAC_callback[0]=new CALLBACK_HandlerObject();
                     tandy_DAC_callback[1]=new CALLBACK_HandlerObject();
                     tandy_DAC_callback[0]->Install(&IRQ_TandyDAC,CB_IRET,"Tandy DAC IRQ");
@@ -12716,7 +13191,7 @@ private:
                         phys_writeb(data+3,0x00);                   // Submodel ID
                     }
                     phys_writeb(data+4,0x01);                   // Bios Revision
-                    phys_writeb(data+5,(1<<6)|(1<<5)|(1<<4));   // Feature Byte 1
+                    phys_writeb(data+5,(1<<6)|(1<<5)|(1<<4)|(BIOS_EBDA_base != 0 ? (1<<2) : 0)); // Feature Byte 1
                 }
                 phys_writeb(data+6,(1<<6));             // Feature Byte 2
                 phys_writeb(data+7,0);                  // Feature Byte 3
@@ -12996,19 +13471,28 @@ private:
 	if (ACPI_enabled) {
 		if (acpi_iocallout == IO_Callout_t_none)
 			acpi_iocallout = IO_AllocateCallout(IO_TYPE_MB);
-		if (acpi_iocallout == IO_Callout_t_none)
+		if (acpi_debug_iocallout == IO_Callout_t_none)
+			acpi_debug_iocallout = IO_AllocateCallout(IO_TYPE_MB);
+		if (acpi_iocallout == IO_Callout_t_none || acpi_debug_iocallout == IO_Callout_t_none)
 			E_Exit("Failed to get ACPI IO callout handle");
 
 		{
 			IO_CalloutObject *obj = IO_GetCallout(acpi_iocallout);
 			if (obj == NULL) E_Exit("Failed to get ACPI IO callout");
+			ACPI_ChooseIOBase((unsigned int)static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_hex("acpi iobase"));
 			obj->Install(ACPI_IO_BASE,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(0x20)),acpi_cb_port_r,acpi_cb_port_w);
+			IO_PutCallout(obj);
+
+			obj = IO_GetCallout(acpi_debug_iocallout);
+			if (obj == NULL) E_Exit("Failed to get ACPI IO callout");
+			obj->Install(ACPI_DEBUG_IO,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(0x10)),acpi_debug_cb_port_r,acpi_debug_cb_port_w);
 			IO_PutCallout(obj);
 		}
 
 		BuildACPITable();
 		INT10_SetupEmulatedCall();
 	}
+	BuildSMBIOSTable();
 
         /* all the ROM code written above, over the one of before a reboot */
         MEM_CodeWritten(0,0x110000);
@@ -13588,6 +14072,9 @@ startfunction:
 		    break;
 		case CPU_ARCHTYPE_OPTERON:
 		    cpuType = "AMD Opteron";
+		    break;
+		case CPU_ARCHTYPE_COREI7:
+		    cpuType = "Core i7";
 		    break;
                 case CPU_ARCHTYPE_MIXED:
                     cpuType = "Auto (mixed)";
@@ -14748,6 +15235,10 @@ public:
             IO_FreeCallout(acpi_iocallout);
             acpi_iocallout = IO_Callout_t_none;
         }
+        if (acpi_debug_iocallout != IO_Callout_t_none) {
+            IO_FreeCallout(acpi_debug_iocallout);
+            acpi_debug_iocallout = IO_Callout_t_none;
+        }
 
         if (BOCHS_PORT_E9) {
             delete BOCHS_PORT_E9;
@@ -14884,6 +15375,8 @@ private:
 		r.sleeping = ACPI_Sleeping ? 1 : 0;
 		WRITE_POD(&r,r);
 		WRITE_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
+		const uint32_t iobase = ACPI_IO_BASE; /* since 2026-12-27, older versions do not read it */
+		WRITE_POD(&iobase,iobase);
 	}
 
 	void setBytes(std::istream& stream) override {
@@ -14921,8 +15414,18 @@ private:
 
 		Registers r = {};
 		READ_POD_SIZE(&r,v == 1 ? registers_v1 : sizeof(r));
+		std::vector<unsigned char> tables(ACPI_buffer_size);
+		READ_POD_SIZE(tables.data(),tables.size());
+		uint32_t iobase = 0;
+		READ_POD(&iobase,iobase);
+		if (stream.gcount() != (std::streamsize)sizeof(iobase)) iobase = ACPI_IO_BASE_DEFAULT; /* an older state. The stream cannot peek() */
+		if (iobase != ACPI_IO_BASE) {
+			LOG_MSG("ACPI: the save state needs \"acpi iobase=%x\", ACPI state not loaded",(unsigned int)iobase);
+			setRegisters(Registers());
+			return;
+		}
 		setRegisters(r);
-		READ_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
+		memcpy(ACPI_buffer,tables.data(),tables.size());
 	}
 } dummy_acpi;
 
@@ -15332,6 +15835,7 @@ void ROMBIOS_Init() {
     rombios_alloc.name = "ROM BIOS";
     rombios_alloc.topDownAlloc = true;
     rombios_alloc.initSetRange(rombios_minimum_location,0xFFFF0 - 1);
+    smbios_base = 0;
 
     if (IS_PC98_ARCH) {
 	    /* TODO: Is this needed? And where? */

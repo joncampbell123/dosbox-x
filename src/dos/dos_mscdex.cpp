@@ -309,6 +309,7 @@ public:
 	bool		ReadSectors			(uint8_t subUnit, bool raw, uint32_t sector, uint16_t num, PhysPt data);
 #if !defined(OSFREE)
 	bool		ReadSectorsMSF		(uint8_t subUnit, bool raw, uint32_t start, uint16_t num, PhysPt data);
+	bool		ReadProgramSectors	(uint8_t subUnit, bool raw, uint32_t sector, uint16_t num, PhysPt data);
 	bool		SendDriverRequest	(uint16_t drive, PhysPt data);
 #endif
 	bool		IsValidDrive		(uint16_t _drive);
@@ -555,14 +556,15 @@ int CMscdex::AddDrive(uint16_t _drive, char* physicalPath, uint8_t& subUnit)
 
 		// Create Callback Strategy
 		uint16_t off = sizeof(DOS_DeviceHeader::sDeviceHeader);
-		uint16_t call_strategy=CALLBACK_Allocate();
+		static uint16_t call_strategy = 0,call_interrupt = 0; /* kept when the PC restarts, there are not enough for new ones each time */
+		if (call_strategy == 0) call_strategy=CALLBACK_Allocate();
 		CallBack_Handlers[call_strategy]=MSCDEX_Strategy_Handler;
 		devHeader.SetStrategy(off);
 		off += (uint16_t)CALLBACK_WriteInstrLinear((LinearPt)PhysMake(seg,off),call_strategy);	//Callback instruction
 		real_writeb(seg,off++,(uint8_t)0xCB);		//A RETF Instruction
 		
 		// Create Callback Interrupt
-		uint16_t call_interrupt=CALLBACK_Allocate();
+		if (call_interrupt == 0) call_interrupt=CALLBACK_Allocate();
 		CallBack_Handlers[call_interrupt]=MSCDEX_Interrupt_Handler;
 		devHeader.SetInterrupt(off);
 		off += (uint16_t)CALLBACK_WriteInstrLinear((LinearPt)PhysMake(seg,off),call_interrupt);	//Callback instruction
@@ -821,14 +823,53 @@ bool CMscdex::ReadSectorsMSF(uint8_t subUnit, bool raw, uint32_t start, uint16_t
 	uint8_t sec		= (uint8_t)(start>> 8) & 0xFF;
 	uint8_t fr		= (uint8_t)(start>> 0) & 0xFF;
 	uint32_t sector	= min*60u*75u+sec*75u+fr - 150u;
-	return ReadSectors(subUnit,raw,sector,num,data);
+	return ReadProgramSectors(subUnit,raw,sector,num,data);
+}
+#endif
+
+#if !defined(OSFREE)
+// A program reads sectors itself. Copy protections do, and expect an error from sectors that are bad on the CD. The
+// sectors of files and directories are not checked: a changed image, such as a translated game, often has the wrong EDC.
+// Audio cannot be read as data either. The sectors in front of the one that fails are transferred. MSCDEX 2.23 with
+// ATAPICD.SYS does all of this too. A physical drive fails by itself.
+bool CMscdex::ReadProgramSectors(uint8_t subUnit, bool raw, uint32_t sector, uint16_t num, PhysPt data) {
+	if (subUnit>=numDrives) return false;
+	const bool image = cdrom[subUnit]->class_id == CDROM_Interface::INTERFACE_TYPE::ID_IMAGE;
+	if (image && !raw && num != 0) { // a drive refuses a READ(10) that goes past the end of the disc as a whole, not a READ CD
+		int first, last;
+		TMSF leadOut;
+		if (cdrom[subUnit]->GetAudioTracks(first,last,leadOut) &&
+			(uint64_t)sector + num + 150u > ((uint64_t)leadOut.min * 60u + leadOut.sec) * 75u + leadOut.fr)
+			return dinfo[subUnit].lastResult = false;
+	}
+	for (uint16_t i=0; image && i < num; i++) {
+		const bool audio = !raw && cdrom[subUnit]->GetSectorMode(sector+i) == 0;
+		if (audio || cdrom[subUnit]->SectorHasBadEDC(sector+i)) {
+			LOG(LOG_MISC,LOG_DEBUG)("MSCDEX: sector %lu is %s",(unsigned long)(sector+i),audio ? "audio" : "bad");
+			if (i != 0) ReadSectors(subUnit,raw,sector,i,data);
+			return dinfo[subUnit].lastResult = false;
+		}
+	}
+	if (ReadSectors(subUnit,raw,sector,num,data)) return true;
+	if (!raw || !image) return false;
+
+	// Not all sectors are in the image as whole ones, those of an ISO file for example: make up the rest of them.
+	for (uint16_t i=0; i < num; i++, data += RAW_SECTOR_SIZE) {
+		uint8_t user[COOKED_SECTOR_SIZE], whole[RAW_SECTOR_SIZE];
+		const int mode = cdrom[subUnit]->GetSectorMode(sector+i);
+		if (cdrom[subUnit]->ReadSectors(data,true,sector+i,1)) continue;
+		if (mode <= 0 || !cdrom[subUnit]->ReadSectorsHost(user,false,sector+i,1)) return false;
+		CDROM_EncodeSector(whole,sector+i,user,mode == 2);
+		MEM_BlockWrite(data,whole,RAW_SECTOR_SIZE);
+	}
+	return dinfo[subUnit].lastResult = true;
 }
 #endif
 
 #if !defined(OSFREE)
 // Called from INT 2F
 bool CMscdex::ReadSectors(uint16_t drive, uint32_t sector, uint16_t num, PhysPt data) {
-	return ReadSectors(GetSubUnit(drive),false,sector,num,data);
+	return ReadProgramSectors(GetSubUnit(drive),false,sector,num,data);
 }
 #endif
 
@@ -1394,27 +1435,19 @@ static Bitu MSCDEX_Interrupt_Handler(void) {
     {
         uint32_t start = mem_readd(curReqheaderPtr + 0x14);
         uint16_t len = mem_readw(curReqheaderPtr + 0x12);
-        bool raw = (mem_readb(curReqheaderPtr + 0x18) == 1);
+        bool raw = (mem_readb(curReqheaderPtr + 0x18) == 1), ok;
         if(mem_readb(curReqheaderPtr + 0x0D) == 0x00) // HSG
-            mscdex->ReadSectors(subUnit, raw, start, len, buffer);
+            ok = mscdex->ReadProgramSectors(subUnit, raw, start, len, buffer);
         else
-            mscdex->ReadSectorsMSF(subUnit, raw, start, len, buffer);
+            ok = mscdex->ReadSectorsMSF(subUnit, raw, start, len, buffer);
+        if(!ok) errcode = 0x0B; /* read fault */
         break;
     }
     case 0x81:      /* Reserved */
         MSCDEX_LOG_ERROR("Unsupported Driver Request %02X", funcNr);
         break;
-    case 0x82:      /* READ LONG PREFETCH */
-    {
-        uint32_t start = mem_readd(curReqheaderPtr + 0x14);
-        uint16_t len = mem_readw(curReqheaderPtr + 0x12);
-        bool raw = (mem_readb(curReqheaderPtr + 0x18) == 1);
-        if(mem_readb(curReqheaderPtr + 0x0D) == 0x00) // HSG
-            mscdex->ReadSectors(subUnit, raw, start, len, buffer);
-        else
-            mscdex->ReadSectorsMSF(subUnit, raw, start, len, buffer);
+    case 0x82:      /* READ LONG PREFETCH: a hint for the drive, the transfer address is 0 and no data goes there */
         break;
-    }
     case 0x83:      /* SEEK */
     {
         uint32_t start = mem_readd(curReqheaderPtr + 0x14);
@@ -1528,8 +1561,8 @@ static bool MSCDEX_Handler(void) {
 						if (mscdex->ReadSectors(reg_cx,sector,reg_dx,data)) {
 							reg_ax = 0;
 						} else {
-							// possibly: DOSERR_DRIVE_NOT_READY if sector is beyond total length
-							reg_ax = DOSERR_INVALID_DRIVE;
+							// MSCDEX 2.23 returns "not ready" for bad sectors and those beyond the end
+							reg_ax = mscdex->IsValidDrive(reg_cx) ? DOSERR_DRIVE_NOT_READY : DOSERR_INVALID_DRIVE;
 							CALLBACK_SCF(true);
 						}
 					}

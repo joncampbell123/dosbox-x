@@ -176,6 +176,7 @@ class Module: public Module_base {
 	IO_ReadHandleObject ReadHandler[12];
 	IO_WriteHandleObject WriteHandler[12];
 	MixerObject mixerObject;
+	bool single = false;				//OPL2: no ports at the base of the Sound Blaster
 
 	//Mode we're running in
 	Mode mode = MODE_OPL2;
@@ -210,6 +211,8 @@ public:
 	void PortWrite( Bitu port, Bitu val, Bitu iolen );
 	Bitu PortRead( Bitu port, Bitu iolen );
 	void Init( Mode m );
+	//IBM PC: the ports in the Sound Blaster's range and those of the AdLib, 0 = none (ISA Plug & Play can move them)
+	void InstallPorts( Bitu sbbase, Bitu fmbase );
 
 	// savestate support
 	virtual void SaveState( std::ostream& stream );

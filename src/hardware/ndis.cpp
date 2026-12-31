@@ -157,10 +157,10 @@ const unsigned int	OFS_HEADER = 0x00;		/* device driver header */
 const unsigned int	OFS_INDICATE = 0x12;		/* a protocol clears this byte to leave indications disabled */
 const unsigned int	OFS_STRATEGY = 0x14;
 const unsigned int	OFS_INTERRUPT = 0x20;
-const unsigned int	OFS_ENTRY = 0x48;		/* requests without the device */
-const unsigned int	OFS_MAC = 0x78;
-const unsigned int	MAC_ENTRY_SIZE = 0x0A;
-const unsigned int	OFS_CCT = 0xC0;
+const unsigned int	OFS_ENTRY = 0x4C;		/* requests without the device */
+const unsigned int	OFS_MAC = 0x7C;
+const unsigned int	MAC_ENTRY_SIZE = 0x0B;
+const unsigned int	OFS_CCT = 0xD0;
 const unsigned int	OFS_CHARACTERISTICS = OFS_CCT+CCT_SIZE;
 const unsigned int	OFS_STATUS = OFS_CHARACTERISTICS+CHAR_SIZE;
 const unsigned int	OFS_DISPATCH = OFS_STATUS+STAT_SIZE;
@@ -338,8 +338,8 @@ NDIS::NDIS(const std::string &_inipath) : inipath(_inipath) {
 	const auto emit = [&p](std::initializer_list<unsigned int> bytes) {
 		for (const unsigned int b : bytes) phys_writeb(p++,(uint8_t)b);
 	};
-	const auto emit_callback = [&emit](unsigned int cb) {
-		emit({0xFE,0x38,cb & 0xFFu,cb >> 8u});
+	const auto emit_callback = [&p](unsigned int cb) {
+		p += (PhysPt)CALLBACK_WriteInstr(p,cb);	/* 4 bytes, or 5 with the INT3 that the KVM core needs */
 	};
 	const auto put_name = [this](unsigned int ofs,const char *s) {
 		for (unsigned int i=0;s[i] != 0;i++) phys_writeb(Mem(ofs+i),(uint8_t)s[i]);
@@ -358,7 +358,7 @@ NDIS::NDIS(const std::string &_inipath) : inipath(_inipath) {
 		const PhysPt loop = p;
 		emit({0xFC});					/* CLD */
 		emit_callback(cb_next.Get_callback());		/* ZF=1: done. Else pushes the call. */
-		emit({0x74,0x07});				/* JZ done */
+		emit({0x74,3u + (unsigned int)CALLBACK_InstrLength()}); /* JZ done */
 		emit({0xCB});					/* RETF: call the protocol */
 		return_ofs[direct] = (uint16_t)(p-Mem(0));
 		emit_callback(cb_return.Get_callback());

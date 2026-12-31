@@ -297,10 +297,8 @@ static constexpr tlbentry_t PHYSPAGE_DIRTY = bitop::bit2mask<PHYSPAGE_DIRTY_SHIF
 static constexpr tlbentry_t PHYSPAGE_NX_SHIFT = tlbentry_bits - 4u;
 static constexpr tlbentry_t PHYSPAGE_NX = bitop::bit2mask<PHYSPAGE_NX_SHIFT,tlbentry_t>();
 /* bits 27-0: physical page. 40-bit addresses, that's as far as we can go, and the limits of PSE anyway */
-static constexpr tlbentry_t PHYSPAGE_ADDR =
-	build_memlimit_32bit() ?
-		bitop::bitcount2masklsb<20,0,tlbentry_t>() : /* 32-bit builds limited to 1GB no point emulating past 4GB (20+12) = 32 */
-		bitop::bitcount2masklsb<28,0,tlbentry_t>();  /* 64-bit builds allowed up to 1TB (28+12) = 40 */
+/* 32-bit builds too: they have no memory above 4GB (28+12 = 40), but an address there must not wrap to low memory */
+static constexpr tlbentry_t PHYSPAGE_ADDR = bitop::bitcount2masklsb<28,0,tlbentry_t>();
 
 struct X86_PageEntryBlock{ // Page Table Entry, though it keeps the PageEntryBlock name to avoid breaking all this code
 #ifdef WORDS_BIGENDIAN

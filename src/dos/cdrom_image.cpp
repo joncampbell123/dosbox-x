@@ -194,7 +194,55 @@ uint16_t CDROM_Interface_Image::BinaryFile::decode(uint8_t *buffer)
 	file->read((char*)buffer, chunkSize);
     const uint16_t bytes_read = (uint16_t)file->gcount();
     audio_pos += bytes_read;
+	if (bytes_read == chunkSize) audio_pos += audio_skip;
 	return bytes_read;
+}
+
+CDROM_Interface_Image::SplitFile::SplitFile(const std::vector<std::string> &names, bool &error)
+	: TrackFile(RAW_SECTOR_SIZE)
+{
+	error = names.empty();
+	for (const std::string &name : names) {
+		Part part = {new BinaryFile(name.c_str(), error), length, 0};
+		parts.push_back(part);
+		if (!error) parts.back().length = part.file->getLength();
+		if (error || parts.back().length < 0) {
+			error = true;
+			return;
+		}
+		length += parts.back().length;
+	}
+}
+
+CDROM_Interface_Image::SplitFile::~SplitFile()
+{
+	for (Part &part : parts) delete part.file;
+}
+
+bool CDROM_Interface_Image::SplitFile::read(uint8_t *buffer, int64_t offset, int count)
+{
+	if (offset < 0 || count < 0 || offset + count > length) return false;
+	for (Part &part : parts) { // a sector may be in two of them
+		if (count == 0) break;
+		const int64_t at = offset - part.start;
+		if (at >= part.length) continue;
+		const int bytes = (int)(std::min)((int64_t)count, part.length - at);
+		if (!part.file->read(buffer, at, bytes)) return false;
+		buffer += bytes;
+		offset += bytes;
+		count -= bytes;
+	}
+	return count == 0;
+}
+
+uint16_t CDROM_Interface_Image::SplitFile::decode(uint8_t *buffer)
+{
+	const int64_t left = length - (int64_t)audio_pos;
+	const uint16_t bytes = (uint16_t)(std::max)((int64_t)0, (std::min)((int64_t)chunkSize, left));
+	if (bytes == 0 || !read(buffer, audio_pos, bytes)) return 0;
+	audio_pos += bytes;
+	if (bytes == chunkSize) audio_pos += audio_skip;
+	return bytes;
 }
 
 CDROM_Interface_Image::AudioFile::AudioFile(const char *filename, bool &error)
@@ -402,9 +450,7 @@ bool CDROM_Interface_Image::CHDFile::read(uint8_t* buffer,int64_t offset, int co
     }
 
     // copy data
-    // the overlying read code thinks there is a sync header
-    // so for 2048 sector size images we need to subtract 16 from the offset to account for the missing sync header
-    uint8_t* source = this->hunk_buffer + ((uint64_t)offset - (uint64_t)needed_hunk * this->header->hunkbytes) - ((uint64_t)16 * this->skip_sync);
+    uint8_t* source = this->hunk_buffer + ((uint64_t)offset - (uint64_t)needed_hunk * this->header->hunkbytes);
     memcpy(buffer, source, min(count, RAW_SECTOR_SIZE));
 
     return true;
@@ -492,7 +538,10 @@ CDROM_Interface_Image::CDROM_Interface_Image(uint8_t subUnit)
 CDROM_Interface_Image::~CDROM_Interface_Image()
 {
 	refCount--;
-	if (player.cd == this) player.cd = NULL;
+	if (player.cd == this) { // it is the one that plays: its tracks are about to go
+		StopAudio();
+		player.cd = NULL;
+	}
 	ClearTracks();
 	// Stop playback before wiping out the CD Player
 	if (refCount == 0) {
@@ -503,11 +552,28 @@ CDROM_Interface_Image::~CDROM_Interface_Image()
 	}
 }
 
+// Files past the end of an incomplete image are read as if they were shorter: say so in the log. The padding at the end of
+// the file system, up to 150 sectors, is not in many complete images (Windows 98).
+void CDROM_Interface_Image::LogIfPartMissing(const char *path)
+{
+	const uint32_t base = GetFileSystemBase();
+	const int track = GetTrack(base) - 1;
+	uint8_t pvd[COOKED_SECTOR_SIZE];
+	if (track < 0 || tracks[track].attr != 0x40 || !ReadSector(pvd, false, base + 16) || memcmp(pvd, "\1CD001", 6) != 0) return;
+	const uint32_t size = pvd[80] | (uint32_t)pvd[81] << 8 | (uint32_t)pvd[82] << 16 | (uint32_t)pvd[83] << 24;
+	const uint32_t end = tracks[track].start + tracks[track].length;
+	// in a later session the size can count from the start of the disc or of the session: take the smaller result
+	if ((uint64_t)size > (uint64_t)end + 150u)
+		LOG_MSG("CDROM: %s: the data track ends at sector %u, but its file system at %u: is a part of the image missing?", path, end, size);
+}
+
 extern bool qmount;
 bool CDROM_Interface_Image::SetDevice(const char* path, int forceCD)
 {
 	(void)forceCD;//UNUSED
-	const bool result = LoadCueSheet(path) || LoadCloneCDSheet(path) || LoadIsoFile(path) || LoadChdFile(path);
+	bool refused = false; // no other way to read it is better
+	const bool result = LoadCueSheet(path) || LoadCloneCDSheet(path) || LoadMdsFile(path, refused) ||
+		(!refused && (LoadIsoFile(path) || LoadChdFile(path)));
 	if (!result && !qmount) {
 		// print error message on dosbox-x console
 		char buf[MAX_LINE_LENGTH];
@@ -515,6 +581,7 @@ bool CDROM_Interface_Image::SetDevice(const char* path, int forceCD)
 		uint16_t size = (uint16_t)strlen(buf);
 		DOS_WriteFile(STDOUT, (uint8_t*)buf, &size);
 	}
+	if (result) LogIfPartMissing(path);
 
     int datatracks=0, audiotracks=0;
     for(const auto& track : tracks) {
@@ -689,6 +756,7 @@ bool CDROM_Interface_Image::PlayAudioSector(unsigned long start, unsigned long l
 		// only initialize the player elements if our track is playable
 		if (is_playable) {
             trackFile->setAudioPosition(offset);
+            trackFile->audio_skip = (uint32_t)(tracks[track].sectorSize - tracks[track].Stored());
 			const uint8_t channels = trackFile->getChannels();
 			const uint32_t rate = trackFile->getRate();
 
@@ -712,7 +780,7 @@ bool CDROM_Interface_Image::PlayAudioSector(unsigned long start, unsigned long l
 				                                    : &MixerChannel::AddSamples_m16_nonnative;
 
 			const float bytesPerMs = (float)(rate * channels * 2 / 1000.0);
-			player.playbackTotal = lround(len * tracks[track].sectorSize * bytesPerMs / 176.4);
+			player.playbackTotal = lround(len * (double)RAW_SECTOR_SIZE * bytesPerMs / 176.4);
 			player.playbackRemaining = player.playbackTotal;
 
             LOG_MSG("CDROM: Playing track # %d %.1f min.-mark", tracks[track].number, offset * (1 / 10584000.0));
@@ -781,7 +849,10 @@ bool CDROM_Interface_Image::ReadSectors(PhysPt buffer, bool raw, unsigned long s
 	bool success = true; //Gobliiins reads 0 sectors
 	for(unsigned long i = 0; i < num; i++) {
 		success = ReadSector(&buf[i * sectorSize], raw, sector + i);
-		if (!success) break;
+		if (!success) {
+			buflen = i * sectorSize; // those before it
+			break;
+		}
 	}
 
 	MEM_BlockWrite(buffer, buf, buflen);
@@ -842,19 +913,38 @@ int CDROM_Interface_Image::GetTrack(unsigned long sector)
     return -1;
 }
 
+/* where the 2048 bytes of user data are in what an image stores of a data sector */
+static int UserDataOffset(int stored, bool mode2)
+{
+	if (stored == 2352) return mode2 ? 24 : 16; /* sync, header, sub-header of mode 2 */
+	if (stored == 2336) return 8; /* mode 2 without sync and header */
+	return 0;
+}
+
 bool CDROM_Interface_Image::ReadSector(uint8_t *buffer, bool raw, unsigned long sector)
 {
 	const int track = GetTrack(sector)-1;
     // LOG_MSG("CDROM: Readsector sector=%d, track=%d", sector, track);
     if (track < 0) return false;
-    int64_t seek = (int64_t)(tracks[track].skip + (sector - tracks[track].start) * tracks[track].sectorSize);
+    int64_t seek = (int64_t)tracks[track].skip + ((int64_t)sector - (int64_t)tracks[track].start) * tracks[track].sectorSize;
 	int length = (raw ? RAW_SECTOR_SIZE : COOKED_SECTOR_SIZE);
-	if (tracks[track].sectorSize != RAW_SECTOR_SIZE && raw) return false;
-	if ((tracks[track].sectorSize == RAW_SECTOR_SIZE || tracks[track].sectorSize == 2448) && !tracks[track].mode2 && !raw) seek += 16;
-	if (tracks[track].mode2 && !raw) seek += 24;
+	const int stored = tracks[track].Stored();
+	if (sector < tracks[track].start && sector < tracks[track].pregap + tracks[track].generated) { // silence, or an empty data sector
+		if (raw && (tracks[track].attr & 0x40)) return false;
+		memset(buffer, 0, (size_t)length);
+		return true;
+	}
+	if (raw && stored == 2336 && tracks[track].mode2) { // only sync and header are missing
+		CDROM_SectorHeader(buffer, sector, 2);
+		return tracks[track].file->read(buffer + 16, seek, stored);
+	}
+	if (raw && stored != RAW_SECTOR_SIZE) return false;
+	if (!raw) seek += UserDataOffset(stored, tracks[track].mode2);
 
 	// LOG_MSG("CDROM: ReadSector track=%d, desired raw=%s, sector=%ld, length=%d", track, raw ? "true":"false", sector, length);
-	return tracks[track].file->read(buffer, seek, length);
+	if (!tracks[track].file->read(buffer, seek, length)) return false;
+	if (tracks[track].swapped) Endian_A16_Swap(buffer, (uint32_t)length / 2u);
+	return true;
 }
 
 /* EDC of a CD-ROM data sector (ECMA-130 Annex A: CRC-32, x^32+x^31+x^16+x^15+x^4+x^3+x+1, LSB first) */
@@ -882,7 +972,7 @@ bool CDROM_Interface_Image::SectorHasBadEDC(unsigned long sector)
 {
 	const int track = GetTrack(sector)-1;
 	if (track < 0) return false;
-	if (tracks[track].sectorSize != RAW_SECTOR_SIZE && tracks[track].sectorSize != 2448) return false;
+	if (tracks[track].Stored() != RAW_SECTOR_SIZE) return false;
 	if (!(tracks[track].attr & 0x40)) return false; /* audio */
 
 	uint8_t raw[RAW_SECTOR_SIZE];
@@ -1079,37 +1169,21 @@ bool CDROM_Interface_Image::LoadIsoFile(const char* filename)
 	tracks.clear();
 	// data track
 	Track track = {0, 0, 0, 0, 0, 0, 0, false, NULL};
-	bool error;
-	track.file = new BinaryFile(filename, error);
-	if (error) {
-		delete track.file;
-		track.file = NULL;
-		return false;
-	}
 	track.number = 1;
 	track.attr = 0x40;//data
 
-	// try to detect iso type
-	if (CanReadPVD(track.file, COOKED_SECTOR_SIZE, false)) {
-		track.sectorSize = COOKED_SECTOR_SIZE;
-		track.mode2 = false;
-	} else if (CanReadPVD(track.file, RAW_SECTOR_SIZE, false)) {
-		track.sectorSize = RAW_SECTOR_SIZE;
-		track.mode2 = false;
-	} else if (CanReadPVD(track.file, 2336, true)) {
-		track.sectorSize = 2336;
-		track.mode2 = true;
-	} else if (CanReadPVD(track.file, RAW_SECTOR_SIZE, true)) {
-		track.sectorSize = RAW_SECTOR_SIZE;
-		track.mode2 = true;
-	} else if (CanReadPVD(track.file, 2448, false)) {
-		track.sectorSize = 2448;
-		track.mode2 = false;
-	} else {
-        delete track.file;
-        track.file = NULL;
-		return false;
+	const std::vector<std::vector<std::string>> sets = FindMdfParts(filename);
+	for (const std::vector<std::string> &names : sets) {
+		track.file = OpenImage(names);
+		if (track.file != NULL && DetectSectorType(track)) {
+			if (names.size() > 1) LOG_MSG("CDROM: %s: %u files", filename, (unsigned int)names.size());
+			break;
+		}
+		delete track.file;
+		track.file = NULL;
 	}
+	if (track.file == NULL) return false;
+
     int64_t len=track.file->getLength();
 	track.length = (int)(len / track.sectorSize);
 	// LOG_MSG("LoadIsoFile: %s, track 1, 0x40, sectorSize=%d, mode2=%s", filename, track.sectorSize, track.mode2 ? "true":"false");
@@ -1126,12 +1200,35 @@ bool CDROM_Interface_Image::LoadIsoFile(const char* filename)
 	return true;
 }
 
+// try to detect iso type
+bool CDROM_Interface_Image::DetectSectorType(Track &track) const
+{
+	if (CanReadPVD(track.file, COOKED_SECTOR_SIZE, false)) {
+		track.sectorSize = COOKED_SECTOR_SIZE;
+		track.mode2 = false;
+	} else if (CanReadPVD(track.file, RAW_SECTOR_SIZE, false)) {
+		track.sectorSize = RAW_SECTOR_SIZE;
+		track.mode2 = false;
+	} else if (CanReadPVD(track.file, 2336, true)) {
+		track.sectorSize = 2336;
+		track.mode2 = true;
+	} else if (CanReadPVD(track.file, RAW_SECTOR_SIZE, true)) {
+		track.sectorSize = RAW_SECTOR_SIZE;
+		track.mode2 = true;
+	} else if (CanReadPVD(track.file, 2448, false)) {
+		track.sectorSize = 2448;
+		track.mode2 = false;
+	} else {
+		return false;
+	}
+	return true;
+}
+
 bool CDROM_Interface_Image::CanReadPVD(TrackFile *file, int sectorSize, bool mode2) const
 {
 	uint8_t pvd[COOKED_SECTOR_SIZE];
-	int seek = 16 * sectorSize;	// first vd is located at sector 16
-	if ((sectorSize == RAW_SECTOR_SIZE || sectorSize == 2448) && !mode2) seek += 16;
-	if (mode2) seek += 24;
+	const int offset = UserDataOffset(sectorSize == 2448 ? RAW_SECTOR_SIZE : sectorSize, mode2);
+	int seek = 16 * sectorSize + offset;	// first vd is located at sector 16
 	file->read(pvd, seek, COOKED_SECTOR_SIZE);
 	// pvd[0] = descriptor type, pvd[1..5] = standard identifier, pvd[6] = iso version (+8 for High Sierra)
 	if ((pvd[0] == 1 && !strncmp((char*)(&pvd[1]), "CD001", 5) && pvd[6] == 1) ||
@@ -1140,9 +1237,7 @@ bool CDROM_Interface_Image::CanReadPVD(TrackFile *file, int sectorSize, bool mod
 
 #if !defined(OSFREE)
 	// Hm, maybe the ISO image is pure UDF
-	seek = 256 * sectorSize;	// anchor volume descriptor pointer at sector 256
-	if ((sectorSize == RAW_SECTOR_SIZE || sectorSize == 2448) && !mode2) seek += 16;
-	if (mode2) seek += 24;
+	seek = 256 * sectorSize + offset;	// anchor volume descriptor pointer at sector 256
 	file->read(pvd, seek, COOKED_SECTOR_SIZE);
 	{
 		UDFTagId aid;
@@ -1458,6 +1553,285 @@ bool CDROM_Interface_Image::LoadCloneCDSheet(const char *cuefile) {
 	return (leadOutLBA >= 0 && isCloneCD);
 }
 
+/* Alcohol 120% image: the .mds file has the track table, the .mdf file the sectors. The structures of version 1 as
+ * libmirage (cdemu) describes them:
+ *   header:  0 "MEDIA DESCRIPTOR", 16 version, 18 medium (10h and up: DVD), 20 number of sessions, 80 session blocks
+ *   session (24 bytes): 0 first sector, 4 lead-out, 8 number, 10 number of track blocks, 20 track blocks
+ *   track (80 bytes):   0 mode, 1 subchannel (8: 96 bytes after each sector), 2 ADR/control, 4 point, 12 extra block,
+ *                       16 bytes per sector, 36 first sector, 40 file offset (64 bits), 48 number of files, 52 footer
+ *   extra block:        0 sectors of the pregap, which is not in the file, 4 length of the track
+ *   footer:             0 file name, 4 not zero: the name is UTF-16
+ * An image split into several files has as many footers one after the other.
+ * In version 2 (DAEMON Tools) all of this is encrypted. */
+static uint32_t MdsGet(const std::vector<uint8_t> &mds, uint64_t offset, unsigned int bytes, bool &good)
+{
+	uint32_t v = 0;
+	if (offset + bytes > mds.size()) good = false;
+	else for (unsigned int i = 0; i < bytes; i++) v |= (uint32_t)mds[(size_t)offset + i] << (8u * i);
+	return v;
+}
+
+static std::string MdsFileName(const std::vector<uint8_t> &mds, uint32_t footer)
+{
+	std::string name;
+	bool good = true;
+	uint64_t at = MdsGet(mds, footer, 4, good);
+	const bool wide = MdsGet(mds, (uint64_t)footer + 4, 4, good) != 0;
+	while (good && name.size() < 4096) {
+		const uint32_t c = MdsGet(mds, at, wide ? 2 : 1, good);
+		if (!good || c == 0) break;
+		at += wide ? 2 : 1;
+		if (!wide || c < 0x80) name += (char)c;
+		else if (c < 0x800) { name += (char)(0xC0 | (c >> 6)); name += (char)(0x80 | (c & 0x3F)); }
+		else { name += (char)(0xE0 | (c >> 12)); name += (char)(0x80 | ((c >> 6) & 0x3F)); name += (char)(0x80 | (c & 0x3F)); }
+	}
+	return name;
+}
+
+bool CDROM_Interface_Image::FileExists(const std::string &name)
+{
+	bool error = true;
+	BinaryFile file(name.c_str(), error);
+	return !error;
+}
+
+CDROM_Interface_Image::TrackFile* CDROM_Interface_Image::OpenImage(const std::vector<std::string> &names)
+{
+	bool error = true;
+	TrackFile *file;
+	if (names.size() == 1) file = new BinaryFile(names[0].c_str(), error);
+	else file = new SplitFile(names, error);
+	if (error) {
+		delete file;
+		file = NULL;
+	}
+	return file;
+}
+
+/* The files of an image for which there is no list: only the file itself, but the first part of a split .mdf file has others
+ * next to it, .md1, .md2 and so on. The first one can be .md0. If there is a .mdf file as well, it is the first or the last:
+ * the caller takes what has a volume descriptor where it belongs. No result: a part is missing. */
+std::vector<std::vector<std::string>> CDROM_Interface_Image::FindMdfParts(const std::string &name)
+{
+	std::vector<std::vector<std::string>> sets;
+	const size_t dot = name.rfind('.');
+	const std::string ext = dot == std::string::npos ? std::string() : name.substr(dot);
+	if (strcasecmp(ext.c_str(), ".mdf") != 0 && strcasecmp(ext.c_str(), ".md0") != 0) {
+		sets.push_back({name});
+		return sets;
+	}
+	const auto find = [&](const std::string &e) {
+		const std::string base = name.substr(0, dot);
+		if (!strcasecmp(ext.c_str(), ("." + e).c_str())) return name;
+		if (FileExists(base + "." + e)) return base + "." + e;
+		std::string upper = e;
+		for (char &c : upper) c = (char)toupper((unsigned char)c);
+		return FileExists(base + "." + upper) ? base + "." + upper : std::string();
+	};
+	const std::string mdf = find("mdf"), md0 = find("md0");
+	std::vector<std::string> numbered;
+	if (!md0.empty()) numbered.push_back(md0);
+	unsigned int missing = 0;
+	for (unsigned int i = 1; i < 100; i++) {
+		const std::string part = find("md" + std::to_string(i));
+		if (part.empty()) {
+			if (missing == 0) missing = i;
+			if (i >= missing + 9) break;
+		}
+		else if (missing != 0) {
+			LOG_MSG("CDROM: %s: the file .md%u of the image is missing", name.c_str(), missing);
+			return sets;
+		}
+		else numbered.push_back(part);
+	}
+	if (mdf.empty()) sets.push_back(numbered);
+	else {
+		std::vector<std::string> first(1, mdf);
+		first.insert(first.end(), numbered.begin(), numbered.end());
+		sets.push_back(first);
+		if (!md0.empty()) {
+			numbered.push_back(mdf);
+			sets.push_back(numbered);
+		}
+	}
+	return sets;
+}
+
+bool CDROM_Interface_Image::LoadMdsTracks(const std::vector<uint8_t> &mds, const std::string &mdsname, const std::string &mdfname, bool &refused)
+{
+	bool good = true;
+	const bool dvd = MdsGet(mds, 18, 2, good) >= 0x10;
+	const uint32_t sessions = MdsGet(mds, 20, 2, good);
+	const uint32_t sessionBlocks = MdsGet(mds, 80, 4, good);
+	TrackFile *file = NULL;
+	std::vector<std::string> fileNames; // of the parts of 'file' as in the .mds file, if there are several
+	uint32_t end = 0;
+
+	ClearTracks();
+	for (uint32_t s = 0; good && s < sessions; s++) {
+		const uint64_t sb = sessionBlocks + (uint64_t)s * 24;
+		const uint32_t leadout = MdsGet(mds, sb + 4, 4, good);
+		const uint32_t blocks = MdsGet(mds, sb + 10, 1, good);
+		const uint32_t trackBlocks = MdsGet(mds, sb + 20, 4, good);
+		if (s != 0) sessionLeadOuts.push_back(end);
+
+		for (uint32_t b = 0; good && b < blocks; b++) {
+			const uint64_t tb = trackBlocks + (uint64_t)b * 80;
+			const uint32_t point = MdsGet(mds, tb + 4, 1, good);
+			if (!good || point < 1 || point > 99) continue; // A0h-A2h, B0h, C0h
+
+			const uint32_t mode = MdsGet(mds, tb, 1, good) & 7;
+			const uint32_t control = MdsGet(mds, tb + 2, 1, good);
+			const uint32_t extra = MdsGet(mds, tb + 12, 4, good);
+			const uint32_t files = MdsGet(mds, tb + 48, 4, good);
+			const uint32_t footer = MdsGet(mds, tb + 52, 4, good);
+			uint32_t pregap = 0;
+			Track track = {0, 0, 0, 0, 0, 0, 0, false, NULL};
+
+			track.number = (int)point;
+			track.session = (int)s + 1;
+			track.attr = (mode != 1 && (control & 4)) ? 0x40 : 0;
+			track.mode2 = track.attr != 0 && mode != 2;
+			track.sectorSize = (int)MdsGet(mds, tb + 16, 2, good);
+			track.dataSize = track.sectorSize - (MdsGet(mds, tb + 1, 1, good) == 8 ? 96 : 0);
+			track.start = MdsGet(mds, tb + 36, 4, good);
+			track.skip = MdsGet(mds, tb + 40, 4, good);
+			if (MdsGet(mds, tb + 44, 4, good) != 0) good = false;
+			if (!dvd) {
+				pregap = MdsGet(mds, extra, 4, good);
+				track.length = MdsGet(mds, (uint64_t)extra + 4, 4, good);
+			}
+			if (files > 100) good = false;
+			if (track.dataSize < COOKED_SECTOR_SIZE || track.dataSize > RAW_SECTOR_SIZE ||
+				(track.attr == 0 && track.dataSize != RAW_SECTOR_SIZE) || track.number != (int)tracks.size() + 1) good = false;
+			if (!good) break;
+
+			// next to the .mds file, with the name in it ("*.mdf": the same name) or, if they were renamed, the same name
+			const std::string base = mdsname.substr(0, mdsname.size() - 4);
+			const std::string dir = mdsname.substr(0, mdsname.size() - get_basename(mdsname).size());
+			std::vector<std::string> listed;
+			if (files > 1) {
+				for (uint32_t i = 0; i < files; i++) listed.push_back(get_basename(MdsFileName(mds, footer + i * 16)));
+			}
+			if (files > 1 && (file == NULL || listed != fileNames)) {
+				std::vector<std::string> names;
+				for (const std::string &part : listed) {
+					const size_t dot = part.rfind('.');
+					const std::string ext = dot == std::string::npos ? std::string() : part.substr(dot);
+					std::string lower = ext, upper = ext;
+					for (char &c : lower) c = (char)tolower((unsigned char)c);
+					for (char &c : upper) c = (char)toupper((unsigned char)c);
+					const std::string candidates[] = {dir + part, base + ext, base + lower, base + upper};
+					for (const std::string &c : candidates) {
+						if (part.empty() || (&c != candidates && ext.empty()) || !FileExists(c)) continue;
+						names.push_back(c);
+						break;
+					}
+					if (names.size() != (size_t)(&part - listed.data()) + 1) {
+						LOG_MSG("CDROM: %s: the file %s of the image is missing", mdsname.c_str(), part.c_str());
+						refused = true;
+						good = false;
+						break;
+					}
+				}
+				file = good ? OpenImage(names) : NULL;
+				if (file == NULL) {
+					good = false;
+					break;
+				}
+				fileNames = listed;
+			}
+			if (file == NULL) {
+				const std::string name = get_basename(MdsFileName(mds, footer));
+				std::vector<std::string> names;
+				if (!mdfname.empty()) names.push_back(mdfname);
+				else {
+					if (name.compare(0, 2, "*.") == 0) names.push_back(base + name.substr(1));
+					else if (!name.empty()) names.push_back(dir + name);
+					names.push_back(base + ".mdf");
+					names.push_back(base + ".MDF");
+				}
+				for (size_t i = 0; i < names.size() && file == NULL; i++) {
+					bool error = true;
+					file = new BinaryFile(names[i].c_str(), error);
+					if (error) {
+						delete file;
+						file = NULL;
+					}
+				}
+				if (file == NULL) {
+					LOG_MSG("CDROM: %s: the .mdf file was not found", mdsname.c_str());
+					good = false;
+					break;
+				}
+			}
+			track.file = file;
+			const int64_t bytes = file->getLength() - (int64_t)track.skip;
+			if (dvd && bytes > 0) track.length = (uint32_t)(bytes / track.sectorSize);
+			if ((int64_t)track.length * track.sectorSize > bytes) {
+				LOG_MSG("CDROM: %s: the .mdf file is too short for track %d", mdsname.c_str(), track.number);
+				good = false;
+			}
+			if (track.length == 0 || track.start > 0x1000000 || track.length > 0x1000000 || track.start < end) good = false;
+			if (!tracks.empty() && pregap != 0) { // the first track begins at sector 0
+				track.generated = std::min(pregap, track.start - std::min(end, track.start));
+				track.pregap = track.start - track.generated;
+			}
+			end = track.start + track.length;
+			tracks.push_back(track);
+		}
+		if (good && !dvd && leadout < 0x1000000) end = (std::max)(end, leadout);
+	}
+	if (!good || tracks.empty()) {
+		if (tracks.empty() || tracks.back().file != file) delete file;
+		ClearTracks();
+		return false;
+	}
+
+	Track track = {0, 0, 0, 0, 0, 0, 0, false, NULL}; // lead-out
+	track.number = (int)tracks.size() + 1;
+	track.session = tracks.back().session;
+	track.start = end;
+	tracks.push_back(track);
+	return true;
+}
+
+bool CDROM_Interface_Image::LoadMdsFile(const char *path, bool &refused)
+{
+	const std::string name(path);
+	const size_t dot = name.rfind('.');
+	if (dot == std::string::npos || (strcasecmp(path + dot, ".mds") != 0 && strcasecmp(path + dot, ".mdf") != 0 &&
+		strcasecmp(path + dot, ".md0") != 0)) return false;
+	const std::string base = name.substr(0, dot);
+	const bool mdf = strcasecmp(path + dot, ".mds") != 0; // use the track table if there is one, else it is a plain image
+
+	bool error = true;
+	std::string mdsname = mdf ? base + ".mds" : name;
+	std::vector<uint8_t> mds;
+	for (int i = 0; i < (mdf ? 2 : 1) && error; i++) {
+		if (i != 0) mdsname = base + ".MDS";
+		BinaryFile file(mdsname.c_str(), error);
+		const int64_t length = error ? 0 : file.getLength();
+		if (length < 88 || length > 16 * 1024 * 1024) error = true;
+		else {
+			mds.resize((size_t)length);
+			error = !file.read(mds.data(), 0, (int)length);
+		}
+	}
+	if (error || memcmp(mds.data(), "MEDIA DESCRIPTOR", 16) != 0) return false;
+	if (mds[16] == 1) {
+		if (LoadMdsTracks(mds, mdsname, mdf ? name : std::string(), refused)) return true;
+		LOG_MSG("CDROM: %s cannot be used%s", mdsname.c_str(), mdf && !refused ? ", reading the .mdf file as a plain image" : "");
+		return false;
+	}
+	LOG_MSG("CDROM: %s has version %u, which is encrypted: reading the .mdf file as a plain image without audio tracks", mdsname.c_str(), mds[16]);
+	if (!mdf) {
+		for (const char *ext : {".mdf", ".MDF", ".md0", ".MD0"})
+			if (FileExists(base + ext)) return LoadIsoFile((base + ext).c_str());
+	}
+	return false;
+}
+
 bool CDROM_Interface_Image::LoadCueSheet(const char *cuefile)
 {
 	// reject any file which are not a CUE sheet, GOG is so smart that they set several different extensions so that we can't assume .cue only.
@@ -1669,6 +2043,7 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
         UINT32 tag          = 0;
         UINT8  flags        = 0;
         int    total_frames = 0;
+        int    prev_padding = 0; // sectors in the file after the previous track
         while (chd_get_metadata(file->getChd(), CDROM_TRACK_METADATA2_TAG, index, &metadata, 256, &count, &tag, &flags) == CHDERR_NONE) {
             // parse track
             // TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:206931 PREGAP:0 P
@@ -1677,6 +2052,8 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
             track.skip                 = 0;
             currPregap                 = 0;
             prestart                   = -1;
+            bool   pregap_stored       = false;
+            int    frames              = 0;
             for (unsigned int i = 0; i < tokens.size(); i++) {
                 // "TRACK:1" > "TRACK" "1"
                 std::vector<string> track_meta = split_string_to_list(tokens[i], ":");
@@ -1689,33 +2066,31 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
                 } else if (key == "TYPE") {
                     // track type
                     if (value == "AUDIO") {
-                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.dataSize   = RAW_SECTOR_SIZE;
                         track.attr       = 0;
                         track.mode2      = false;
                     } else if (value == "MODE1") {
-                        track.sectorSize = COOKED_SECTOR_SIZE;
+                        track.dataSize   = COOKED_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = false;
-                        file->skip_sync  = true;
                     } else if (value == "MODE1_RAW") {
-                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.dataSize   = RAW_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = false;
-                    } else if (value == "MODE2") {
-                        track.sectorSize = 2336;
+                    } else if (value == "MODE2" || value == "MODE2_FORM_MIX") {
+                        track.dataSize   = 2336;
                         track.attr       = 0x40;
                         track.mode2      = true;
                     } else if (value == "MODE2_FORM1") {
-                        track.sectorSize = COOKED_SECTOR_SIZE;
+                        track.dataSize   = COOKED_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = true;
-                        file->skip_sync  = true;
                     } else if (value == "MODE2_FORM2") {
-                        track.sectorSize = 2336;
+                        track.dataSize   = 2324; // user data only
                         track.attr       = 0x40;
                         track.mode2      = true;
                     } else if (value == "MODE2_RAW") {
-                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.dataSize   = RAW_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = true;
                     } else {
@@ -1728,28 +2103,36 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
                         // is subchannel data even supported?
                     }
                 } else if (key == "FRAMES") {
-                    int frames    = std::stoi(value);
+                    frames        = std::stoi(value);
                     track.start   = total_frames;
                     total_frames += frames;
                     track.length  = frames;
 
                 } else if (key == "PREGAP") {
                     currPregap = std::stoi(value);
+                } else if (key == "PGTYPE") {
+                    // "VAUDIO": the pregap is in the file, "AUDIO": it is not (PREGAP in a cue sheet)
+                    pregap_stored = value[0] == 'V';
                 }
 
             }
 
-            // chd has the pregap added to FRAMES
+            // chd has the pregap added to FRAMES if it is in the file
             // this is needed or track.start and track.length do not match with LoadCueSheet for the same image
             // creates the same track list as LoadCueSheet
-            if (currPregap) {
+            if (currPregap && pregap_stored) {
                 prestart      = track.start;
                 track.start  += currPregap;
                 track.length -= currPregap;
+                currPregap    = 0;
             }
 
             track.sectorSize = 2448; // chd always uses 2448
-            if (!AddTrack(track, shift, prestart, totalPregap, 0)) {
+            track.swapped    = track.attr == 0;
+            // the tracks are padded to multiples of 4 sectors in the file, AddTrack adds this to the offset
+            track.skip       = (uint32_t)(prev_padding * track.sectorSize);
+            prev_padding     = (4 - frames % 4) % 4;
+            if (!AddTrack(track, shift, prestart, totalPregap, currPregap)) {
                 return false;
             }
 
@@ -1764,6 +2147,7 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
         track.attr   = 0; // sync with load iso
         track.start  = 0;
         track.length = 0;
+        track.skip   = 0;
         track.file   = NULL;
         if (!AddTrack(track, shift, -1, totalPregap, 0)) return false;
 
@@ -1821,6 +2205,7 @@ bool CDROM_Interface_Image::AddTrack(Track &curr, int &shift, int prestart, int 
 		curr.start += totalPregap;
 		// index 0: the stored pregap (INDEX 00) and a PREGAP command's generated one
         curr.pregap = curr.start - skip - currPregap;
+        curr.generated = (uint32_t)currPregap;
         // current track uses a different file as the previous track
 	} else {
 		if (!prev.length) {
@@ -1831,6 +2216,7 @@ bool CDROM_Interface_Image::AddTrack(Track &curr, int &shift, int prestart, int 
 		if (sessionGap) sessionLeadOuts.push_back(prev.start + prev.length);
 		curr.start += prev.start + prev.length + currPregap + sessionGap;
         curr.pregap = curr.start - skip - currPregap;
+        curr.generated = (uint32_t)currPregap;
         curr.skip = skip * curr.sectorSize;
 		shift += prev.start + prev.length;
 		totalPregap = currPregap + sessionGap;
@@ -1921,16 +2307,17 @@ bool CDROM_Interface_Image::HasAudioTrack(void) const
 
 bool CDROM_Interface_Image::GetRealFileName(string &filename, string &pathname) const
 {
-	// check if file exists
 	struct stat test;
-	if (stat(filename.c_str(), &test) == 0) {
-		return true;
-	}
 
-	// check if file with path relative to cue file exists
+	// check if file with path relative to cue file exists, before the working directory: another
+	// disc's file with the same name, track01.bin for example, can be there
 	string tmpstr(pathname + "/" + filename);
 	if (stat(tmpstr.c_str(), &test) == 0) {
 		filename = tmpstr;
+		return true;
+	}
+	// check if file exists (a full path, or relative to the working directory)
+	if (stat(filename.c_str(), &test) == 0) {
 		return true;
 	}
 	// finally check if file is in a dosbox local drive
@@ -1963,14 +2350,14 @@ bool CDROM_Interface_Image::GetRealFileName(string &filename, string &pathname) 
 		if (copy[i] == '\\') copy[i] = '/';
 	}
 
-	if (stat(copy.c_str(), &test) == 0) {
-		filename = copy;
-		return true;
-	}
-
 	tmpstr = pathname + "/" + copy;
 	if (stat(tmpstr.c_str(), &test) == 0) {
 		filename = tmpstr;
+		return true;
+	}
+
+	if (stat(copy.c_str(), &test) == 0) {
+		filename = copy;
 		return true;
 	}
 #endif

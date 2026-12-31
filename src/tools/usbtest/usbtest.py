@@ -84,6 +84,10 @@ def main():
         shutil.copy(os.path.join(work, 'disk1.img'), os.path.join(work, 'disk2.img'))
         image(os.path.join(work, 'cd1.iso'), 1000, 2048, True)
         shutil.copy(os.path.join(work, 'cd1.iso'), os.path.join(work, 'cd2.iso'))
+        shutil.copy(os.path.join(work, 'cd1.iso'), os.path.join(work, 'other.iso'))
+        with open(os.path.join(work, 'other.iso'), 'r+b') as f: # another disc: block 300 is different
+            f.seek(300 * 2048)
+            f.write(b'Z' * 2048)
         result = []
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         out = os.path.join(work, 'dosbox.txt')
@@ -97,8 +101,11 @@ def main():
                         '[autoexec]\nmount c "%s"\n' % (extra, a.core, # without the times of the drives the speed is that of the controller
                            ('xhci' if a.xhci else 'ehci') + '\ncd-rom instant mode=true\nhard disk instant mode=true' if a.ehci or a.xhci else 'ohci', work))
                 for n in '12':
-                    f.write('imgmount %d "%s/%s%s.img" -fs none -size 512,%d,%d,%d -usb %s:1\nimgmount %s "%s/cd%s.iso" -t iso -usb %s:2\n'
-                            % (int(n) + 1, work, disk, n, SECTORS, HEADS, CYLINDERS, n, 'xde'[int(n)], work, n, n))
+                    f.write('imgmount %d "%s/%s%s.img" -fs none -size 512,%d,%d,%d -usb %s:1\n'
+                            % (int(n) + 1, work, disk, n, SECTORS, HEADS, CYLINDERS, n))
+                    # when the state is saved, the test has already attached the first CD-ROM drive again without a drive letter
+                    drive = ':usb:1:2' if disk == 'copy' and n == '1' else 'xde'[int(n)]
+                    f.write('imgmount %s "%s/cd%s.iso" -t iso -usb %s:2\n' % (drive, work, n, n))
                 f.write('c:\n%s\n' % program)
             with open(out, 'ab') as o:
                 return subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=work, env=env, stdout=o, stderr=o)

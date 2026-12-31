@@ -296,11 +296,10 @@ void OUTPUT_GAMELINK_EndUpdate(const uint16_t *changedLines)
             xBRZ_Render(renderBuf, xbrzBuf, changedLines, (int)srcWidth, (int)srcHeight, sdl_xbrz.scale_factor);
 
             // 2. nearest neighbor/bilinear scale xbrz buffer into output surface clipping area
-            uint32_t* clipTrg = reinterpret_cast<uint32_t*>(static_cast<char*>(sdl.gamelink.framebuf) + clipY * sdl.gamelink.pitch + (unsigned int)clipX * sizeof(uint32_t));
-            xBRZ_PostScale(&xbrzBuf[0], (int)xbrzWidth, (int)xbrzHeight, (int)(xbrzWidth * sizeof(uint32_t)),
-                &clipTrg[0], clipWidth, clipHeight, sdl.gamelink.pitch, 
+            uint8_t* clipTrg = reinterpret_cast<uint8_t*>(static_cast<char*>(sdl.gamelink.framebuf) + clipY * sdl.gamelink.pitch + (unsigned int)clipX * sizeof(uint32_t));
+            xBRZ_PostScale(reinterpret_cast<uint8_t*>(xbrzBuf), (int)xbrzWidth, (int)xbrzHeight, (int)(xbrzWidth * sizeof(uint32_t)),
+                clipTrg, clipWidth, clipHeight, sdl.gamelink.pitch,
                 sdl_xbrz.postscale_bilinear, sdl_xbrz.task_granularity);
-
         }
     }
 #endif /*C_XBRZ*/

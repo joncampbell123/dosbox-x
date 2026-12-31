@@ -51,8 +51,10 @@ def start(a, work, test, name, machine, connect):
             if machine != 'pc98': continue
             c = c[4:]
         lines.append('T %s >> OUT.TXT\nif errorlevel 1 echo ERROR in %s >> OUT.TXT\n' % (c, c))
+    # a cycle is a nanosecond on the KVM core: 20000 are 2% of a CPU, too little to send at 100 Mbit/s in time
+    cycles = 300000 if a.core == 'kvm' else 20000
     with open(os.path.join(d, 'run.conf'), 'w') as f:
-        f.write('[dosbox]\nmachine=%s\n[cpu]\ncore=%s\ncycles=fixed 20000\n[midi]\nmpu401=none\nmididevice=none\n' % (machine, a.core))
+        f.write('[dosbox]\nmachine=%s\n[cpu]\ncore=%s\ncycles=fixed %d\n[midi]\nmpu401=none\nmididevice=none\n' % (machine, a.core, cycles))
         f.write('[ne2000]\nne2000=true\nbackend=ethnet\nnicirq=%d\n%s' % (a.irq, conf))
         f.write('[autoexec]\nmount c "%s"\nc:\n%s > NET.TXT\nWAIT\n%secho DONE >> OUT.TXT\nexit\n' % (d, connect, ''.join(lines)))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')

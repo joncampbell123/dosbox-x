@@ -29,6 +29,11 @@ static void IOOUTCALL pcm86_oa466(UINT port, REG8 val) {
 		pcm86.vol5 = (~val) & 15;
 		pcm86.volume = pcm86cfg.vol * pcm86.vol5;
 	}
+	else if ((val & 0x80) == 0) {
+		/* 000b FM and 010b line input and CD to the output, 001b and 011b to the A/D converter */
+		sound_sync();
+		((val & 0x20) ? pcm86.recvol : pcm86.outvol)[(val >> 6) & 1] = (~val) & 15;
+	}
 	(void)port;
 }
 
@@ -45,6 +50,7 @@ static void IOOUTCALL pcm86_oa468(UINT port, REG8 val) {
 		pcm86.wrtpos = 0;
 		pcm86.realbuf = 0;
 		pcm86.virbuf = 0;
+		pcm86.overflow = 0;
 		//pcm86.lastclock = CPU_CLOCK + CPU_BASECLOCK - CPU_REMCLOCK;
 		//pcm86.lastclock <<= 6;
 	}
@@ -104,6 +110,7 @@ static void IOOUTCALL pcm86_oa46c(UINT port, REG8 val) {
 
 //	TRACEOUT(("86pcm out %.4x %.2x", port, val));
 #if 1
+	if (PCM86_RECORDING) return;
 	if (pcm86.virbuf < PCM86_LOGICALBUF) {
 		pcm86.virbuf++;
 	}
@@ -176,7 +183,16 @@ static REG8 IOINPCALL pcm86_ia466(UINT port) {
 #endif
 	lrclock ^= 1;
 	ret = lrclock & 1;
-	if (pcm86.realbuf >= PCM86_REALBUFSIZE) {			// バッファフル
+	if (PCM86_RECORDING) {
+		sound_sync();
+		if (pcm86.realbuf > PCM86_LOGICALBUF - 4) ret |= 0x80;	// full
+		else if (!pcm86.realbuf) ret |= 0x40;					// empty
+		if (pcm86.overflow) ret |= 0x20;
+		(void)port;
+		return(ret);
+	}
+	/* The FIFO has 32 KB. The buffer here is larger, for programs that write more, and a write never leaves it full */
+	if (pcm86.realbuf >= PCM86_LOGICALBUF) {			// バッファフル
 		ret |= 0x80;
 	}
 	else if (!pcm86.realbuf) {						// バッファ０
@@ -230,10 +246,33 @@ static REG8 IOINPCALL pcm86_ia46a(UINT port) {
 	return(pcm86.dactrl);
 }
 
-static REG8 IOINPCALL pcm86_inpdummy(UINT port) {
+static REG8 IOINPCALL pcm86_ia46c(UINT port) {
+
+	REG8	ret = 0;
+
+	if (PCM86_RECORDING) {
+		if (!pcm86.realbuf) sound_sync();
+		if (pcm86.realbuf) {
+			ret = pcm86.buffer[pcm86.readpos & PCM86_BUFMSK];
+			pcm86.readpos = (pcm86.readpos + 1) & PCM86_BUFMSK;
+			pcm86.realbuf--;
+		}
+	}
+	(void)port;
+	return(ret);
+}
+
+static void IOOUTCALL pcm86_oa66e(UINT port, REG8 val) {
+
+	sound_sync();
+	pcm86.mute = val & 1;
+	(void)port;
+}
+
+static REG8 IOINPCALL pcm86_ia66e(UINT port) {
 
 	(void)port;
-	return(0);
+	return(pcm86.mute);
 }
 
 static const IOOUT pcm86_o1[4] = {
@@ -246,13 +285,20 @@ static const IOOUT pcm86_o2[4] = {
 			pcm86_oa466,	pcm86_oa468,	pcm86_oa46a,	pcm86_oa46c };
 
 static const IOINP pcm86_i2[4] = {
-			pcm86_ia466,	pcm86_ia468,	pcm86_ia46a,	pcm86_inpdummy};
+			pcm86_ia466,	pcm86_ia468,	pcm86_ia46a,	pcm86_ia46c};
+
+static const IOOUT pcm86_o3[4] = {
+			pcm86_oa66e,	NULL,	NULL,	NULL };
+
+static const IOINP pcm86_i3[4] = {
+			pcm86_ia66e,	NULL,	NULL,	NULL};
 
 void pcm86io_bind(void) {
 
 	//sound_streamregist(&pcm86, (SOUNDCB)pcm86gen_getpcm);
 	cbuscore_attachsndex(0xa460, pcm86_o1, pcm86_i1);
 	cbuscore_attachsndex(0xa466, pcm86_o2, pcm86_i2);
+	cbuscore_attachsndex(0xa66e, pcm86_o3, pcm86_i3);
 }
 
 void pcm86io_setid(unsigned int baseio)

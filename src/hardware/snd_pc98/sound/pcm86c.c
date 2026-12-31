@@ -40,6 +40,10 @@ void pcm86gen_setvol(UINT vol) {
 void pcm86_reset(void) {
 
 	ZeroMemory(&pcm86, sizeof(pcm86));
+	/* What the ITF (the firmware) of a PC-98 writes to A466h: 00h, 2Fh, 40h, 6Fh. Nothing is recorded before a program
+	 * sets the volumes for it. */
+	pcm86.outvol[0] = pcm86.outvol[1] = 15;
+	pcm86.recvol[0] = pcm86.recvol[1] = 0;
 	pcm86.fifosize = 0x80;
 	pcm86.dactrl = 0x32;
 	pcm86.stepmask = (1 << 2) - 1;
@@ -168,6 +172,10 @@ BOOL pcm86gen_intrq(void) {
 	if (pcm86.irqflag) {
 		return(TRUE);
 	}
+	if (PCM86_RECORDING) {
+		sound_sync();
+		return(pcm86.irqflag ? TRUE : FALSE);
+	}
 	if (pcm86.fifo & 0x20) {
 		sound_sync();
 		if ((pcm86.reqirq) && (pcm86.realbuf <= pcm86.fifosize)) {
@@ -179,3 +187,37 @@ BOOL pcm86gen_intrq(void) {
 	return(FALSE);
 }
 
+/* eight times the sampling rate */
+UINT pcm86rec_rate8(void) {
+	return(pcm86rate8[pcm86.fifo & 7]);
+}
+
+/* recording: stereo sample frames for the FIFO. The samples are signed with the high byte first. The interrupt
+ * comes when the FIFO has at least as much as A46Ah says, and again after the guest has cleared it. */
+void pcm86rec_put(const SINT16 *pcm, UINT frames) {
+
+	const UINT8 bytes = (pcm86.dactrl & 0x40) ? 1 : 2;
+	const UINT8 sides = (pcm86.dactrl >> 4) & 3;	/* 2 left, 1 right; the driver of FreeBSD always sets both */
+	UINT s;
+
+	for (; frames; frames--, pcm += 2) {
+		if (pcm86.realbuf > PCM86_LOGICALBUF - 4) {
+			pcm86.overflow = 1;
+			break;
+		}
+		for (s = 0; s < 2; s++) {
+			if ((sides == 2 && s == 1) || (sides == 1 && s == 0)) continue;
+			pcm86.buffer[pcm86.wrtpos] = (UINT8)(pcm[s] >> 8);
+			pcm86.wrtpos = (pcm86.wrtpos + 1) & PCM86_BUFMSK;
+			if (bytes == 2) {
+				pcm86.buffer[pcm86.wrtpos] = (UINT8)pcm[s];
+				pcm86.wrtpos = (pcm86.wrtpos + 1) & PCM86_BUFMSK;
+			}
+			pcm86.realbuf += bytes;
+		}
+	}
+	if ((pcm86.fifo & 0x20) && !pcm86.irqflag && pcm86.realbuf >= pcm86.fifosize) {
+		pcm86.irqflag = 1;
+		pic_setirq(fmtimer.irq);
+	}
+}

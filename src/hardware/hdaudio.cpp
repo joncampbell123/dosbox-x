@@ -47,6 +47,7 @@
  * Playback: the streams move as the mixer asks for samples. The mixer channel has the rate of the stream that the output
  * converter plays, the other streams follow at their own rate. */
 
+#define _USE_MATH_DEFINES /* M_PI with Visual C++ */
 #include <string.h>
 #include <math.h>
 
@@ -62,7 +63,7 @@
 #include "paging.h"
 #include "pci_bus.h"
 #include "logging.h"
-#include "mic_input_win32.h"
+#include "mic_input.h"
 
 Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
 
@@ -205,8 +206,10 @@ public:
 	/* what the line input and the microphone record ([hdaudio] recording source) */
 	enum { REC_SILENCE = 0, REC_HISS, REC_1KHZ_TONE, REC_MICROPHONE };
 	unsigned int	rec_source = REC_SILENCE;
+	MicClient	mic_client;
 	double		rec_tone = 0;		/* 1 kHz tone phase, 0 to 1 */
 	uint32_t	rec_hiss = 1;
+	double		rec_last[2] = { 0.0, 0.0 };	/* the last frame of the inputs */
 
 	MixerObject	mixobj;
 	MixerChannel	*chan = NULL;
@@ -738,8 +741,12 @@ int HDAudio::dac_stream(void) const {
 	return -1;
 }
 
+/* the rate of what is played, else of what is recorded, else 48 kHz */
 void HDAudio::update_rate(void) {
-	const int n = dac_stream();
+	int n = dac_stream();
+	for (unsigned int i=0;n < 0 && i < HDA_INPUTS;i++) {
+		if (st[i].running()) n = (int)i;
+	}
 	const uint32_t r = (n >= 0) ? st[n].rate() : 48000u;
 	if (chan != NULL && rate != r) {
 		chan->FillUp();
@@ -830,24 +837,29 @@ void HDAudio::render(Bitu len) {
 		vol[0] = gain(NODE_DAC,0) / 65536.0;
 		vol[1] = gain(NODE_DAC,1) / 65536.0;
 	}
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	static int16_t micbuf[MIXER_BUFSIZE / 2];
-	const bool mic = rec && rec_source == REC_MICROPHONE && MIC_IsAvailable();
-	if (mic) MIC_GenerateInput((uint8_t*)micbuf,len * 4u,rate,true,true);
-#endif
+	const bool mic = rec && rec_source == REC_MICROPHONE;
+	if (mic) MIC_GenerateInput(mic_client,(uint8_t*)micbuf,len * 4u,rate,true,true);
 
 	for (Bitu i=0;i < len;i++) {
 		double in[2] = { 0.0, 0.0 };
+		const double before[2] = { rec_last[0], rec_last[1] };
 		if (rec) {
 			record_input(in);
-#if defined(_MSC_VER) || defined(__MINGW64__)
 			if (mic) { in[0] = (double)micbuf[i*2u] / 32768.0; in[1] = (double)micbuf[i*2u+1u] / 32768.0; }
-#endif
+			rec_last[0] = in[0];
+			rec_last[1] = in[1];
 		}
 		for (unsigned int k=0;k < runs;k++) {
 			HDA_Stream &s = st[run[k]];
 			for (s.acc += s.rate();s.acc >= rate;s.acc -= rate) {
-				if (run[k] < HDA_INPUTS) record_block(s,in);
+				if (run[k] < HDA_INPUTS) {
+					/* another rate than that of the mixer channel: between the two frames of the input. What is left
+					 * in acc after this block is how far its time is before that of the frame in[]. */
+					const double b = std::min(1.0,(double)(s.acc - rate) / (double)s.rate());
+					const double v[2] = { in[0] + (before[0] - in[0]) * b, in[1] + (before[1] - in[1]) * b };
+					record_block(s,v);
+				}
 				else play_block(s);
 			}
 		}
@@ -1024,6 +1036,7 @@ static void HDA_OnPowerOn(Section *sec) {
 		LOG_MSG("HD Audio: membase is too low, using F0000000h");
 		membase = 0xF0000000u;
 	}
+	membase = MEM_DeviceBaseOutsideRAM("HD Audio",membase);
 	const unsigned int irq = (unsigned int)section->Get_int("irq");
 
 	PCI_HDA_Device *pci = new PCI_HDA_Device(membase,irq);
@@ -1034,12 +1047,7 @@ static void HDA_OnPowerOn(Section *sec) {
 	}
 	hda_pci = pci;
 	hda = new HDAudio(membase,irq);
-	{
-		const std::string s = section->Get_string("recording source");
-		if (s == "hiss") hda->rec_source = HDAudio::REC_HISS;
-		else if (s == "1khz tone") hda->rec_source = HDAudio::REC_1KHZ_TONE;
-		else if (s == "microphone") hda->rec_source = HDAudio::REC_MICROPHONE;
-	}
+	hda->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
 	LOG_MSG("HD Audio: Intel ICH6 controller at memory %08lXh IRQ %u",(unsigned long)membase,irq);
 }
 
@@ -1056,7 +1064,13 @@ static void HDA_ShutDown(Section *sec) {
 	HDA_Destroy();
 }
 
+/* the recording source can change at any time, the rest of the settings at power on */
+static void HDAudio_OnPropChange(Section *sec) {
+	if (hda != NULL) hda->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 void HDAudio_Init() {
+	control->GetSection("hdaudio")->onpropchange.push_back(&HDAudio_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(HDA_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(HDA_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(HDA_OnReset));

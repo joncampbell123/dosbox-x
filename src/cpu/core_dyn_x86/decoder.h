@@ -123,7 +123,7 @@ static bool MakeCodePage(LinearPt lin_addr,CodePageHandler * &cph) {
 		cph=nullptr;		return false;
 	}
 	/* Find a free CodePage */
-	if (!cache.free_pages && cache.pages_made<CACHE_PAGES) {
+	if (!cache.free_pages && cache.pages_made<CACHE_PAGES*cache_factor) {
 		cache.free_pages=new CodePageHandler();
 		cache.free_pages->next=nullptr;
 		cache.pages_made++;
@@ -385,7 +385,7 @@ static INLINE void dyn_set_eip_last(void) {
 }
 
 
-enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault, coproc_exception, sti_irq};
+enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault, mem_exception, coproc_exception, sti_irq};
 
 
 static struct {
@@ -438,6 +438,12 @@ static BlockReturnDynX86 DynRunPageFault(uint32_t eip_add,uint32_t cycle_sub,uin
 	return BR_Normal;
 }
 
+/* a memory access failed: a page fault (core_dyn.pagefault) or another exception (cpu.exception) */
+static BlockReturnDynX86 DynRunMemException(uint32_t eip_add,uint32_t cycle_sub,uint32_t pf_restore,uint32_t dflags) {
+	if (core_dyn.pagefault) return DynRunPageFault(eip_add,cycle_sub,pf_restore,dflags);
+	return DynRunException(eip_add,cycle_sub,dflags);
+}
+
 #ifdef DYN_DEBUG_PAGEFAULT
 static void DynDebugPageFault(uint32_t eip_add,const char * debug_message) {
 	LOG_MSG("Page fault during dynamic. EIP=%08X caller: %s", reg_eip + eip_add, debug_message);
@@ -485,8 +491,6 @@ static void dyn_check_bool_normal_al(void) {
 
 static void dyn_dh_fpu_post_instruction(void) {
 	gen_call_function((void *)&dh_fpu_update_mode, "");
-	gen_call_function((void *)&dh_fpu_take_numeric_exception, "");
-	dyn_check_bool_exception_al();
 	gen_call_function((void *)&dh_fpu_mode_change_pending, "");
 	dyn_check_bool_normal_al();
 }
@@ -525,12 +529,20 @@ static void dyn_check_nmirequest(void) {
 
 static void dyn_fpu_post_instruction(void) {
 	decode.pf_restore.dword = 0;		// the instruction is complete
-	gen_call_function((void *)&FPU_NumericException, "");
-	dyn_check_bool_exception_al();
 #ifdef X86_DYNFPU_DH_ENABLED
 	if (dyn_dh_fpu.dh_fpu_allowed) dyn_dh_fpu_post_instruction();
 #endif
 	dyn_check_irqrequest();
+}
+
+/* an exception of an earlier x87 instruction, before an x87 or MMX instruction that waits for it. While
+ * the blocks use the host FPU all exceptions are masked */
+static void dyn_fpu_wait(void) {
+#ifdef X86_DYNFPU_DH_ENABLED
+	if (dyn_dh_fpu.dh_fpu_enabled) return;
+#endif
+	gen_call_function((void *)&FPU_NumericException, "");
+	dyn_check_bool_exception_al();
 }
 
 static void dyn_fpu_post_wait() {
@@ -606,6 +618,23 @@ static void dyn_check_pagefault(void) {
 	save_info[used_save_info].debug_message=decode.debug_message;
 #endif
 	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
+}
+
+/* after a memory access with one of the *_checked_pagefault functions (*_checked without paging): they
+ * return true in AL for a page fault too, so one check and one way out of the block do for both */
+static void dyn_check_mem_exception_al(void) {
+#if C_TARGETCPU == X86_64
+	dyn_check_bool_exception_al();
+	if (use_dynamic_core_with_paging) {
+		save_info[used_save_info-1].type=mem_exception;
+#ifdef DYN_DEBUG_PAGEFAULT
+		save_info[used_save_info-1].debug_message=decode.debug_message;
+#endif
+	}
+#else
+	if (use_dynamic_core_with_paging) dyn_check_pagefault();
+	dyn_check_bool_exception_al();
+#endif
 }
 
 static void dyn_save_stack_for_pagefault(void) {
@@ -685,6 +714,30 @@ static void * get_wrapped_call_function(const char* ops) {
 static void dh_fpu_mem_revert(uint8_t inst, uint8_t group);
 #endif
 
+/* After an x87 store that a function did: if it has changed translated code, leave the block, the
+ * instructions after it may be new. The normal core runs the next one. */
+static void dyn_fpu_check_code_changed(const unsigned int esc) {
+	bool write;
+	if (decode.modrm.val >= 0xc0) return;
+	const uint32_t size=FPU_EAOperandSize(esc,decode.modrm.reg,!decode.big_op,CPU_HasFISTTP(),write);
+	if (!size || !write) return;
+#ifdef X86_DYNFPU_DH_ENABLED
+	// the memory access code of dh_fpu_write_temp has checked this already; FNSTCW calls a function
+	if (dyn_dh_fpu.dh_fpu_enabled && !(esc==1 && decode.modrm.reg==7) &&
+	    (size<=4 || (size==8 && C_TARGETCPU==X86_64))) return;
+#endif
+	gen_protectflags();
+	gen_test_host_byte(&cache_cleared,1);
+	save_info[used_save_info].branch_pos=gen_create_branch_long(BR_NZ);
+	dyn_savestate(&save_info[used_save_info].state);
+	if (!decode.cycles) decode.cycles++;
+	save_info[used_save_info].cycles=decode.cycles;
+	save_info[used_save_info].eip_change=decode.code-decode.code_start;
+	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
+	save_info[used_save_info].type=sti_irq;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
+}
+
 // the largest stub dyn_fill_blocks has emitted, so the decoder reserves room for the owed ones
 static Bitu dyn_stub_bytes_max=64;
 
@@ -723,6 +776,7 @@ static void dyn_fill_blocks(void) {
 				gen_return_fast(BR_Normal,true);
 				break;
 			case page_fault:
+			case mem_exception:
 				dyn_loadstate(&save_info[sct].state);
 				decode.cycles=save_info[sct].cycles;
 				dyn_save_critical_regs();
@@ -733,8 +787,11 @@ static void dyn_fill_blocks(void) {
 #ifdef DYN_DEBUG_PAGEFAULT
 				gen_call_function((void *)&DynDebugPageFault,"%Id%Ip",save_info[sct].eip_change,save_info[sct].debug_message);
 #endif
-				if (cpu.code.big) gen_call_function((void *)&DynRunPageFault,"%Id%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
-				else gen_call_function((void *)&DynRunPageFault,"%Iw%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
+				{
+				void * const func=save_info[sct].type==page_fault ? (void *)&DynRunPageFault : (void *)&DynRunMemException;
+				if (cpu.code.big) gen_call_function(func,"%Id%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
+				else gen_call_function(func,"%Iw%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles,save_info[sct].pf_restore.dword);
+				}
 				gen_return_fast(BR_Normal,true);
 				break;
 			case cycle_check:
@@ -1217,164 +1274,172 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
  * limits" setting.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB
  * limit, so it gets no check at all. */
-static bool dyn_stack_limit_slow(PhysPt lin,Bitu size);
+static bool dyn_stack_limit_faults(const LinearPt lin,const uint32_t size);
 
-/* The inline limit check itself, for segment s; slowfn(lin, slowarg) decides when the fast
- * compare cannot (returns true after preparing an exception). */
-static void dyn_seglimit_emit(DynReg * addr,const unsigned int size,const bool write,const unsigned int s,void *slowfn,const Bitu slowarg) {
+/* The limit check of an access: segment | size << 8 | write << 16, as dyn_seglimit_slow takes it, or
+ * DYN_LIMIT_STACK added for PUSH and POP, whose slow check is dyn_stack_limit_faults, the stack rule
+ * (expand-down top from the stack size, no fault at the FFFFFFFFh limit). 0: no check */
+#define DYN_LIMIT_STACK 0x20000u
+static Bitu dyn_limit_info(DynReg * addr,const unsigned int size,const bool write,const bool stack) {
+	if (!do_seg_limits) return 0;
+	const Bitu access = (size << 8u) | (write ? 0x10000u : 0u);
+	if (stack) return (Bitu)ss | access | DYN_LIMIT_STACK;
+	if (!decode.ea_check || addr != decode.ea_reg) return 0;
+	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return 0;
+	return (Bitu)decode.ea_seg | access;
+}
+
+/* The inline compare for the linear address in host register src, tmp is changed. The branches to take
+ * when it cannot decide go to slow, returns how many (up to three) */
+static unsigned int dyn_limit_fast(const int src,const int tmp,const Bitu info,uint8_t ** slow) {
+	const Bitu s = info & 0xFFu;
+	const Bitu size = (info >> 8u) & 0xFFu;
+	unsigned int n = 0;
+
+	opcode(0).setea(5,-1,0,(Bits)&Segs_check[s].access-(Bits)&cpu_regs).setimm((info & 0x10000u)?2:1,1).Emit8(0xF6); // test byte [Segs_check[s].access],read 1 / write 2
+	slow[n++]=gen_create_branch(BR_Z);
+	opcode(tmp).setrm(src).Emit8(0x8B); // mov tmpd,src
+	opcode(tmp).setea(5,-1,0,(Bits)&Segs_check[s].base-(Bits)&cpu_regs).Emit8(0x2B); // sub tmpd,[Segs_check[s].base]: the offset
+	if (size > 1) {
+		opcode(0).setrm(tmp).setimm(size-1,1).Emit8(0x83); // add tmpd,size-1: carry when it runs past FFFFFFFFh
+		slow[n++]=gen_create_branch(BR_B);
+	}
+	opcode(tmp).setea(5,-1,0,(Bits)&Segs_check[s].limit-(Bits)&cpu_regs).Emit8(0x3B); // cmp tmpd,[Segs_check[s].limit]
+	slow[n++]=gen_create_branch(BR_NBE);
+	return n;
+}
+
+/* the limit check without an access: for operands that a function reads or writes, or in two parts */
+static void dyn_seglimit_check(DynReg * addr,const unsigned int size,const bool write) {
+	const Bitu info = dyn_limit_info(addr,size,write,false);
+	if (!info) return;
+
 	DynState callstate;
 	uint8_t tmp;
 
 	gen_protectflags();
 	GenReg *gensrc = FindDynReg(addr);
 	gensrc->notusable = true;
-	x64gen.regs[reg_args[0]]->notusable=true;
-	x64gen.regs[reg_args[1]]->notusable=true;
 	tmp = GetNextReg();
 	gensrc->notusable = false;
-	x64gen.regs[reg_args[0]]->notusable=false;
-	x64gen.regs[reg_args[1]]->notusable=false;
 	dyn_savestate(&callstate);
 
-	opcode(0).setea(5,-1,0,(Bits)&Segs_check[s].access-(Bits)&cpu_regs).setimm(write?2:1,1).Emit8(0xF6); // test byte [Segs_check[s].access],read 1 / write 2
-	uint8_t *ed=gen_create_branch(BR_Z);
-	opcode(tmp).setrm(gensrc->index).Emit8(0x8B); // mov tmpd,src
-	opcode(tmp).setea(5,-1,0,(Bits)&Segs_check[s].base-(Bits)&cpu_regs).Emit8(0x2B); // sub tmpd,[Segs_check[s].base]: the offset
-	opcode(0).setrm(tmp).setimm(size-1,1).Emit8(0x83); // add tmpd,size-1: carry when it runs past FFFFFFFFh
-	uint8_t *wrap=gen_create_branch(BR_B);
-	opcode(tmp).setea(5,-1,0,(Bits)&Segs_check[s].limit-(Bits)&cpu_regs).Emit8(0x3B); // cmp tmpd,[Segs_check[s].limit]
-	uint8_t *ok=gen_create_branch(BR_BE);
-	gen_fill_branch(ed);
-	gen_fill_branch(wrap);
+	uint8_t *slow[3];
+	const unsigned int slow_count = dyn_limit_fast(gensrc->index,tmp,info,slow);
+	uint8_t *ok=gen_create_short_jump();
+	for (unsigned int i=0;i<slow_count;i++) gen_fill_branch(slow[i]);
 
 	if (gensrc->index != ARG0_REG) {
 		x64gen.regs[reg_args[0]]->Clear();
 		opcode(ARG0_REG).setrm(gensrc->index).Emit8(0x8B); // mov ARG0,src
 	}
 	x64gen.regs[reg_args[1]]->Clear();
-	gen_load_imm(ARG1_REG,slowarg);
-	gen_call_ptr(slowfn);
+	gen_load_imm(ARG1_REG,info);
+	gen_call_ptr((void*)&dyn_seglimit_slow);
 	dyn_check_bool_exception_al();
 
 	dyn_synchstate(&callstate);
-	gen_fill_branch(ok);
+	gen_fill_short_jump(ok);
 }
 
-static void dyn_seglimit_check(DynReg * addr,const unsigned int size,const bool write) {
-	if (!decode.ea_check || addr != decode.ea_reg || !do_seg_limits) return;
-	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return;
-
-	const unsigned int s = decode.ea_seg;
-	dyn_seglimit_emit(addr,size,write,s,(void*)&dyn_seglimit_slow,(Bitu)(s | (size << 8u) | (write ? 0x10000u : 0u)));
-}
-
-/* The stack limit check of PUSH and POP: the same inline compare for SS, but the slow path is
- * dyn_stack_limit_faults, the stack rule (expand-down top from the stack size, no fault at the
- * FFFFFFFFh limit). addr is the linear address of the access. */
 #define DYN_INLINE_STACK_ACCESS
-static void dyn_stack_limit_check(DynReg * addr,const unsigned int size,const bool write) {
-	if (!do_seg_limits) return;
-	dyn_seglimit_emit(addr,size,write,ss,(void*)&dyn_stack_limit_slow,(Bitu)size);
+
+/* The slow path of an access, for all cases that the inline code leaves: the limit check has to look
+ * closer (limit is from dyn_limit_info), an operand across two pages, no direct TLB pointer. Return
+ * true for an exception, the _pf functions for a page fault too. */
+static INLINE bool dyn_access_limit_faults(const PhysPt address,const Bitu limit) {
+	if (!limit) return false;
+	// the inline compare again: mostly the limit is fine and the page has no TLB pointer (video memory)
+	const SegCheck &c = Segs_check[limit & 0xFFu];
+	const uint32_t first = (uint32_t)address - c.base;
+	const uint32_t last = first + (uint32_t)((limit >> 8u) & 0xFFu) - 1u;
+	if ((c.access & ((limit & 0x10000u) ? 2u : 1u)) && last >= first && last <= c.limit) return false;
+	if (limit & DYN_LIMIT_STACK) return dyn_stack_limit_faults((LinearPt)address,(uint32_t)((limit >> 8u) & 0xFFu));
+	return dyn_seglimit_slow(address,limit);
 }
-bool mem_unalignedreadw_checked_pagefault(const PhysPt address,uint16_t * const val) {
-	DYN_PAGEFAULT_CHECK({
-		return mem_unalignedreadw_checked(address, val);
+static bool dyn_access_readb(PhysPt address,uint8_t * dst,Bitu limit) {
+	return dyn_access_limit_faults(address,limit) || mem_readb_checked(address,dst);
+}
+static bool dyn_access_readb_pf(PhysPt address,uint8_t * dst,Bitu limit) {
+	DYN_PAGEFAULT_CHECK_MEM({
+		return dyn_access_readb(address,dst,limit);
 	});
 }
-bool mem_unalignedreadd_checked_pagefault(const PhysPt address,uint32_t * const val) {
-	DYN_PAGEFAULT_CHECK({
-		return mem_unalignedreadd_checked(address, val);
+static bool dyn_access_writeb(PhysPt address,Bitu val,Bitu limit) {
+	return dyn_access_limit_faults(address,limit) || mem_writeb_checked(address,(uint8_t)val);
+}
+static bool dyn_access_writeb_pf(PhysPt address,Bitu val,Bitu limit) {
+	DYN_PAGEFAULT_CHECK_MEM({
+		return dyn_access_writeb(address,val,limit);
 	});
 }
-bool mem_unalignedwritew_checked_pagefault(const PhysPt address,uint16_t const val) {
-	DYN_PAGEFAULT_CHECK({
-		return mem_unalignedwritew_checked(address, val);
+static bool dyn_access_readw(PhysPt address,uint16_t * dst,Bitu limit) {
+	return dyn_access_limit_faults(address,limit) || mem_readw_checked(address,dst);
+}
+static bool dyn_access_readw_pf(PhysPt address,uint16_t * dst,Bitu limit) {
+	DYN_PAGEFAULT_CHECK_MEM({
+		return dyn_access_readw(address,dst,limit);
 	});
 }
-bool mem_unalignedwrited_checked_pagefault(const PhysPt address,uint32_t const val) {
-	DYN_PAGEFAULT_CHECK({
-		return mem_unalignedwrited_checked(address, val);
+static bool dyn_access_writew(PhysPt address,Bitu val,Bitu limit) {
+	return dyn_access_limit_faults(address,limit) || mem_writew_checked(address,(uint16_t)val);
+}
+static bool dyn_access_writew_pf(PhysPt address,Bitu val,Bitu limit) {
+	DYN_PAGEFAULT_CHECK_MEM({
+		return dyn_access_writew(address,val,limit);
+	});
+}
+static bool dyn_access_readd(PhysPt address,uint32_t * dst,Bitu limit) {
+	return dyn_access_limit_faults(address,limit) || mem_readd_checked(address,dst);
+}
+static bool dyn_access_readd_pf(PhysPt address,uint32_t * dst,Bitu limit) {
+	DYN_PAGEFAULT_CHECK_MEM({
+		return dyn_access_readd(address,dst,limit);
+	});
+}
+static bool dyn_access_writed(PhysPt address,Bitu val,Bitu limit) {
+	return dyn_access_limit_faults(address,limit) || mem_writed_checked(address,(uint32_t)val);
+}
+static bool dyn_access_writed_pf(PhysPt address,Bitu val,Bitu limit) {
+	DYN_PAGEFAULT_CHECK_MEM({
+		return dyn_access_writed(address,val,limit);
 	});
 }
 
-static bool mem_readd_checked_dcx64(PhysPt address, uint32_t* dst) {
-	return get_tlb_readhandler(address)->readd_checked(address, dst);
-}
-static bool mem_readw_checked_dcx64(PhysPt address, uint16_t* dst) {
-	return get_tlb_readhandler(address)->readw_checked(address, dst);
-}
-static bool mem_writed_checked_dcx64(PhysPt address, Bitu val) {
-	return get_tlb_writehandler(address)->writed_checked(address, (uint32_t)val);
-}
-static bool mem_writew_checked_dcx64(PhysPt address, Bitu val) {
-	return get_tlb_writehandler(address)->writew_checked(address, (uint16_t)val);
-}
-static bool mem_readb_checked_dcx64(PhysPt address, uint8_t* dst) {
-	return get_tlb_readhandler(address)->readb_checked(address, dst);
-}
-static bool mem_writeb_checked_dcx64(PhysPt address, Bitu val) {
-	return get_tlb_writehandler(address)->writeb_checked(address, (uint8_t)val);
+/* the third argument and the call */
+static void dyn_access_call(void * func,const Bitu limit) {
+	GenReg *gen = x64gen.regs[reg_args[2]];
+	gen->Clear();
+	gen_load_imm(gen->index,limit);
+	gen_call_ptr(func);
+	dyn_check_mem_exception_al();
 }
 
-static bool mem_readd_checked_dcx64_pagefault(PhysPt address, uint32_t* dst) {
-	DYN_PAGEFAULT_CHECK({
-		return get_tlb_readhandler(address)->readd_checked(address, dst);
-	});
-}
-static bool mem_readw_checked_dcx64_pagefault(PhysPt address, uint16_t* dst) {
-	DYN_PAGEFAULT_CHECK({
-		return get_tlb_readhandler(address)->readw_checked(address, dst);
-	});
-}
-static bool mem_writed_checked_dcx64_pagefault(PhysPt address, Bitu val) {
-	DYN_PAGEFAULT_CHECK({
-		return get_tlb_writehandler(address)->writed_checked(address, (uint32_t)val);
-	});
-}
-static bool mem_writew_checked_dcx64_pagefault(PhysPt address, Bitu val) {
-	DYN_PAGEFAULT_CHECK({
-		return get_tlb_writehandler(address)->writew_checked(address, (uint16_t)val);
-	});
-}
-static bool mem_readb_checked_dcx64_pagefault(PhysPt address, uint8_t* dst) {
-	DYN_PAGEFAULT_CHECK({
-		return get_tlb_readhandler(address)->readb_checked(address, dst);
-	});
-}
-static bool mem_writeb_checked_dcx64_pagefault(PhysPt address, Bitu val) {
-	DYN_PAGEFAULT_CHECK({
-		return get_tlb_writehandler(address)->writeb_checked(address, (uint8_t)val);
-	});
-}
-
-static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=false) {
+static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=false,bool stack=false) {
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,dword?4u:2u,false);
+	const Bitu limit = dyn_limit_info(addr,dword?4u:2u,false,stack);
 	gen_protectflags();
 	GenReg *gensrc = FindDynReg(addr);
 	if (dword && release) gen_releasereg(addr);
 	GenReg *gendst = FindDynReg(dst,dword);
 	if (!dword && release) gen_releasereg(addr);
 	gensrc->notusable = true;
-	x64gen.regs[reg_args[0]]->notusable=true;
-	x64gen.regs[reg_args[1]]->notusable=true;
 	tmp = GetNextReg();
 	gensrc->notusable = false;
-	x64gen.regs[reg_args[0]]->notusable=false;
-	x64gen.regs[reg_args[1]]->notusable=false;
 	dyn_savestate(&callstate);
 
-	uint8_t *page_brk;
+	uint8_t *slow[4];
+	unsigned int slow_count = limit ? dyn_limit_fast(gensrc->index,tmp,limit,slow) : 0;
 	opcode(tmp).set64().setea(gensrc->index,-1,0,dword?3:1).Emit8(0x8D); // lea tmp, [dst+(dword?3:1)]
 	if (dword) {
 		opcode(4).set64().setimm(~0xFFF,4).setrm(tmp).Emit8(0x81); // and tmp, ~0xFFF
 		opcode(gensrc->index).set64().setrm(tmp).Emit8(0x39); // cmp tmp,src
-		page_brk=gen_create_branch(BR_NBE);
+		slow[slow_count++]=gen_create_branch(BR_NBE);
 	} else {
 		opcode(0,false).setimm(0xFFF,2).setrm(tmp).Emit8(0xF7); // test tmpw,0xFFF
-		page_brk=gen_create_branch(BR_Z);
+		slow[slow_count++]=gen_create_branch(BR_Z);
 	}
 
 	opcode(5).setrm(tmp).setimm(12,1).Emit8(0xC1); // shr tmpd,12
@@ -1386,17 +1451,8 @@ static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=fal
 	opcode(gendst->index,dword).setea(tmp,gensrc->index).Emit8(0x8B);
 	uint8_t* jmp_loc = gen_create_jump();
 
-	gen_fill_branch(page_brk);
-	gen_load_imm(tmp, (Bitu)(dword
-		?(void*)(use_dynamic_core_with_paging ? mem_unalignedreadd_checked_pagefault : mem_unalignedreadd_checked)
-		:(void*)(use_dynamic_core_with_paging ? mem_unalignedreadw_checked_pagefault : mem_unalignedreadw_checked)));
-	uint8_t* page_jmp = gen_create_short_jump();
-
 	gen_fill_branch(nomap);
-	gen_load_imm(tmp, (Bitu)(dword
-		?(void*)(use_dynamic_core_with_paging ? mem_readd_checked_dcx64_pagefault : mem_readd_checked_dcx64)
-		:(void*)(use_dynamic_core_with_paging ? mem_readw_checked_dcx64_pagefault : mem_readw_checked_dcx64)));
-	gen_fill_short_jump(page_jmp);
+	for (unsigned int i=0;i<slow_count;i++) gen_fill_branch(slow[i]);
 
 	if (gensrc->index != ARG0_REG) {
 		x64gen.regs[reg_args[0]]->Clear();
@@ -1405,9 +1461,8 @@ static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=fal
 	gendst->Clear();
 	x64gen.regs[reg_args[1]]->Clear();
 	gen_load_imm(ARG1_REG, (Bitu)dst->data);
-	gen_call_ptr(NULL, tmp);
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	if (use_dynamic_core_with_paging) dyn_access_call(dword ? (void*)&dyn_access_readd_pf : (void*)&dyn_access_readw_pf,limit);
+	else dyn_access_call(dword ? (void*)&dyn_access_readd : (void*)&dyn_access_readw,limit);
 	dyn_idle_slowread_mark();
 
 	dyn_synchstate(&callstate);
@@ -1419,7 +1474,7 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,1u,false);
+	const Bitu limit = dyn_limit_info(addr,1u,false,false);
 	gen_protectflags();
 	GenReg *gensrc = FindDynReg(addr);
 	GenReg *gendst = FindDynReg(dst);
@@ -1428,6 +1483,9 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	dyn_savestate(&callstate);
 
 	if (high && gendst->index>3) IllegalOption("dyn_read_byte");
+
+	uint8_t *slow[3];
+	const unsigned int slow_count = limit ? dyn_limit_fast(gensrc->index,tmp,limit,slow) : 0;
 
 	opcode(tmp).setrm(gensrc->index).Emit8(0x8B); // mov tmp, src
 	opcode(5).setrm(tmp).setimm(12,1).Emit8(0xC1); // shr tmp,12
@@ -1446,6 +1504,7 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	uint8_t* jmp_loc=gen_create_jump();
 
 	gen_fill_branch(nomap);
+	for (unsigned int i=0;i<slow_count;i++) gen_fill_branch(slow[i]);
 	if (gensrc->index != ARG0_REG) {
 		x64gen.regs[reg_args[0]]->Clear();
 		opcode(ARG0_REG).setrm(gensrc->index).Emit8(0x8B); // mov ARG0,src
@@ -1453,9 +1512,7 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	x64gen.regs[reg_args[1]]->Clear();
 	gen_load_imm(ARG1_REG, (Bitu)(high?((uint8_t*)dst->data)+1:dst->data));
 	gendst->Clear();
-	gen_call_ptr((void*)(use_dynamic_core_with_paging ? mem_readb_checked_dcx64_pagefault : mem_readb_checked_dcx64));
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	dyn_access_call(use_dynamic_core_with_paging ? (void*)&dyn_access_readb_pf : (void*)&dyn_access_readb,limit);
 	dyn_idle_slowread_mark();
 
 	dyn_synchstate(&callstate);
@@ -1496,35 +1553,62 @@ static bool dyn_codepage_write_inline(int addr,int val,int tmp,int tmp2,unsigned
 	return true;
 }
 
-static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=false) {
+/* The same as a shared routine for these registers, made when it is needed first: nearly every write needs
+ * this code, few run it. The routine returns with the carry flag set when it has stored the value. */
+static bool dyn_codepage_write_shared(int addr,int val,int tmp,int tmp2,unsigned int size,bool high,uint8_t** done) {
+	static std::unordered_map<uint32_t,uint8_t*> routines;
+	static Bitu used=0;
+
+	const uint32_t key=(uint32_t)(addr | (val<<4) | (tmp<<8) | (tmp2<<12)) | (size<<16) | (high?0x80000u:0u);
+	uint8_t* &routine=routines[key];
+	if (!routine) {
+		if (used+128 > CACHE_SHARED) return dyn_codepage_write_inline(addr,val,tmp,tmp2,size,high,done);
+		uint8_t* const pos=cache.pos;
+		uint8_t* const start=cache.pos=cache_code_shared+used;
+		uint8_t* stored=nullptr;
+		if (!dyn_codepage_write_inline(addr,val,tmp,tmp2,size,high,&stored)) {
+			cache.pos=pos;
+			return false;
+		}
+		cache_addw(0xc3f8);			// clc; ret
+		gen_fill_jump(stored);
+		cache_addw(0xc3f9);			// stc; ret
+		used+=((Bitu)(cache.pos-start)+15u)&~(Bitu)15u;
+		cache.pos=pos;
+		routine=start;
+	}
+	cache_addb(0xe8);				// call routine
+	cache_addd((uint32_t)(routine-(cache.pos+4)));
+	*done=gen_create_branch_long(BR_B);
+	return true;
+}
+
+static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=false,bool stack=false) {
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,dword?4u:2u,true);
+	const Bitu limit = dyn_limit_info(addr,dword?4u:2u,true,stack);
 	gen_protectflags();
 	GenReg *gendst = FindDynReg(addr);
 	GenReg *genval = FindDynReg(val);
-	x64gen.regs[reg_args[0]]->notusable=true;
-	x64gen.regs[reg_args[1]]->notusable=true;
 	tmp = GetNextReg();
 	GenReg* gentmp = dyn_genreg_of_index(tmp);
 	gentmp->notusable=true;
 	const uint8_t tmp2 = GetNextReg();
 	gentmp->notusable=false;
-	x64gen.regs[reg_args[0]]->notusable=false;
-	x64gen.regs[reg_args[1]]->notusable=false;
 	if (release) gen_releasereg(addr);
 	dyn_savestate(&callstate);
 
-	uint8_t *page_brk;
+	uint8_t *slow[4];
+	unsigned int slow_count = limit ? dyn_limit_fast(gendst->index,tmp,limit,slow) : 0;
 	opcode(tmp).set64().setea(gendst->index,-1,0,dword?3:1).Emit8(0x8D); // lea tmp, [dst+(dword?3:1)]
 	if (dword) {
 		opcode(4).set64().setimm(~0xFFF,4).setrm(tmp).Emit8(0x81); // and tmp, ~0xFFF
 		opcode(gendst->index).set64().setrm(tmp).Emit8(0x39); // cmp tmp,dst
-		page_brk=gen_create_branch(BR_NBE);
+		slow[slow_count++]=gen_create_branch(BR_NBE);
 	} else {
 		opcode(0,false).setimm(0xFFF,2).setrm(tmp).Emit8(0xF7); // test tmpw,0xFFF
-		page_brk=gen_create_branch(BR_Z);
+		slow[slow_count++]=gen_create_branch(BR_Z);
 	}
 
 	opcode(5).setrm(tmp).setimm(12,1).Emit8(0xC1); // shr tmpd,12
@@ -1536,37 +1620,30 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 	opcode(genval->index,dword).setea(tmp,gendst->index).Emit8(0x89);
 	uint8_t* jmp_loc = gen_create_jump();
 
-	gen_fill_branch(page_brk);
-	gen_load_imm(tmp, (Bitu)(dword
-		?(void*)(use_dynamic_core_with_paging ? mem_unalignedwrited_checked_pagefault : mem_unalignedwrited_checked)
-		:(void*)(use_dynamic_core_with_paging ? mem_unalignedwritew_checked_pagefault : mem_unalignedwritew_checked)));
-	uint8_t* page_jmp = gen_create_short_jump();
+	for (unsigned int i=0;i<slow_count;i++) gen_fill_branch(slow[i]);
+	uint8_t* slow_jmp = gen_create_short_jump();
 	gen_fill_branch(nomap);
 	uint8_t* cp_done=nullptr;
-	dyn_codepage_write_inline(gendst->index,genval->index,tmp,tmp2,dword?4u:2u,false,&cp_done);
-	gen_load_imm(tmp, (Bitu)(dword
-		?(void*)(use_dynamic_core_with_paging ? mem_writed_checked_dcx64_pagefault : mem_writed_checked_dcx64)
-		:(void*)(use_dynamic_core_with_paging ? mem_writew_checked_dcx64_pagefault : mem_writew_checked_dcx64)));
-	gen_fill_short_jump(page_jmp);
+	dyn_codepage_write_shared(gendst->index,genval->index,tmp,tmp2,dword?4u:2u,false,&cp_done);
+	gen_fill_short_jump(slow_jmp);
 
 	if (gendst->index != ARG0_REG) {
 		x64gen.regs[reg_args[0]]->Clear();
 		opcode(ARG0_REG).setrm(gendst->index).Emit8(0x8B);
 	}
 	gen_load_arg_reg(1, val, dword ? "d":"w");
-	gen_call_ptr(NULL, tmp);
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	if (use_dynamic_core_with_paging) dyn_access_call(dword ? (void*)&dyn_access_writed_pf : (void*)&dyn_access_writew_pf,limit);
+	else dyn_access_call(dword ? (void*)&dyn_access_writed : (void*)&dyn_access_writew,limit);
 	dyn_synchstate(&callstate);
 	gen_fill_jump(jmp_loc);
-	if (cp_done) gen_fill_jump(cp_done);
+	if (cp_done) gen_fill_branch_long(cp_done);
 }
 
 static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=false) {
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,1u,true);
+	const Bitu limit = dyn_limit_info(addr,1u,true,false);
 	gen_protectflags();
 	GenReg *gendst = FindDynReg(addr);
 	GenReg *genval = FindDynReg(val);
@@ -1579,6 +1656,9 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	dyn_savestate(&callstate);
 
 	if (genval->index>3) IllegalOption("dyn_write_byte");
+
+	uint8_t *slow[3];
+	const unsigned int slow_count = limit ? dyn_limit_fast(gendst->index,tmp,limit,slow) : 0;
 
 	opcode(tmp).setrm(gendst->index).Emit8(0x8B); // mov tmpd, dst
 	opcode(5).setrm(tmp).setimm(12,1).Emit8(0xC1); // shr tmpd,12
@@ -1596,22 +1676,26 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	opcode(genval->index,true,high?4:0).setea(tmp,dst).Emit8(0x88);
 
 	uint8_t* jmp_loc=gen_create_jump();	// long: the inline code page write follows
+	uint8_t* slow_jmp=nullptr;
+	if (slow_count) {
+		for (unsigned int i=0;i<slow_count;i++) gen_fill_branch(slow[i]);
+		slow_jmp=gen_create_short_jump();
+	}
 	gen_fill_branch(nomap);
 	uint8_t* cp_done=nullptr;
-	dyn_codepage_write_inline(gendst->index,genval->index,tmp,tmp2,1u,high,&cp_done);
+	dyn_codepage_write_shared(gendst->index,genval->index,tmp,tmp2,1u,high,&cp_done);
+	if (slow_jmp) gen_fill_short_jump(slow_jmp);
 
 	if (gendst->index != ARG0_REG) {
 		x64gen.regs[reg_args[0]]->Clear();
 		opcode(ARG0_REG).setrm(gendst->index).Emit8(0x8B); // mov ARG0,dst
 	}
 	gen_load_arg_reg(1, val, high ? "h":"l");
-	gen_call_ptr((void*)(use_dynamic_core_with_paging ? mem_writeb_checked_dcx64_pagefault : mem_writeb_checked_dcx64));
-	if (use_dynamic_core_with_paging) dyn_check_pagefault();
-	dyn_check_bool_exception_al();
+	dyn_access_call(use_dynamic_core_with_paging ? (void*)&dyn_access_writeb_pf : (void*)&dyn_access_writeb,limit);
 
 	dyn_synchstate(&callstate);
 	gen_fill_jump(jmp_loc);
-	if (cp_done) gen_fill_jump(cp_done);
+	if (cp_done) gen_fill_branch_long(cp_done);
 }
 
 #endif
@@ -1645,11 +1729,7 @@ static bool dyn_stack_limit_faults(const LinearPt lin,const uint32_t size) {
 		bad = last > (uint64_t)lim && lim != 0xFFFFFFFFu;
 	return bad && CPU_PrepareException(EXCEPTION_SS,0);
 }
-#if defined(DYN_INLINE_STACK_ACCESS)
-static bool dyn_stack_limit_slow(PhysPt lin,Bitu size) {
-	return dyn_stack_limit_faults((LinearPt)lin,(uint32_t)size);
-}
-#else
+#if !defined(DYN_INLINE_STACK_ACCESS)
 static bool dyn_stack_writew(const LinearPt address,const uint16_t val) {
 	if (dyn_stack_limit_faults(address,2u)) return true;
 	return mem_writew_checked(address,val);
@@ -1744,8 +1824,7 @@ static void dyn_push(DynReg * dynreg) {
 	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
 #if defined(DYN_INLINE_STACK_ACCESS)
 	/* inline limit check and TLB fast path; the slow paths raise the same faults as the helpers */
-	dyn_stack_limit_check(DREG(STACK),decode.big_op?4u:2u,true);
-	dyn_write_word(DREG(STACK),dynreg,decode.big_op,true);
+	dyn_write_word(DREG(STACK),dynreg,decode.big_op,true,true);
 #else
 	if (decode.big_op) {
 		dyn_call_function_pagefault_check((void *)&dyn_stack_writed,"%Drd%Dd",DREG(STACK),dynreg);
@@ -1764,8 +1843,7 @@ static void dyn_push(DynReg * dynreg) {
  * when the read succeeds */
 static void dyn_stack_read(DynReg * dynreg) {
 #if defined(DYN_INLINE_STACK_ACCESS)
-	dyn_stack_limit_check(DREG(STACK),decode.big_op?4u:2u,false);
-	dyn_read_word(DREG(STACK),dynreg,decode.big_op,true);
+	dyn_read_word(DREG(STACK),dynreg,decode.big_op,true,true);
 #else
 	if (decode.big_op) {
 		dyn_call_function_pagefault_check((void *)&dyn_stack_readd,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
@@ -1847,9 +1925,10 @@ static void dyn_fpu_last_operand(const unsigned int esc) {
 	gen_save_host(&fpu_last.ea,DREG(EA),4);
 }
 
-/* the ModR/M byte of an x87 instruction */
+/* the ModR/M byte of an x87 instruction, and the exception that is pending if the instruction waits for it */
 static void dyn_fpu_get_modrm(const unsigned int esc) {
 	dyn_get_modrm();
+	if (FPU_Waits(esc,decode.modrm.val)) dyn_fpu_wait();
 	if (decode.modrm.val >= 0xc0) dyn_fpu_last_instruction(esc);
 }
 
@@ -2162,8 +2241,7 @@ static void dyn_mov_ebib(void) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea();
 		gen_call_write(DREG(EA),decode_fetchb(),1);
-		if (use_dynamic_core_with_paging) dyn_check_pagefault();
-		dyn_check_bool_exception_al();
+		dyn_check_mem_exception_al();
 	} else {
 		gen_dop_byte_imm(DOP_MOV,&DynRegs[decode.modrm.rm&3],decode.modrm.rm&4,decode_fetchb());
 	}
@@ -2323,8 +2401,7 @@ static void dyn_mov_eviv(void) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea();
 		gen_call_write(DREG(EA),decode.big_op ? decode_fetchd() : decode_fetchw(),decode.big_op?4:2);
-		if (use_dynamic_core_with_paging) dyn_check_pagefault();
-		dyn_check_bool_exception_al();
+		dyn_check_mem_exception_al();
 	} else {
 		gen_dop_word_imm(DOP_MOV,decode.big_op,&DynRegs[decode.modrm.rm],decode.big_op ? decode_fetchd() : decode_fetchw());
 	}
@@ -2356,6 +2433,20 @@ static void dyn_mov_ev_gw(bool sign) {
 	} else {
 		gen_extend_word(sign,rm_reg,&DynRegs[decode.modrm.rm]);
 	}
+}
+
+/* CMOVcc Gv,Ev: a memory operand is read, and can fault, whatever the condition is */
+static void dyn_cmov_gvev(BranchTypes btype) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.rm];
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_word_release(DREG(EA),DREG(TMPW),decode.big_op);
+		src=DREG(TMPW);
+	}
+	gen_needflags();
+	gen_cmov_word(btype,decode.big_op,&DynRegs[decode.modrm.reg],src);
+	if (decode.modrm.mod<3) gen_releasereg(DREG(TMPW));
 }
 
 static void dyn_cmpxchg_evgv(void) {
@@ -2394,6 +2485,97 @@ static void dyn_cmpxchg_evgv(void) {
 	gen_releasereg(DREG(TMPW));
 	gen_dop_word(DOP_MOV,decode.big_op,&DynRegs[decode.modrm.rm],DREG(TMPB));
 	gen_releasereg(DREG(TMPB));
+}
+
+static void dyn_cmpxchg_ebgb(void) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.reg&3];const uint8_t src_i=decode.modrm.reg&4;
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_byte(DREG(EA),DREG(TMPB),false);
+		// the flags change after the write
+		gen_protectflags();
+		// TMPW keeps the old value
+		gen_dop_word(DOP_MOV,true,DREG(TMPW),DREG(TMPB));
+		// all registers of the conditional MOV are loaded before the branch
+		gen_preloadreg(src);
+		gen_dop_byte(DOP_CMP,DREG(EAX),0,DREG(TMPB),0);
+		uint8_t * branch=gen_create_branch(BR_NZ);
+		gen_dop_byte(DOP_MOV,DREG(TMPB),0,src,src_i);
+		gen_fill_branch(branch);
+		dyn_write_byte_release(DREG(EA),DREG(TMPB),false);
+		gen_dop_word(DOP_MOV,true,DREG(TMPB),DREG(TMPW));
+		gen_releasereg(DREG(TMPW));
+		gen_discardflags();
+		gen_dop_byte(DOP_CMP,DREG(EAX),0,DREG(TMPB),0);
+		gen_dop_byte(DOP_MOV,DREG(EAX),0,DREG(TMPB),0);
+	} else {
+		DynReg * dst=&DynRegs[decode.modrm.rm&3];const uint8_t dst_i=decode.modrm.rm&4;
+		gen_discardflags();
+		gen_dop_byte(DOP_MOV,DREG(TMPB),0,dst,dst_i);
+		gen_preloadreg(src);
+		// at most four registers, as many as can hold bytes: all stay loaded
+		gen_dop_byte(DOP_CMP,DREG(EAX),0,DREG(TMPB),0);
+		uint8_t * branch=gen_create_branch(BR_NZ);
+		gen_dop_byte(DOP_MOV,dst,dst_i,src,src_i);
+		gen_fill_branch(branch);
+		// AL as the destination was equal and has the new value
+		if (decode.modrm.rm!=G_EAX) gen_dop_byte(DOP_MOV,DREG(EAX),0,DREG(TMPB),0);
+	}
+	gen_releasereg(DREG(TMPB));
+}
+
+static void dyn_xadd_ebgb(void) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.reg&3];const uint8_t src_i=decode.modrm.reg&4;
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_byte(DREG(EA),DREG(TMPB),false);
+		// the flags and the register change after the write. TMPW keeps the old value
+		gen_protectflags();
+		gen_dop_word(DOP_MOV,true,DREG(TMPW),DREG(TMPB));
+		gen_dop_byte(DOP_ADD,DREG(TMPB),0,src,src_i);
+		dyn_write_byte_release(DREG(EA),DREG(TMPB),false);
+		gen_dop_word(DOP_MOV,true,DREG(TMPB),DREG(TMPW));
+		gen_releasereg(DREG(TMPW));
+		gen_discardflags();
+		gen_dop_byte(DOP_ADD,src,src_i,DREG(TMPB),0);
+		gen_dop_byte(DOP_MOV,src,src_i,DREG(TMPB),0);
+	} else {
+		DynReg * dst=&DynRegs[decode.modrm.rm&3];const uint8_t dst_i=decode.modrm.rm&4;
+		gen_discardflags();
+		gen_dop_byte(DOP_MOV,DREG(TMPB),0,dst,dst_i);
+		gen_dop_byte(DOP_ADD,DREG(TMPB),0,src,src_i);
+		gen_dop_byte(DOP_MOV,src,src_i,dst,dst_i);
+		gen_dop_byte(DOP_MOV,dst,dst_i,DREG(TMPB),0);
+	}
+	gen_releasereg(DREG(TMPB));
+}
+
+static void dyn_xadd_evgv(void) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.reg];
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_word(DREG(EA),DREG(TMPW),decode.big_op);
+		// the flags and the register change after the write
+		gen_protectflags();
+		gen_dop_word(DOP_MOV,decode.big_op,DREG(TMPB),DREG(TMPW));
+		gen_dop_word(DOP_ADD,decode.big_op,DREG(TMPB),src);
+		dyn_write_word_release(DREG(EA),DREG(TMPB),decode.big_op);
+		gen_releasereg(DREG(TMPB));
+		gen_discardflags();
+		gen_dop_word(DOP_ADD,decode.big_op,src,DREG(TMPW));
+		gen_dop_word(DOP_MOV,decode.big_op,src,DREG(TMPW));
+	} else {
+		DynReg * dst=&DynRegs[decode.modrm.rm];
+		gen_discardflags();
+		gen_dop_word(DOP_MOV,decode.big_op,DREG(TMPW),dst);
+		gen_dop_word(DOP_ADD,decode.big_op,DREG(TMPW),src);
+		gen_dop_word(DOP_MOV,decode.big_op,src,dst);
+		gen_dop_word(DOP_MOV,decode.big_op,dst,DREG(TMPW));
+	}
+	gen_releasereg(DREG(TMPW));
 }
 
 static void dyn_dshift_ev_gv(bool left,bool immediate) {
@@ -3323,10 +3505,10 @@ static void dyn_larlsl(bool islar) {
 /* FPU escape code (0-7) with a memory operand: check the whole operand right after dyn_fill_ea,
  * before any host FPU instruction (a store pops or reinitializes the host FPU before the memory
  * access), so a fault leaves the FPU state unchanged; the accesses after it are not checked again.
- * Size by FPU_EAOperandSize (fpu.h), as in the normal core. FISTTP is not translated. */
+ * Size by FPU_EAOperandSize (fpu.h), as in the normal core. */
 static void dyn_fpu_ea_limit_check(const unsigned int code) {
 	bool write;
-	const uint32_t size=FPU_EAOperandSize(code,decode.modrm.reg,!decode.big_op,false,write);
+	const uint32_t size=FPU_EAOperandSize(code,decode.modrm.reg,!decode.big_op,CPU_HasFISTTP(),write);
 #if C_TARGETCPU == X86_64
 	if (size) dyn_seglimit_check(DREG(EA),size,write);
 #else
@@ -3362,8 +3544,107 @@ static void dyn_fpu_ea_limit_check(const unsigned int code) {
 #define dyn_mmx_check()                                                   \
 	do {                                                                   \
 		dyn_mmx_pre_instruction();                                       \
+		dyn_fpu_wait();                                                  \
 		if ((dyn_dh_fpu.dh_fpu_enabled) && (!fpu_used)) dh_fpu_startup(); \
 	} while (0)
+#endif
+
+#if C_FPU
+#include "media_insn.h"
+
+/* The operand address is the first parameter: DREG(EA) is gone if its register is loaded with another one */
+static bool dyn_media_load(PhysPt ea,uint32_t insn) {
+	return CPU_MediaInsn(insn,ea);
+}
+
+/* If a store of an MMX or SSE register changed the code of the block it is in, the rest of the block is out
+ * of date: leave it, the normal core does the store once more and goes on from there. Every
+ * block sets cache.block.running when it is entered. */
+static bool dyn_media_store(PhysPt ea,uint32_t insn) {
+	if (CPU_MediaInsn(insn,ea)) return true;
+	if (GCC_LIKELY(cache.block.running->page.handler!=nullptr)) return false;
+	cpu.exception.which=SMC_CURRENT_BLOCK;
+	return true;
+}
+
+#ifdef X86_DYNFPU_DH_ENABLED
+static void dh_fpu_copy_to_common();
+static void dh_fpu_copy_from_common();
+
+/* The same for instructions that use the MMX registers while those are in the host FPU: they go to the
+ * common FPU and back. The host FPU has the ones of the host then, translated code loads them again. */
+static bool dyn_media_dh(PhysPt ea,uint32_t insn) {
+	if (dyn_dh_fpu.state_used) gen_dh_fpu_save();
+	if (dyn_dh_fpu.state_dirty) dh_fpu_copy_to_common();
+	struct Back { ~Back() { dh_fpu_copy_from_common(); } } back; (void)back;	// after a page fault too
+	return dyn_media_store(ea,insn);
+}
+
+/* and for those that only use them without SSE2: rare, for the normal core */
+static bool dyn_media_sse2(PhysPt ea,uint32_t insn) {
+	if (CPU_SSE2()) return dyn_media_store(ea,insn);
+	cpu.exception.which=SMC_CURRENT_BLOCK;
+	return true;
+}
+#endif
+
+/* MMX, 3DNow! and SSE instructions, 0F op: a call of CPU_MediaInsn, which has the checks (CPU type, CR0, CR4,
+ * segment limit, alignment) and raises the exceptions. False if they are left to the normal core.
+ * host_fpu: this block has the FPU registers in the host FPU, false if they are not there any more. */
+static bool dyn_media(uint8_t op,bool & host_fpu) {
+	if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) return false;
+	// two prefixes that select an instruction: only the normal core knows which one was the last
+	const bool prefix66=(decode.big_op!=cpu.code.big);
+	if (prefix66 && decode.rep!=REP_NONE) return false;
+	MediaDecoded in;
+	in.prefix=prefix66 ? MP_66 : (decode.rep==REP_NZ) ? MP_F2 : (decode.rep==REP_Z) ? MP_F3 : MP_NONE;
+	in.first=in.op=op;
+	if (op==0x38 || op==0x3a) {
+		if (!CPU_HasSSE4()) return false;
+		in.map=(op==0x38) ? MEDIA_MAP_0F38 : MEDIA_MAP_0F3A;
+		in.op=decode_fetchb();
+	}
+	uint8_t imm=0;
+	decode.modrm.val=0xc0;
+	decode.modrm.mod=3;
+	if (in.HasModRM()) {
+		dyn_get_modrm();
+		// FXSAVE, FXRSTOR and what came later: rare, and they use the whole FPU state
+		if (in.first==0xae && (decode.modrm.reg<2 || decode.modrm.reg==4)) return false;
+		if (decode.modrm.mod<3) dyn_fill_ea();
+		if (in.HasImm8()) imm=decode_fetchb();
+	}
+	const bool memory=(decode.modrm.mod<3);
+
+	void * func=(void*)&dyn_media_store;
+#ifdef X86_DYNFPU_DH_ENABLED
+	if (dyn_dh_fpu.dh_fpu_enabled) {
+		const MediaDecoded::MMXUse mmx=in.UsesMMX();
+		if (mmx==MediaDecoded::MEDIA_MMX_YES) {
+			func=(void*)&dyn_media_dh;
+			host_fpu=false;
+		}
+		else if (mmx==MediaDecoded::MEDIA_MMX_UNLESS_SSE2) func=(void*)&dyn_media_sse2;
+	}
+#endif
+	if (func==(void*)&dyn_media_store && !(memory && in.IsStore())) func=(void*)&dyn_media_load;
+
+	// the helper uses the general registers in cpu_regs
+	if (in.UsesGeneralRegs(!memory)) for (unsigned int i=G_EAX;i<=G_EDI;i++) gen_releasereg(&DynRegs[i]);
+	const bool flags=in.ChangesFlags();
+	gen_protectflags();
+	if (flags) dyn_flags_gen_to_host();
+
+	const uint32_t insn=MediaInsn(in.op,(uint8_t)decode.modrm.val,imm,in.map,in.prefix,decode.big_op,memory && decode.ea_check ? decode.ea_seg : 7u);
+	decode.ea_check=false;
+	if (memory) {
+		dyn_call_function_pagefault_check(func,"%Drd%Id",DREG(EA),insn);
+	}
+	else gen_call_function(func,"%Id%Id",0u,insn);
+	dyn_check_bool_exception_al();
+	if (flags) dyn_flags_host_to_gen();
+	return true;
+}
 #endif
 
 #include "lock.h"
@@ -3498,13 +3779,25 @@ restart_prefix:
 			/* LSL */
 			case 0x03: dyn_larlsl(false);break;
 			/* hinting NOPs */
-			case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
+			case 0x18:case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
 				dyn_get_modrm();	/* NOP Ev: decode the operand bytes, access nothing */
 				if (decode.modrm.mod<3) {
 					dyn_fill_ea(false);
 					gen_releasereg(DREG(EA));
 				}
+				break;
+			/* CMOVcc */
+			case 0x40:case 0x41:case 0x42:case 0x43:case 0x44:case 0x45:case 0x46:case 0x47:
+			case 0x48:case 0x49:case 0x4a:case 0x4b:case 0x4c:case 0x4d:case 0x4e:case 0x4f:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
+				dyn_cmov_gvev((BranchTypes)(dual_code&0xf));
+				break;
+			/* BSWAP: with a 16-bit operand the register becomes 0, as in the normal core */
+			case 0xc8:case 0xc9:case 0xca:case 0xcb:case 0xcc:case 0xcd:case 0xce:case 0xcf:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				if (decode.big_op) gen_bswap(&DynRegs[dual_code&7]);
+				else gen_dop_word_imm(DOP_MOV,false,&DynRegs[dual_code&7],0);
 				break;
 			/* Short conditional jumps */
 			case 0x80:case 0x81:case 0x82:case 0x83:case 0x84:case 0x85:case 0x86:case 0x87:	
@@ -3541,9 +3834,19 @@ restart_prefix:
 			/* Imul Ev,Gv */
 			case 0xaf:dyn_imul_gvev(0);break;
 			/* CMPXCHG */
-			case 0xb1:
+			case 0xb0:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				dyn_cmpxchg_ebgb();break;
+			case 0xb1:
+				if (CPU_ArchitectureType<(decode.big_op ? CPU_ARCHTYPE_486NEW : CPU_ARCHTYPE_486OLD)) goto illegalopcode;
 				dyn_cmpxchg_evgv();break;
+			/* XADD */
+			case 0xc0:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				dyn_xadd_ebgb();break;
+			case 0xc1:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				dyn_xadd_evgv();break;
 			/* LFS,LGS */
 			case 0xb4:
 				dyn_get_modrm();
@@ -3576,12 +3879,12 @@ restart_prefix:
 			case 0xed:case 0xef:case 0xf1:case 0xf2:case 0xf3:case 0xf5:
 			case 0xf8:case 0xf9:case 0xfa:case 0xfc:case 0xfd:case 0xfe:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_op(dual_code); break;
 			/* SHIFT mm, imm8*/
 			case 0x71:case 0x72:case 0x73:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				/* register operand with /2, /4 (not 0F 73) or /6 only. The rest is #UD and must not
 				 * reach the host CPU (SIGILL): the normal core raises it */
 				dyn_get_modrm();
@@ -3591,22 +3894,22 @@ restart_prefix:
 			/* MOVD mm, r/m32 */
 			case 0x6e:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movd_pqed(); break;
 			/* MOVQ mm, mm/m64 */
 			case 0x6f:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movq_pqqq(); break;
 			/* MOVD r/m32, mm */
 			case 0x7e:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movd_edpq(); break;
 			/* MOVQ mm/m64, mm */
 			case 0x7f:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movq_qqpq(); break;
 			/* PREFETCH, PREFETCHW (AMD): decode the operand bytes, access nothing */
 			case 0x0d:
@@ -3618,7 +3921,8 @@ restart_prefix:
 				break;
 			/* 3DNow! mm, mm/m64 */
 			case 0x0f: {
-				if (!CPU_Has3DNow() || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;
+				if (!CPU_Has3DNow()) goto illegalopcode;
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;
 				const int suffix = dyn_3dnow_suffix();
 				if (suffix < 0 || !AMD3DNow_Valid((uint8_t)suffix)) goto illegalopcode;
 				dyn_mmx_check(); dyn_mmx_3dnow(); break;
@@ -3626,11 +3930,46 @@ restart_prefix:
 			/* FEMMS */
 			case 0x0e:
 				if (!CPU_Has3DNow()) goto illegalopcode;
+				if (!dyn_dh_fpu.dh_fpu_enabled) goto media;
 				dyn_mmx_check(); dyn_mmx_emms(); break;
 			/* EMMS */
 			case 0x77:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
+				if (!dyn_dh_fpu.dh_fpu_enabled) goto media;
 				dyn_mmx_check(); dyn_mmx_emms(); break;
+#endif
+
+#if C_FPU
+			/* SSE, and MMX that is not translated above. Not MASKMOVQ (F7), which writes to EDI */
+			case 0x10:case 0x11:case 0x12:case 0x13:case 0x14:case 0x15:case 0x16:case 0x17:
+			case 0x28:case 0x29:case 0x2a:case 0x2b:case 0x2c:case 0x2d:case 0x2e:case 0x2f:
+			case 0x38:case 0x3a:
+			case 0x50:case 0x51:case 0x52:case 0x53:case 0x54:case 0x55:case 0x56:case 0x57:
+			case 0x58:case 0x59:case 0x5a:case 0x5b:case 0x5c:case 0x5d:case 0x5e:case 0x5f:
+			case 0x6c:case 0x6d:case 0x70:case 0x7c:case 0x7d:
+			case 0xae:case 0xb8:case 0xc2:case 0xc3:case 0xc4:case 0xc5:case 0xc6:
+			case 0xd0:case 0xd4:case 0xd6:case 0xd7:case 0xda:case 0xde:case 0xe0:case 0xe3:
+			case 0xe4:case 0xe6:case 0xe7:case 0xea:case 0xee:case 0xf0:case 0xf4:case 0xf6:case 0xfb:
+#if defined(X86_DYNREC_MMX_ENABLED) && defined(X86_DYNFPU_DH_ENABLED)
+#if C_TARGETCPU == X86_64
+				if (dyn_dh_fpu.dh_fpu_enabled && decode.rep == REP_NONE && decode.big_op == cpu.code.big && dyn_mmx_sse_translated(dual_code)) {
+					dyn_mmx_check(); dyn_mmx_sse(dual_code); break;
+				}
+#endif
+			media:
+			{
+				bool host_fpu=fpu_used;
+				if (!dyn_media((uint8_t)dual_code,host_fpu)) goto illegalopcode;
+				fpu_used=host_fpu;
+				break;
+			}
+#else
+			{
+				bool host_fpu=false;
+				if (!dyn_media((uint8_t)dual_code,host_fpu)) goto illegalopcode;
+				break;
+			}
+#endif
 #endif
 
 			default:
@@ -3973,6 +4312,7 @@ restart_prefix:
 				dyn_fpu_esc1();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(1);
 			break;
 		case 0xda:
 			if (!enable_fpu) goto let_normal_core_handle_it;
@@ -4009,6 +4349,7 @@ restart_prefix:
 				dyn_fpu_esc3();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(3);
 			break;
 		case 0xdc:
 			if (!enable_fpu) goto let_normal_core_handle_it;
@@ -4043,6 +4384,7 @@ restart_prefix:
 				dyn_fpu_esc5();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(5);
 			break;
 		case 0xde:
 			if (!enable_fpu) goto let_normal_core_handle_it;
@@ -4078,6 +4420,7 @@ restart_prefix:
 				dyn_fpu_esc7();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(7);
 			break;
 #endif
 		//Loops

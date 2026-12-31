@@ -24,6 +24,13 @@ switch (inst.code.op) {
 		inst_op1_d=lf_resd=lf_var1d + lf_var2d;
 		lflags.type=inst.code.op;
 		break;
+	case O_XADDb:	case O_XADDw:	case O_XADDd:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+		lf_var1d=inst_op1_d;
+		lf_var2d=inst_op2_d;
+		inst_op1_d=lf_resd=lf_var1d + lf_var2d;
+		lflags.type=(inst.code.op==O_XADDb) ? t_ADDb : (inst.code.op==O_XADDw) ? t_ADDw : t_ADDd;
+		break;
 	case t_CMPb:	case t_CMPw:	case t_CMPd:
 	case t_SUBb:	case t_SUBw:	case t_SUBd:
 		lf_var1d=inst_op1_d;
@@ -467,7 +474,15 @@ switch (inst.code.op) {
 			FillFlags();
 			if (CPU_LMSW(inst_op1_w)) RunException();
 			goto nextopcode;
-		case 7:		/* INVLPG */
+		case 7:		/* INVLPG, RDTSCP */
+			if (inst.rm==0xf9 && CPU_HasSSE4()) {
+				if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
+				const int64_t tsc=CPU_RDTSC();
+				reg_edx=(uint32_t)(tsc>>32);
+				reg_eax=(uint32_t)(tsc&0xffffffff);
+				reg_ecx=CPU_TSC_AUX();
+				goto nextopcode;
+			}
 			if (inst.rm>=0xc0 || CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 			FillFlags();
@@ -665,7 +680,9 @@ switch (inst.code.op) {
 #undef FULL_CMPXCHG
 	case O_FPU:
 #if C_FPU
+		if (!enable_fpu) goto nextopcode;	/* no coprocessor: nothing answers */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(inst.code.save,inst.rm)) goto illegalopcode;
+		if (FPU_Waits(inst.code.save,inst.rm) && FPU_NumericException()) RunException();
 		if (inst.rm<0xc0) Core_FPUSegLimitCheck(inst.rm_seg,inst.code.save,(uint8_t)inst.rm,inst.rm_eaa,inst.code.extra!=0);
 		switch (((inst.rm>=0xc0) << 3) | inst.code.save) {
 		case 0x00:	FPU_ESC0_EA(inst.rm,inst.rm_eaa);break;
@@ -690,7 +707,6 @@ switch (inst.code.op) {
 			FPU_RecordInstruction(inst.code.save, inst.rm);
 			if (inst.rm < 0xc0) FPU_RecordOperand((SegNames)inst.rm_seg, inst.rm_eaa);
 		}
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);
 		goto nextopcode;
 #else
 		LOG(LOG_CPU,LOG_ERROR)("Unhandled FPU ESCAPE %d",inst.code.save);

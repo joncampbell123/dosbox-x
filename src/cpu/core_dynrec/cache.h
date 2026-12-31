@@ -87,8 +87,12 @@ static struct {
 	CodePageHandlerDynRec * free_pages;		// pointer to the free list
 	CodePageHandlerDynRec * used_pages;		// pointer to the list of used pages
 	CodePageHandlerDynRec * last_page;		// the last used page
-	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES
+	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES*cache_factor
 } cache;
+
+// set when a block is thrown away, 0 when the translated code is entered: a store that finds it set
+// may have changed the block it is in, and leaves the block
+static uint32_t cache_cleared=0;
 
 
 // cache memory pointers, to be malloc'd later
@@ -97,6 +101,7 @@ static uint8_t * cache_code=NULL;
 static uint8_t * cache_code_link_blocks=NULL;
 
 static CacheBlockDynRec * cache_blocks=NULL;
+static Bitu cache_factor=1;		// CACHE_TOTAL, CACHE_PAGES and CACHE_BLOCKS times this, set once by cache_init()
 static CacheBlockDynRec link_blocks[2];		// default linking (specially marked)
 
 void CacheBlockDynRec::Unlink(Bitu index) {
@@ -533,7 +538,7 @@ static CacheBlockDynRec * cache_getblock(void) {
 	CacheBlockDynRec * ret=cache.block.free;
 	if (ret) cache.block.free=ret->cache.next;
 	else {
-		if (cache.block.used>=CACHE_BLOCKS) E_Exit("Ran out of CacheBlocks");
+		if (cache.block.used>=CACHE_BLOCKS*cache_factor) E_Exit("Ran out of CacheBlocks");
 		ret=&cache_blocks[cache.block.used++];
 		ret->link[0].to=(CacheBlockDynRec *)1;
 		ret->link[1].to=(CacheBlockDynRec *)1;
@@ -543,6 +548,7 @@ static CacheBlockDynRec * cache_getblock(void) {
 }
 
 void CacheBlockDynRec::Clear(void) {
+	cache_cleared=1;
 	gen_dispatch_forget(this);
 	// check if this is not a cross page block
 	if (hash.index) for (Bitu ind=0;ind<2;ind++) {
@@ -655,7 +661,7 @@ static void cache_closeblock(void) {
 		}
 	}
 	// advance the active block pointer
-	if (!block->cache.next || (block->cache.next->cache.start>(cache_code_start_ptr + CACHE_TOTAL - CACHE_MAXSIZE))) {
+	if (!block->cache.next || (block->cache.next->cache.start>(cache_code_start_ptr + CACHE_TOTAL*cache_factor - CACHE_MAXSIZE))) {
 //		LOG_MSG("Cache full restarting");
 		cache.block.active=cache.block.first;
 	} else {
@@ -714,7 +720,7 @@ static bool cache_initialized = false;
 
 static void cache_ensure_allocation(void) {
 	if (cache_code_start_ptr==NULL) {
-        cache_dynamic_common_alloc(CACHE_TOTAL+CACHE_MAXSIZE); /* sets cache_code_start_ptr/cache_code */
+        cache_dynamic_common_alloc(CACHE_TOTAL*cache_factor+CACHE_MAXSIZE); /* sets cache_code_start_ptr/cache_code */
  
 		cache_code_link_blocks=cache_code;
 		cache_code+=PAGESIZE_TEMP;
@@ -741,7 +747,7 @@ static void cache_reset(void) {
 		cache.block.active=block;
 		block->cache.start=&cache_code[0];
 		block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);
-		block->cache.size=CACHE_TOTAL;
+		block->cache.size=CACHE_TOTAL*cache_factor;
 		block->cache.next=nullptr;								//Last block in the list
 
 		/* Setup the default blocks for block linkage returns */
@@ -769,8 +775,12 @@ static void cache_init(bool enable) {
 		if (cache_initialized) return;
 		cache_initialized = true;
 		if (cache_blocks == NULL) {
+			// the cache is allocated once, before the RAM: take the size from the settings (see Init_RAM())
+			const Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
+			const int64_t kb=(int64_t)section->Get_int("memsizekb")+(int64_t)section->Get_int("memsize")*1024;
+			if (kb > (int64_t)CACHE_LARGE_MEMORY*1024) cache_factor=CACHE_LARGE_FACTOR;
 			// zeroed, and not touched by the host until used
-			cache_blocks=(CacheBlockDynRec*)calloc(CACHE_BLOCKS,sizeof(CacheBlockDynRec));
+			cache_blocks=(CacheBlockDynRec*)calloc(CACHE_BLOCKS*cache_factor,sizeof(CacheBlockDynRec));
 			if (!cache_blocks) E_Exit("Allocating cache_blocks has failed");
 			cache.block.free=nullptr;
 			cache.block.used=0;
@@ -784,7 +794,7 @@ static void cache_init(bool enable) {
 			cache.block.active=block;
 			block->cache.start=&cache_code[0];
 			block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);
-			block->cache.size=CACHE_TOTAL;
+			block->cache.size=CACHE_TOTAL*cache_factor;
 			block->cache.next=nullptr;						// last block in the list
 		}
 		// setup the default blocks for block linkage returns

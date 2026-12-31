@@ -833,6 +833,9 @@ uint8_t POD_State_Find_DMA_Callback( Bitu addr )
 
 Bitu POD_State_Index_DMA_Callback( uint8_t index )
 {
+	/* ffh: the callback of a device that is not in the table. It registers the callback again when its own state is loaded. */
+	if( index >= sizeof(dma_state_callback_table) / sizeof(void *) ) return 0;
+
 	return (Bitu) dma_state_callback_table[index];
 }
 
@@ -962,6 +965,15 @@ namespace
 
 			// - pure data
 			WRITE_POD( &ems_board_mapping, ems_board_mapping );
+
+			// - the rest of the mode of the channels, last because older states do not have it
+			for( int lcv=0; lcv<8; lcv++ ) {
+				DmaChannel *chan = DmaControllers[lcv/4] ? DmaControllers[lcv/4]->GetChannel(lcv&3) : NULL;
+				uint8_t mode[2] = { 0, 0 };
+
+				if( chan ) { mode[0] = chan->transfer_mode; mode[1] = chan->page_bank_increment_wraparound; }
+				WRITE_POD( &mode, mode );
+			}
 		}
 
 		void setBytes(std::istream& stream) override
@@ -983,6 +995,19 @@ namespace
 
 			// - pure data
 			READ_POD( &ems_board_mapping, ems_board_mapping );
+
+			// - transfer mode (without it a channel does not transfer until the guest programs it again) and PC-98 bank mode
+			for( int lcv=0; lcv<8; lcv++ ) {
+				DmaChannel *chan = DmaControllers[lcv/4] ? DmaControllers[lcv/4]->GetChannel(lcv&3) : NULL;
+				uint8_t mode[2] = { 0, 0 };
+
+				READ_POD( &mode, mode );
+				if( !stream ) { // an older state
+					stream.clear();
+					break;
+				}
+				if( chan ) { chan->transfer_mode = mode[0]; chan->page_bank_increment_wraparound = mode[1]; }
+			}
 		}
 	} dummy;
 }

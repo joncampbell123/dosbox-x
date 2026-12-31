@@ -35,16 +35,27 @@
  * in 86Box: B89h is 0x0801, F8Ah is 0x0C02, 1388h-138Bh (the 8253) is 0x1000-0x1003.
  *
  * Not emulated: the NCR 5380 SCSI port (reads 0FFh), MIDI input, bass/treble and the
- * CD/line/mic/speaker mixer inputs, and moving the OPL along with a relocated base.
+ * CD/line/mic/speaker inputs of the output mixer, and moving the OPL along with a relocated base.
+ *
+ * Recording (F8Ah bit 4 clear, not in 86Box) puts what is on the input mixer into the buffer, each source with
+ * its level there: FM, the CD, the PC speaker, on the PAS 16 the Sound Blaster, and the "recording source" of
+ * [sblaster] as the line input or the microphone, whichever is louder.
+ *
+ * Direct mode (not in 86Box): with DMA off a program can write and read the samples at F88h, and in 16 bits the high
+ * byte at F89h, clocked by its own timer or by the sample interrupt. No documentation of F89h was found.
  */
 
 #include <math.h>
 #include <string.h>
+#include <deque>
 #include "dosbox.h"
 #include "inout.h"
 #include "logging.h"
 #include "mixer.h"
+#include "control.h"
 #include "dma.h"
+#include "mic_input.h"
+#include "pas.h"
 #include "pic.h"
 #include "timer.h"
 
@@ -52,10 +63,8 @@ void MIDI_RawOutByte(uint8_t data);
 void SB_PAS_SetCompat(bool enable, Bitu base, Bitu irq, Bitu dma);
 bool SB_PAS_IRQPending(void);
 
-enum { PAS_ORIGINAL = 1, PAS_PLUS = 2, PAS_16 = 3 };
-
 enum { INT_SAMP = 0x04, INT_PCM = 0x08, INT_MIDI = 0x10 };                 /* B89h/B8Bh */
-enum { PCM_MONO = 0x20, PCM_ENA = 0x40, PCM_DMA_ENA = 0x80 };             /* F8Ah */
+enum { PCM_OUTPUT = 0x10, PCM_MONO = 0x20, PCM_ENA = 0x40, PCM_DMA_ENA = 0x80 };             /* F8Ah */
 enum { SC2_16BIT = 0x04, SC2_12BIT = 0x08, SC2_MSBINV = 0x10 };           /* 8389h */
 enum { FILT_UNMUTE = 0x20, FILT_GATE0 = 0x40, FILT_GATE1 = 0x80 };        /* B8Ah */
 
@@ -76,11 +85,13 @@ enum {
 };
 
 enum { LMC1982_ISELECT = 0, LMC1982_BASS = 2, LMC1982_TREBLE = 3, LMC1982_VOL_L = 4, LMC1982_VOL_R = 5, LMC1982_MODE = 6 };
-enum { LMC835_MODE = 0, LMC835_FM_L = 1, LMC835_PCM_L = 6, LMC835_FM_R = 8, LMC835_PCM_R = 0x0d };
+enum { LMC835_MODE = 0, LMC835_FM_L = 1, LMC835_IMIXER_L = 2, LMC835_EXT_L = 3, LMC835_INT_L = 4, LMC835_MIC_L = 5, LMC835_PCM_L = 6, LMC835_SPK_L = 7, LMC835_FM_R = 8, LMC835_IMIXER_R = 9, LMC835_PCM_R = 0x0d };
 enum { IM_1982_ADDR = 0, IM_1982_DATA = 1, IM_835_ADDR = 2, IM_835_DATA = 3 };
 
 /* MV508 (PAS 16) register indices: bit 4 = mixer input, 20h = left, 40h = right */
 enum { MV_MASTER_L = 0x21, MV_MASTER_R = 0x41, MV_FM_L = 0x30, MV_FM_R = 0x50,
+       MV_IMIXER_L = 0x31, MV_IMIXER_R = 0x51,
+       MV_EXT_L = 0x32, MV_INT_L = 0x33, MV_MIC_L = 0x34, MV_SPK_L = 0x36, /* the right ones are 20h higher */
        MV_PCM_L = 0x35, MV_PCM_R = 0x55, MV_SB_L = 0x37, MV_SB_R = 0x57 };
 
 static const int pas_dmas[8]    = { 4, 1, 2, 3, 0, 5, 6, 7 };
@@ -103,26 +114,22 @@ static const uint16_t lmc1982_att_2db_6bit[64] = {
        20,    16,    13,    10,     8,     6,     5,     4,     3,     3,     3,     3,     3,     3,     3,     3,
         3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3
 };
-/* LMC835N: sparse, 7-bit code -> level for the 1 dB and the 0.5 dB step modes. The
- * 12 dB input cut is baked in, so the maximum boost is 0 dB (see 86Box). */
-static uint16_t lmc835_att_1db[128], lmc835_att_05db[128];
+/* LMC835N: a stereo equalizer that these cards use as a mixer. A band connects its source through a resistor to one of two
+ * points: with "boost" (bit 6 of the code) that is the input mixer, with "cut" the output mixer. Bits 5-0 select the
+ * resistor, from "flat" (not connected, no sound) to 12 dB. A band with a gain of n dB adds 10^(n/20)-1 times its signal.
+ * The loudest step is 1.0 here. */
+static float lmc835_level[2][64]; /* steps of 1 dB and of 0.5 dB */
 
 static void PAS_BuildLMC835Tables(void) {
-    static const struct { uint8_t code; uint16_t db1, db05; } t[] = {
-        {0x40, 8230, 8230}, {0x60, 9234, 8718}, {0x50,10362, 9234}, {0x48,11626, 9782},
-        {0x44,13044,10362}, {0x42,14636,10975}, {0x52,16422,11626}, {0x6a,18426,12315},
-        {0x56,20674,13044}, {0x41,23197,13817}, {0x69,26027,14636}, {0x6d,29204,15503},
-        {0x5d,29204,15503}, {0x6f,32767,16422}, {0x00, 2067, 4125}, {0x20, 2319, 4369},
-        {0x10, 2602, 4628}, {0x08, 2920, 4920}, {0x04, 3276, 5192}, {0x02, 3676, 5500},
-        {0x12, 4125, 5826}, {0x2a, 4628, 6172}, {0x16, 5192, 6537}, {0x01, 5826, 6925},
-        {0x29, 6537, 7335}, {0x2d, 7335, 7770}, {0x1d, 7335, 7770}, {0x2f, 8230, 8230}
-    };
-    memset(lmc835_att_1db, 0, sizeof(lmc835_att_1db));
-    memset(lmc835_att_05db, 0, sizeof(lmc835_att_05db));
-    for (const auto &e : t) {
-        lmc835_att_1db[e.code] = e.db1;
-        lmc835_att_05db[e.code] = e.db05;
+    /* the codes for 0 to 12 dB, from the datasheet. Media Vision's software has 1Dh for 11 dB. */
+    static const uint8_t code[13] = { 0x00, 0x20, 0x10, 0x08, 0x04, 0x02, 0x12, 0x2a, 0x16, 0x01, 0x29, 0x2d, 0x2f };
+    const double full = pow(10.0, 12 / 20.0) - 1.0;
+    memset(lmc835_level, 0, sizeof(lmc835_level));
+    for (unsigned int i = 0; i < 13; i++) {
+        lmc835_level[0][code[i]] = (float)((pow(10.0, i / 20.0) - 1.0) / full);
+        lmc835_level[1][code[i]] = (float)((pow(10.0, i / 40.0) - 1.0) / full);
     }
+    for (auto &l : lmc835_level) l[0x1d] = l[0x2d];
 }
 
 struct PasCounter {
@@ -152,6 +159,19 @@ struct PAS_State {
     uint16_t dma8_dat = 0;
     unsigned int ticks = 0;
     uint16_t pcm_l = 0, pcm_r = 0;
+    RecordingInput rec_in;
+
+    /* direct mode: samples through F88h/F89h instead of DMA */
+    struct DirectSample { double time; uint16_t l, r; };
+    std::deque<DirectSample> direct;     /* written, not played yet */
+    double direct_time = 0;              /* what is played next (PIC_FullIndex) */
+    uint16_t direct_l = 0, direct_r = 0; /* the last ones written */
+    int16_t direct_in[256][2] = {};      /* recording: the last input, up to direct_time */
+    uint8_t direct_in_pos = 0;
+    uint8_t direct_low = 0, direct_high = 0; /* of a 16-bit sample: written first, read last */
+    double direct_tick = 0;              /* the timer 0 period of the last acknowledged sample interrupt */
+
+    MixerTap tap_fm{"FM"}, tap_cd{"CDAUDIO"}, tap_spk{"SPKR"}, tap_sb{"SB"};
 
     PasCounter pit[3];
     pic_tickindex_t c0_start = 0;
@@ -174,6 +194,7 @@ struct PAS_State {
     /* MV508 (PAS 16): bank 0 output mix, bank 1 input mix, bank 2 volumes */
     uint8_t mv_index = 0;
     uint8_t mv_regs[3][128] = {};
+    bool mv_input[128] = {};   /* the source is on the input mix */
 
     bool use_mixer = true;
     float fm_scale = 1.0f;
@@ -202,6 +223,36 @@ static void PAS_Sync(void) {
 
 /* ---- mixer ------------------------------------------------------------------ */
 
+/* A source of the MV508 is either on the output mix or on the input mix, the last write to it decides. The input mix is
+ * a source of the output mix. MVSOUND.SYS has FM on the input mix. */
+static float PAS_MV508Level(unsigned int reg) {
+    const float level = mv508_att_2db_5bit[pas->mv_regs[pas->mv_input[reg] ? 1 : 0][reg] & 0x1f] / 32767.0f;
+    if (!pas->mv_input[reg]) return level;
+    return level * mv508_att_2db_5bit[pas->mv_regs[0][(reg & 0x40) ? MV_IMIXER_R : MV_IMIXER_L] & 0x1f] / 32767.0f;
+}
+
+/* What a source on the input mixer sounds like depends on the level of the input mixer too */
+static float PAS_LMC835Level(unsigned int reg) {
+    const bool right = reg >= LMC835_FM_R;
+    const float *t = lmc835_level[(pas->lmc835[LMC835_MODE] & (right ? 0x08 : 0x20)) ? 1 : 0];
+    const float level = t[pas->lmc835[reg] & 0x3f];
+    if (!(pas->lmc835[reg] & 0x40)) return level;
+    return level * t[pas->lmc835[right ? LMC835_IMIXER_R : LMC835_IMIXER_L] & 0x3f];
+}
+
+/* The level of a source on the input mixer, for the A/D converter: 0 if it is on the output mixer. mv and lmc are the
+ * registers for the left side. */
+static float PAS_InputLevel(unsigned int mv, unsigned int lmc, unsigned int side) {
+    if (!pas->use_mixer) return (mv == MV_SPK_L || mv == MV_SB_L) ? 0.0f : 1.0f;
+    if (pas->type == PAS_16) {
+        const unsigned int reg = mv + side * 0x20;
+        return pas->mv_input[reg] ? mv508_att_2db_5bit[pas->mv_regs[1][reg] & 0x1f] / 32767.0f : 0.0f;
+    }
+    if (lmc == 0) return 0.0f; /* the Sound Blaster has no input on the LMC835 */
+    const uint8_t v = pas->lmc835[lmc + side * 7];
+    return (v & 0x40) ? lmc835_level[(pas->lmc835[LMC835_MODE] & (side ? 0x08 : 0x20)) ? 1 : 0][v & 0x3f] : 0.0f;
+}
+
 static void PAS_ApplyMixer(void) {
     if (!pas->use_mixer) return;
 
@@ -209,12 +260,12 @@ static void PAS_ApplyMixer(void) {
     if (pas->type == PAS_16) {
         master_l = mv508_att_1db_6bit[pas->mv_regs[2][MV_MASTER_L] & 0x3f] / 32767.0f;
         master_r = mv508_att_1db_6bit[pas->mv_regs[2][MV_MASTER_R] & 0x3f] / 32767.0f;
-        pcm_l = mv508_att_2db_5bit[pas->mv_regs[0][MV_PCM_L] & 0x1f] / 32767.0f;
-        pcm_r = mv508_att_2db_5bit[pas->mv_regs[0][MV_PCM_R] & 0x1f] / 32767.0f;
-        fm_l  = mv508_att_2db_5bit[pas->mv_regs[0][MV_FM_L] & 0x1f] / 32767.0f;
-        fm_r  = mv508_att_2db_5bit[pas->mv_regs[0][MV_FM_R] & 0x1f] / 32767.0f;
-        sb_l  = mv508_att_2db_5bit[pas->mv_regs[0][MV_SB_L] & 0x1f] / 32767.0f;
-        sb_r  = mv508_att_2db_5bit[pas->mv_regs[0][MV_SB_R] & 0x1f] / 32767.0f;
+        pcm_l = PAS_MV508Level(MV_PCM_L);
+        pcm_r = PAS_MV508Level(MV_PCM_R);
+        fm_l  = PAS_MV508Level(MV_FM_L);
+        fm_r  = PAS_MV508Level(MV_FM_R);
+        sb_l  = PAS_MV508Level(MV_SB_L);
+        sb_r  = PAS_MV508Level(MV_SB_R);
     }
     else {
         /* LMC1982CIN: the Windows 95 driver says left and right are swapped in the wiring. */
@@ -228,12 +279,10 @@ static void PAS_ApplyMixer(void) {
                 case 6: case 7: master_l = master_r = vl; break;  /* right mono */
             }
         }
-        const uint16_t *a = (pas->lmc835[LMC835_MODE] & 0x20) ? lmc835_att_05db : lmc835_att_1db;
-        const uint16_t *b = (pas->lmc835[LMC835_MODE] & 0x08) ? lmc835_att_05db : lmc835_att_1db;
-        pcm_l = a[pas->lmc835[LMC835_PCM_L] & 0x7f] / 32767.0f;
-        fm_l  = a[pas->lmc835[LMC835_FM_L] & 0x7f] / 8230.0f;
-        pcm_r = b[pas->lmc835[LMC835_PCM_R] & 0x7f] / 32767.0f;
-        fm_r  = b[pas->lmc835[LMC835_FM_R] & 0x7f] / 8230.0f;
+        pcm_l = PAS_LMC835Level(LMC835_PCM_L);
+        pcm_r = PAS_LMC835Level(LMC835_PCM_R);
+        fm_l  = PAS_LMC835Level(LMC835_FM_L);
+        fm_r  = PAS_LMC835Level(LMC835_FM_R);
         sb_l = sb_r = 1.0f; /* the LMC835N has no Sound Blaster input; only master applies */
     }
 
@@ -251,13 +300,23 @@ static void PAS_ResetMixer(void) {
     pas->lmc1982[LMC1982_ISELECT] = 0x01;
     pas->lmc1982[LMC1982_BASS] = pas->lmc1982[LMC1982_TREBLE] = 0x06;
     pas->lmc1982[LMC1982_MODE] = 0x05;
-    memset(pas->lmc835, 0x6f, sizeof(pas->lmc835));
+    memset(pas->lmc835, 0x2f, sizeof(pas->lmc835));
     pas->lmc835[LMC835_MODE] = 0x00;
     pas->im_state = ST_IDLE;
 
     memset(pas->mv_regs, 0, sizeof(pas->mv_regs));
+    memset(pas->mv_input, 0, sizeof(pas->mv_input));
     for (unsigned int i = 0x30; i <= 0x37; i++) pas->mv_regs[0][i] = pas->mv_regs[0][i + 0x20] = 0x1f;
     pas->mv_regs[2][MV_MASTER_L] = pas->mv_regs[2][MV_MASTER_R] = 0x3f;
+
+    /* FM, line and CD on the input mixer, as MVSOUND.SYS has them, so that they can be recorded without it */
+    for (unsigned int side = 0; side < 2; side++) {
+        for (const unsigned int reg : { MV_FM_L, MV_EXT_L, MV_INT_L }) {
+            pas->mv_regs[1][reg + side * 0x20] = 0x1f;
+            pas->mv_input[reg + side * 0x20] = true;
+        }
+        for (const unsigned int reg : { LMC835_FM_L, LMC835_EXT_L, LMC835_INT_L }) pas->lmc835[reg + side * 7] |= 0x40;
+    }
 
     PAS_ApplyMixer();
 }
@@ -350,10 +409,12 @@ static void PAS_MV508Write(uint8_t val) {
     if (pas->mv_index & 0x10) { bank = (val & 0x20) ? 1 : 0; mask = 0x1f; }
     else                      { bank = 2; mask = 0x3f; }
 
-    if (pas->mv_index & 0x60)
-        pas->mv_regs[bank][pas->mv_index] = val & mask;
-    else
-        pas->mv_regs[bank][pas->mv_index | 0x20] = pas->mv_regs[bank][pas->mv_index | 0x40] = val & mask;
+    for (const unsigned int side : { 0x20u, 0x40u }) { /* neither bit set means both sides */
+        unsigned int reg = pas->mv_index;
+        if (!(reg & 0x60)) reg |= side;
+        pas->mv_regs[bank][reg] = val & mask;
+        pas->mv_input[reg] = bank == 1;
+    }
 
     PAS_ApplyMixer();
 }
@@ -369,17 +430,159 @@ static bool PAS_Running(void) {
     return (pas->audiofilt & FILT_GATE0) && (pas->pcm_ctrl & PCM_ENA) && (pas->pit[1].mode & 2);
 }
 
+/* Direct mode: the program writes the samples itself. Without DMA nothing clocks counter 1, a program that has
+ * that one running is about to use DMA. */
+static bool PAS_Direct(void) {
+    return (pas->audiofilt & (FILT_GATE0 | FILT_GATE1)) == FILT_GATE0 && (pas->pcm_ctrl & (PCM_ENA | PCM_DMA_ENA)) == PCM_ENA;
+}
+
 static double PAS_ClockHz(void) {
     if (pas->type == PAS_16 && (pas->sys_conf[0] & 0x02) && pas->prescale_div)
         return ((pas->sys_conf[2] & 0x02) ? 1008000.0 : 441000.0) / pas->prescale_div;
     return (double)PIT_TICK_RATE_IBM;
 }
 
+/* ---- direct mode, F88h and F89h ---------------------------------------------- */
+
+static constexpr unsigned int DIRECT_RATE = 96000; /* the mixer channel, finer than the times of the writes need */
+
+/* the timer 0 period we are in */
+static double PAS_DirectPeriod(void) {
+    return floor((double)(PIC_FullIndex() - pas->c0_start) * PAS_ClockHz() / 1000.0 / pas->pit[0].reload);
+}
+
+/* The sample interrupt. Its status bit can be polled as well. */
+static void PAS_DirectStatus(void) {
+    if (PAS_Direct() && PAS_DirectPeriod() > pas->direct_tick) pas->irq_stat |= INT_SAMP;
+}
+
+static void PAS_DirectTimer(void);
+
+static void PAS_SampleEvent(Bitu /*val*/) {
+    if (!pas || !PAS_Direct() || !(pas->irq_ena & INT_SAMP)) return;
+    pas->irq_stat |= INT_SAMP;
+    PAS_RaiseIRQ();
+    PAS_DirectTimer();
+}
+
+/* the event for the end of this period, if the interrupt is on */
+static void PAS_DirectTimer(void) {
+    PIC_RemoveEvents(PAS_SampleEvent);
+    if (!PAS_Direct() || !(pas->irq_ena & INT_SAMP)) return;
+    const double period = 1000.0 * pas->pit[0].reload / PAS_ClockHz();
+    double wait = (PAS_DirectPeriod() + 1) * period - (double)(PIC_FullIndex() - pas->c0_start);
+    if (wait < period * 0.01) wait += period; /* rounding, the period that has just ended */
+    PIC_AddEvent(PAS_SampleEvent, (float)wait);
+}
+
+/* The next sample is of the other side */
+static void PAS_DirectSide(void) {
+    if (pas->pcm_ctrl & PCM_MONO) return;
+    pas->stereo_lr = !pas->stereo_lr;
+    pas->irq_stat = (uint8_t)((pas->irq_stat & 0xdf) | (pas->stereo_lr ? 0x20 : 0x00));
+}
+
+/* 8 bit: F88h is the sample. 16 bit: F88h is the low byte, the write of the high byte to F89h plays it. */
+static void PAS_DirectWrite(bool high, uint8_t val) {
+    if (!PAS_Direct() || !(pas->pcm_ctrl & PCM_OUTPUT)) return;
+    uint16_t v;
+    if (pas->sys_conf[1] & SC2_16BIT) {
+        if (!high) { pas->direct_low = val; return; }
+        v = (uint16_t)(pas->direct_low | (val << 8));
+        if (pas->sys_conf[1] & SC2_12BIT) v &= 0xfff0;
+    }
+    else {
+        if (high) return;
+        v = (uint16_t)((val ^ 0x80) << 8);
+    }
+    if (pas->sys_conf[1] & SC2_MSBINV) v ^= 0x8000;
+
+    if ((pas->pcm_ctrl & PCM_MONO) || !pas->stereo_lr) pas->direct_l = v;
+    if ((pas->pcm_ctrl & PCM_MONO) || pas->stereo_lr) pas->direct_r = v;
+    PAS_DirectSide();
+    if (pas->direct.size() < 65536) pas->direct.push_back({ (double)PIC_FullIndex(), pas->direct_l, pas->direct_r });
+}
+
+/* The input a tenth of a millisecond ago: what is newer may not be there yet, the mixer works in whole samples */
+static uint16_t PAS_DirectInput(unsigned int side) {
+    double back = (pas->direct_time - ((double)PIC_FullIndex() - 0.1)) * DIRECT_RATE / 1000.0;
+    if (back < 0) back = 0;
+    if (back > 254) back = 254;
+    const unsigned int i = (unsigned int)back;
+    const int newer = pas->direct_in[(uint8_t)(pas->direct_in_pos - i)][side], older = pas->direct_in[(uint8_t)(pas->direct_in_pos - i - 1)][side];
+    return (uint16_t)(int16_t)floor(newer + (older - newer) * (back - i) + 0.5);
+}
+
+static uint8_t PAS_DirectRead(bool high) {
+    if (!PAS_Direct() || (pas->pcm_ctrl & PCM_OUTPUT)) return 0xff;
+    const bool wide = (pas->sys_conf[1] & SC2_16BIT) != 0;
+    if (high) return wide ? pas->direct_high : 0xff;
+    PAS_Sync();
+    uint16_t v = (pas->pcm_ctrl & PCM_MONO) ? (uint16_t)(((int16_t)PAS_DirectInput(0) + (int16_t)PAS_DirectInput(1)) / 2) : PAS_DirectInput(pas->stereo_lr ? 1 : 0);
+    if (pas->sys_conf[1] & SC2_MSBINV) v ^= 0x8000;
+    PAS_DirectSide();
+    if (!wide) return (uint8_t)((v >> 8) ^ 0x80);
+    if (pas->sys_conf[1] & SC2_12BIT) v &= 0xfff0;
+    pas->direct_high = (uint8_t)(v >> 8);
+    return (uint8_t)v;
+}
+
+/* The time of the first of n frames. The mixer asks for up to a millisecond at a time. */
+static double PAS_DirectStart(Bitu n) {
+    const double len = n * 1000.0 / DIRECT_RATE, now = (double)PIC_FullIndex(), end = pas->direct_time + len;
+    return (end > now || end < now - 2.0) ? now - len - 0.05 : pas->direct_time;
+}
+
+/* n frames of what was written, every frame is the average over its time */
+static void PAS_DirectPlay(int16_t (*buf)[2], Bitu n) {
+    const double step = 1000.0 / DIRECT_RATE;
+    double t = PAS_DirectStart(n);
+
+    for (Bitu i = 0; i < n; i++) {
+        const double end = t + step;
+        double l = 0, r = 0;
+        while (!pas->direct.empty() && pas->direct.front().time < end) {
+            const PAS_State::DirectSample &d = pas->direct.front();
+            if (d.time > t) {
+                l += (int16_t)pas->pcm_l * (d.time - t);
+                r += (int16_t)pas->pcm_r * (d.time - t);
+                t = d.time;
+            }
+            pas->pcm_l = d.l;
+            pas->pcm_r = d.r;
+            pas->direct.pop_front();
+        }
+        buf[i][0] = (int16_t)((l + (int16_t)pas->pcm_l * (end - t)) / step);
+        buf[i][1] = (int16_t)((r + (int16_t)pas->pcm_r * (end - t)) / step);
+        t = end;
+    }
+    pas->direct_time = t;
+}
+
+/* what this card can record from the other channels of the mixer */
+static void PAS_EnableTaps(bool on) {
+    pas->tap_fm.Enable(on);
+    pas->tap_cd.Enable(on);
+    pas->tap_spk.Enable(on);
+    pas->tap_sb.Enable(on && pas->type == PAS_16);
+}
+
 /* The PCM channel runs at the timer 0 rate and its callback clocks the card, so the
  * channel only exists while the card is actually fetching samples. */
 static void PAS_UpdateChannel(void) {
+    if (PAS_Direct()) {
+        PAS_EnableTaps(!(pas->pcm_ctrl & PCM_OUTPUT));
+        pas->chan->SetFreq(DIRECT_RATE);
+        pas->chan->Enable(true);
+        PAS_DirectTimer();
+        return;
+    }
+    pas->direct.clear();
+    pas->direct_l = pas->pcm_l;
+    pas->direct_r = pas->pcm_r;
     if (!PAS_Running()) {
         pas->chan->Enable(false);
+        PAS_EnableTaps(false);
         return;
     }
 
@@ -447,6 +650,42 @@ static uint16_t PAS_ReadSample(void) {
     return r;
 }
 
+/* Programs that play without bit 4 of F8Ah are left alone: only a DMA channel that is set up to write to memory records. */
+static bool PAS_Recording(void) {
+    return !(pas->pcm_ctrl & PCM_OUTPUT) && pas->dma_chan && pas->dma_chan->transfer_mode == DMAT_WRITE;
+}
+
+static void PAS_DmaWrite(uint16_t v) {
+    uint8_t buf[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    if ((pas->pcm_ctrl & PCM_DMA_ENA) && !pas->dma_chan->masked) pas->dma_chan->Write(1, buf);
+    pas->ticks++;
+}
+
+/* the reverse of PAS_ReadSample */
+static void PAS_WriteSample(int16_t sample) {
+    uint16_t v = (uint16_t)sample;
+    if (pas->sys_conf[1] & SC2_MSBINV) v ^= 0x8000;
+    if (pas->sys_conf[1] & SC2_16BIT) {
+        if (pas->sys_conf[1] & SC2_12BIT) v &= 0xfff0;
+        PAS_DmaWrite(v);
+        if (pas->dma < 5) PAS_DmaWrite(v >> 8);
+    }
+    else {
+        const uint16_t b = (uint16_t)((v >> 8) ^ 0x80);
+        if (pas->dma < 5) {
+            PAS_DmaWrite(b);
+        }
+        else if (!pas->dma8_ff) { /* two samples in a DMA word */
+            pas->dma8_dat = b;
+            pas->dma8_ff = true;
+        }
+        else {
+            PAS_DmaWrite((uint16_t)(pas->dma8_dat | (b << 8)));
+            pas->dma8_ff = false;
+        }
+    }
+}
+
 /* Counter 1 counts DMA transfers; each time it runs out the buffer interrupt fires. */
 static void PAS_ClockCounter1(void) {
     PasCounter &c = pas->pit[1];
@@ -461,14 +700,29 @@ static void PAS_ClockCounter1(void) {
 
 static void PAS_UpdateMidiIRQ(void);
 
-/* One timer 0 output edge. */
-static void PAS_Tick(void) {
+/* One timer 0 output edge. in: the input when recording, else NULL */
+static void PAS_Tick(const int16_t *in) {
     const bool readable = pas->dma_chan && !pas->dma_chan->masked;
     if (!readable && pas->type != PAS_ORIGINAL) return;
     if (pas->type != PAS_ORIGINAL) PAS_UpdateMidiIRQ();
 
     pas->ticks = 0;
-    if (pas->pcm_ctrl & PCM_MONO) {
+    if (in) {
+        pas->pcm_l = pas->pcm_r = 0;
+        if (pas->pcm_ctrl & PCM_MONO) {
+            PAS_WriteSample((int16_t)(((int)in[0] + in[1]) / 2));
+        }
+        else if (pas->sys_conf[0] & 0x02) {
+            PAS_WriteSample(in[0]);
+            PAS_WriteSample(in[1]);
+        }
+        else {
+            PAS_WriteSample(in[pas->stereo_lr ? 1 : 0]);
+            pas->stereo_lr = !pas->stereo_lr;
+            pas->irq_stat = (uint8_t)((pas->irq_stat & 0xdf) | (pas->stereo_lr ? 0x20 : 0x00));
+        }
+    }
+    else if (pas->pcm_ctrl & PCM_MONO) {
         pas->pcm_l = pas->pcm_r = PAS_ReadSample();
     }
     else if (pas->sys_conf[0] & 0x02) {
@@ -490,15 +744,73 @@ static void PAS_Tick(void) {
     if (pas->irq_ena & INT_SAMP) PAS_RaiseIRQ();
 }
 
-static void PAS_CallBack(Bitu len) {
+/* what the A/D converter hears: n frames (up to 512) */
+static void PAS_RecordInput(int16_t (*in)[2], Bitu n, double rate) {
+    float sum[512][2], t[512][2];
+
+    REC_GenerateInput(pas->rec_in, &in[0][0], (unsigned int)n, rate);
+    for (unsigned int side = 0; side < 2; side++) {
+        const float line = PAS_InputLevel(MV_EXT_L, LMC835_EXT_L, side), mic = PAS_InputLevel(MV_MIC_L, LMC835_MIC_L, side);
+        for (Bitu i = 0; i < n; i++) sum[i][side] = (float)in[i][side] * (line > mic ? line : mic);
+    }
+
+    const MixerChannel *cd = MIXER_FindChannel("CDAUDIO"); /* the scale of this one is the volume of the drive */
+    const struct { MixerTap &tap; unsigned int mv, lmc; float scale[2]; } from[4] = {
+        { pas->tap_fm, MV_FM_L, LMC835_FM_L, { pas->fm_scale, pas->fm_scale } },
+        { pas->tap_cd, MV_INT_L, LMC835_INT_L, { cd ? cd->scale[0] : 0.0f, cd ? cd->scale[1] : 0.0f } },
+        { pas->tap_spk, MV_SPK_L, LMC835_SPK_L, { 1.0f, 1.0f } },
+        { pas->tap_sb, MV_SB_L, 0, { 1.0f, 1.0f } }
+    };
+    for (const auto &f : from) {
+        const float l = f.scale[0] * PAS_InputLevel(f.mv, f.lmc, 0), r = f.scale[1] * PAS_InputLevel(f.mv, f.lmc, 1);
+        if (l == 0.0f && r == 0.0f) continue;
+        f.tap.Read(t, n, rate);
+        for (Bitu i = 0; i < n; i++) { sum[i][0] += t[i][0] * l; sum[i][1] += t[i][1] * r; }
+    }
+    for (Bitu i = 0; i < n; i++) for (unsigned int side = 0; side < 2; side++) {
+        const float v = floorf(sum[i][side] + 0.5f);
+        in[i][side] = v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : (int16_t)v;
+    }
+}
+
+static void PAS_DirectCallBack(Bitu len) {
     int16_t buf[512][2];
+
+    while (len > 0) {
+        const Bitu n = len < 512 ? len : 512;
+        if (pas->pcm_ctrl & PCM_OUTPUT) {
+            PAS_DirectPlay(buf, n);
+            if (!(pas->audiofilt & FILT_UNMUTE)) memset(buf, 0, n * sizeof(buf[0]));
+        }
+        else {
+            PAS_RecordInput(buf, n, DIRECT_RATE);
+            pas->direct_time = PAS_DirectStart(n) + n * 1000.0 / DIRECT_RATE;
+            for (Bitu i = 0; i < n; i++) {
+                pas->direct_in_pos++;
+                pas->direct_in[pas->direct_in_pos][0] = buf[i][0];
+                pas->direct_in[pas->direct_in_pos][1] = buf[i][1];
+            }
+            memset(buf, 0, n * sizeof(buf[0]));
+        }
+        pas->chan->AddSamples_s16(n, &buf[0][0]);
+        len -= n;
+    }
+}
+
+static void PAS_CallBack(Bitu len) {
+    if (PAS_Direct()) { PAS_DirectCallBack(len); return; }
+
+    int16_t buf[512][2], in[512][2];
     const unsigned int ticks_per_frame = PAS_CompatStereo() ? 2 : 1;
 
     while (len > 0) {
         const Bitu n = len < 512 ? len : 512;
+        const bool rec = PAS_Running() && PAS_Recording();
+        PAS_EnableTaps(rec);
+        if (rec) PAS_RecordInput(in, n, PAS_ClockHz() / pas->pit[0].reload / ticks_per_frame);
         for (Bitu i = 0; i < n; i++) {
             if (PAS_Running())
-                for (unsigned int t = 0; t < ticks_per_frame; t++) PAS_Tick();
+                for (unsigned int t = 0; t < ticks_per_frame; t++) PAS_Tick(rec ? in[i] : nullptr);
             const bool on = (pas->audiofilt & FILT_UNMUTE) != 0;
             buf[i][0] = on ? (int16_t)pas->pcm_l : 0;
             buf[i][1] = on ? (int16_t)pas->pcm_r : 0;
@@ -544,6 +856,7 @@ static void PAS_CounterLoaded(unsigned int n) {
     if (n == 1) c.count = c.reload;
     if (n == 0) {
         pas->c0_start = PIC_FullIndex();
+        pas->direct_tick = 0;
         PAS_UpdateChannel();
     }
 }
@@ -721,8 +1034,9 @@ static void PAS_ResetRegs(void) {
 static int PAS_IRQConvert(unsigned int code) {
     if (code == 0) return -1;
     if (code <= 6) return (int)code + 1;
-    if (code < 0x0b) return (int)code + 3;
-    return (int)code + 4;
+    if (code <= 9) return (int)code + 3;
+    if (code <= 0x0b) return (int)code + 4; /* 14, 15: there is no code for 13 */
+    return -1;
 }
 
 static Bitu PAS_Read(Bitu port, Bitu /*iolen*/) {
@@ -731,9 +1045,10 @@ static Bitu PAS_Read(Bitu port, Bitu /*iolen*/) {
 
     switch (off) {
         case 0x0800: return (pas->type == PAS_16) ? pas->audio_mixer : 0xff;
-        case 0x0801: PAS_Sync(); return pas->irq_stat & 0xdf;
+        case 0x0801: PAS_Sync(); PAS_DirectStatus(); return PAS_Direct() ? pas->irq_stat : (pas->irq_stat & 0xdf);
         case 0x0802: return pas->audiofilt;
         case 0x0803: return orig ? pas->irq_ena : (pas->irq_ena | 0x20); /* board revision bits read-only */
+        case 0x0c00: case 0x0c01: return PAS_DirectRead(off & 1);
         case 0x0c02: return pas->pcm_ctrl;
 
         case 0x1000: case 0x1001: case 0x1002: return PAS_PITRead(off & 3);
@@ -803,12 +1118,16 @@ static void PAS_Write(Bitu port, Bitu val_, Bitu /*iolen*/) {
         case 0x0801:
             PAS_Sync();
             pas->irq_stat &= (uint8_t)~val;
+            if (val & INT_SAMP) pas->direct_tick = PAS_DirectPeriod();
             if (orig || !(pas->irq_stat & 0x1f)) PAS_LowerIRQ();
             return;
         case 0x0802:
             PAS_Sync();
             if (orig && (val & FILT_UNMUTE) && !(pas->audiofilt & FILT_UNMUTE)) pas->irq_ena = pas->irq_stat = 0;
-            if ((val & FILT_GATE0) && !(pas->audiofilt & FILT_GATE0)) pas->c0_start = PIC_FullIndex();
+            if ((val & FILT_GATE0) && !(pas->audiofilt & FILT_GATE0)) {
+                pas->c0_start = PIC_FullIndex();
+                pas->direct_tick = 0;
+            }
             if ((val & FILT_GATE1) && !(pas->audiofilt & FILT_GATE1)) pas->pit[1].count = pas->pit[1].reload;
             pas->stereo_lr = false;
             pas->dma8_ff = false;
@@ -821,9 +1140,10 @@ static void PAS_Write(Bitu port, Bitu val_, Bitu /*iolen*/) {
             pas->irq_ena = val & 0x1f;
             pas->irq_stat &= (uint8_t)((val & 0x1f) | 0xe0);
             if (!(pas->irq_stat & 0x1f)) PAS_LowerIRQ();
+            PAS_DirectTimer();
             return;
         case 0x0c00: case 0x0c01:
-            PAS_Sync(); /* PIO sample data: not emulated (86Box neither) */
+            PAS_DirectWrite(off & 1, val);
             return;
         case 0x0c02:
             PAS_Sync();
@@ -939,6 +1259,18 @@ static void PAS_Write9A01(Bitu /*port*/, Bitu val, Bitu /*iolen*/) {
 
 /* ---- init --------------------------------------------------------------------- */
 
+static int pas_def_irq = -1, pas_def_dma = -1;
+
+void PAS_SetDefaults(int irq, int dma) {
+    pas_def_irq = irq;
+    pas_def_dma = dma;
+}
+
+/* the recording source can change at any time */
+static void PAS_OnPropChange(Section *sec) {
+    if (pas) pas->rec_in.source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 /* irq/dma are the [sblaster] values: the original PAS's jumpered native IRQ/DMA, or
  * the Sound Blaster emulation's starting IRQ/DMA on the PAS Plus/16. */
 void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixer) {
@@ -947,6 +1279,13 @@ void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixe
     pas = new PAS_State();
     pas->type = type;
     pas->use_mixer = use_mixer;
+
+    Section *section = control->GetSection("sblaster");
+    static bool prop_handler = false;
+    if (!prop_handler) section->onpropchange.push_back(&PAS_OnPropChange);
+    prop_handler = true;
+    PAS_OnPropChange(section);
+
     pas->chan = pas->mixobj.Install(PAS_CallBack, 22050, "PAS");
     pas->chan->Enable(false);
     if (MixerChannel *fm = MIXER_FindChannel("FM")) pas->fm_scale = fm->scale[0];
@@ -960,10 +1299,12 @@ void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixe
     }
     else {
         /* 86Box defaults; MVSOUND.SYS reprograms them through F389h/F38Ah */
-        pas->irq = (type == PAS_16) ? 10 : 5;
-        pas->io_conf[2] = (type == PAS_16) ? 0x07 : 0x04;
-        pas->io_conf[1] = 0x03;
-        PAS_SetDMA(3);
+        const int def_irq = pas_def_irq >= 0 ? pas_def_irq : ((type == PAS_16) ? 10 : 5);
+        const int def_dma = pas_def_dma >= 0 ? pas_def_dma : 3;
+        for (uint8_t i = 1; i <= 0x0b; i++) if (PAS_IRQConvert(i) == (def_irq == 9 ? 2 : def_irq)) pas->io_conf[2] = i;
+        for (uint8_t i = 0; i < 8; i++) if (pas_dmas[i] == def_dma) pas->io_conf[1] = i;
+        pas->irq = PAS_IRQConvert(pas->io_conf[2]);
+        PAS_SetDMA(pas_dmas[pas->io_conf[1]]);
 
         pas->sb_base = sb_base;
         pas->sb_irq = irq;
@@ -984,6 +1325,40 @@ void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixe
         type == PAS_16 ? " 16" : (type == PAS_PLUS ? " Plus" : ""), (unsigned int)pas->base, pas->irq, pas->dma);
 }
 
+/* ---- for the built-in DOS driver, pasdrv.cpp ---- */
+
+bool PAS_GetCard(PASCard &card) {
+    if (!pas) return false;
+    card.type = pas->type;
+    card.base = (unsigned int)pas->base;
+    card.irq = pas->irq;
+    card.dma = pas->dma;
+    card.sb_irq = (unsigned int)pas->sb_irq;
+    card.sb_dma = (unsigned int)pas->sb_dma;
+    return true;
+}
+
+uint8_t PAS_ReadPort(unsigned int port) {
+    return pas ? (uint8_t)PAS_Read(port - 0x388 + pas->base, 1) : 0xff;
+}
+
+void PAS_WritePort(unsigned int port, uint8_t val) {
+    if (pas) PAS_Write(port - 0x388 + pas->base, val, 1);
+}
+
+void PAS_SetSerialSource(unsigned int channel, uint8_t code) {
+    if (!pas || channel < 0x01 || channel > 0x0e) return;
+    pas->lmc835[LMC835_MODE] = 0; /* 1 dB steps */
+    pas->lmc835[channel] = code & 0x7f;
+    PAS_ApplyMixer();
+}
+
+void PAS_SetSerialVolume(unsigned int reg, uint8_t val) {
+    if (!pas || reg > 7) return;
+    pas->lmc1982[reg] = val;
+    PAS_ApplyMixer();
+}
+
 /* adlib.cpp: does 388h drive only the left OPL2 (FM split on, B88h bit 7 clear)? */
 bool PAS_FMSplit(void) {
     return pas && pas->type == PAS_ORIGINAL && !(pas->audio_mixer & SM_FM_MONO);
@@ -992,9 +1367,142 @@ bool PAS_FMSplit(void) {
 void PAS_ShutDown(void) {
     if (!pas) return;
     PIC_RemoveEvents(PAS_YM3802TimerEvent);
+    PIC_RemoveEvents(PAS_SampleEvent);
     PAS_LowerIRQ();
     if (pas->dma_chan && pas->dma_chan->callback == PAS_DMA_CallBack) pas->dma_chan->Register_Callback(nullptr);
     if (MixerChannel *fm = MIXER_FindChannel("FM")) fm->SetScale(pas->fm_scale);
     delete pas;
     pas = nullptr;
+}
+
+/* ---- save states ---- */
+
+void *PAS_YM3802TimerEvent_PIC_Event = (void*)((uintptr_t)PAS_YM3802TimerEvent); /* for the event table of pic.cpp */
+void *PAS_SampleEvent_PIC_Event = (void*)((uintptr_t)PAS_SampleEvent);
+
+namespace {
+
+/* Loaded after the DMA controllers, the mixer and the Sound Blaster (both in "Mixer"), and before the DOS driver and the PIC:
+ * the components are in alphabetical order. The PIC's state has the level of the IRQ line and the MIDI timer event. */
+class SerializePAS : public SerializeGlobalPOD {
+public:
+    SerializePAS() : SerializeGlobalPOD("PAS") {}
+
+    bool optional() const override { return true; }
+
+    /* The DMA state has no callback for this card. One that is there belongs to another card on the same channel. */
+    void missing() override {
+        if (pas && pas->dma_chan && pas->dma_chan->callback == nullptr) PAS_SetDMA(pas->dma);
+    }
+
+private:
+    static const uint8_t version = 1;
+
+    struct Out {
+        std::ostream &f;
+        template <class T> void operator()(T &v) {
+            const int32_t n = (int32_t)v;
+            f.write(reinterpret_cast<const char*>(&n), sizeof(n));
+        }
+        void real(pic_tickindex_t &v) {
+            const double n = (double)v;
+            f.write(reinterpret_cast<const char*>(&n), sizeof(n));
+        }
+        void bytes(void *p, size_t n) { f.write(static_cast<const char*>(p), (std::streamsize)n); }
+    };
+    struct In {
+        std::istream &f;
+        template <class T> void operator()(T &v) {
+            int32_t n = 0;
+            f.read(reinterpret_cast<char*>(&n), sizeof(n));
+            v = (T)n;
+        }
+        void real(pic_tickindex_t &v) {
+            double n = 0;
+            f.read(reinterpret_cast<char*>(&n), sizeof(n));
+            v = (pic_tickindex_t)n;
+        }
+        void bytes(void *p, size_t n) { f.read(static_cast<char*>(p), (std::streamsize)n); }
+    };
+
+    /* the registers, in one direction or the other */
+    template <class S> static void state(S &s) {
+        PAS_State &p = *pas;
+
+        s(p.base); s(p.new_base); s(p.board_id); s(p.master_ff);
+        s(p.audiofilt); s(p.audio_mixer); s(p.irq_stat); s(p.irq_ena); s(p.pcm_ctrl);
+        s(p.prescale_div); s(p.waitstates); s(p.enhancedscsi); s(p.timeout_count); s(p.timeout_status);
+        s.bytes(p.sys_conf, sizeof(p.sys_conf)); s.bytes(p.io_conf, sizeof(p.io_conf));
+        s(p.compat); s(p.compat_base); s(p.sb_irqdma); s(p.sb_base); s(p.sb_irq); s(p.sb_dma);
+        s(p.irq); s(p.dma); s(p.stereo_lr); s(p.dma8_ff); s(p.dma8_dat); s(p.pcm_l); s(p.pcm_r);
+        for (PasCounter &c : p.pit) {
+            s(c.reload); s(c.count); s(c.latch); s(c.mode); s(c.rw); s(c.wlow); s(c.write_hi); s(c.read_hi); s(c.latched);
+        }
+        s.real(p.c0_start);
+        s(p.midi_ctrl); s(p.midi_stat); s(p.midi_data); s(p.fifo_stat); s(p.midi_uart_out); s(p.midi_uart_in);
+        s(p.ym_ivr); s(p.ym_rgr); s(p.ym_isr); s(p.ym_idx); s.bytes(p.ym_reg, sizeof(p.ym_reg)); s(p.ym_gen_timer);
+        s.bytes(p.lmc1982, sizeof(p.lmc1982)); s.bytes(p.lmc835, sizeof(p.lmc835)); s(p.im_state);
+        for (uint16_t &d : p.im_data) s(d);
+        s(p.mv_index); s.bytes(p.mv_regs, sizeof(p.mv_regs));
+        for (bool &i : p.mv_input) s(i);
+    }
+
+    void getBytes(std::ostream &stream) override {
+        SerializeGlobalPOD::getBytes(stream);
+        const uint8_t head[2] = { version, (uint8_t)(pas ? pas->type : 0) };
+        stream.write(reinterpret_cast<const char*>(head), sizeof(head));
+        if (!pas) return;
+        Out o = { stream };
+        state(o);
+        bool owner = pas->dma_chan && pas->dma_chan->callback == PAS_DMA_CallBack;
+        o(owner);
+        pas->chan->SaveState(stream);
+    }
+
+    void setBytes(std::istream &stream) override {
+        SerializeGlobalPOD::setBytes(stream);
+        uint8_t head[2] = { 0, 0 };
+        stream.read(reinterpret_cast<char*>(head), sizeof(head));
+        if (head[0] != version || head[1] != (pas ? pas->type : 0)) {
+            LOG_MSG("Pro AudioSpectrum: the save state is from a machine with another sound card, state not loaded");
+            missing();
+            return;
+        }
+        if (!pas) return;
+
+        PAS_InstallPorts(false);
+        In i = { stream };
+        state(i);
+        bool owner = false;
+        i(owner);
+
+        /* these are used as indexes or divisors */
+        for (PasCounter &c : pas->pit) {
+            if (c.reload == 0 || c.reload > 0x10000) c.reload = 0x10000;
+            if (c.count == 0 || c.count > 0x10000) c.count = 0x10000;
+        }
+        pas->ym_idx &= 0x0f;
+        pas->mv_index &= 0x7f;
+        if (pas->irq < -1 || pas->irq > 15) pas->irq = -1;
+        if (pas->dma < 0 || pas->dma > 7) pas->dma = 4;
+
+        PAS_InstallPorts(true);
+        if (owner) PAS_SetDMA(pas->dma);
+        else pas->dma_chan = (pas->dma == 4) ? nullptr : GetDMAChannel((uint8_t)pas->dma);
+        if (pas->type != PAS_ORIGINAL) PAS_ApplySBCompat();
+
+        pas->direct.clear();
+        pas->direct_l = pas->pcm_l;
+        pas->direct_r = pas->pcm_r;
+        pas->direct_tick = PAS_DirectPeriod();
+
+        const bool enabled = pas->chan->enabled;
+        pas->chan->LoadState(stream);
+        pas->chan->enabled = enabled; /* PAS_UpdateChannel() starts or stops it */
+        PAS_UpdateFilter();
+        PAS_UpdateChannel();
+        PAS_ApplyMixer();
+    }
+} dummy_pas;
+
 }

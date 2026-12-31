@@ -3707,6 +3707,12 @@ void ResetSystem(bool pressed) {
     throw int(3);
 }
 
+/* Reset for a save state of DOSBox-X's own DOS (savestates.cpp), without the BIOS startup screen */
+void ResetForLoadState(void) {
+	bootfast=true;
+	ResetSystem(true);
+}
+
 void RebootGuest(bool pressed) {
     if (!pressed) return;
 
@@ -4642,10 +4648,14 @@ void GFX_HandleVideoResize(int width, int height) {
         sdl.desktop.full.height = height;
     }
 
+    /* Read the maximized state BEFORE deciding whether this size is the user's choice.
+     * Otherwise the size of a just-maximized window is remembered as the preferred
+     * window size, and restoring the window can't get back to the original size. */
+    UpdateWindowDimensions();
+
     /* assume the resize comes from user preference UNLESS the window
-     * is fullscreen or maximized */
+     * is fullscreen or maximized (or is just now being un-maximized) */
     if (!menu.maxwindow && !sdl.desktop.fullscreen && !sdl.init_ignore && NonUserResizeCounter == 0 && !window_was_maximized) {
-        UpdateWindowDimensions();
         UpdateWindowDimensions((unsigned int)width, (unsigned int)height);
 
         /* if the dimensions actually changed from our surface dimensions, then
@@ -4655,13 +4665,6 @@ void GFX_HandleVideoResize(int width, int height) {
         if (width != sdl.surface->w || height != sdl.surface->h) {
             userResizeWindowWidth = (unsigned int)width;
             userResizeWindowHeight = (unsigned int)height;
-        }
-    }
-    else {
-        UpdateWindowDimensions();
-        if (window_was_maximized && !menu.maxwindow) {
-            userResizeWindowWidth = currentWindowWidth == static_cast<Bitu>(sdl.surface->w) ? 0 : static_cast<unsigned int>(currentWindowWidth);
-            userResizeWindowHeight = currentWindowHeight == static_cast<Bitu>(sdl.surface->h) ? 0 : static_cast<unsigned int>(currentWindowHeight);
         }
     }
 
@@ -6171,6 +6174,9 @@ void GFX_Events() {
 #endif
                 continue;
             case SDL_WINDOWEVENT_RESTORED:
+                /* The window is no longer maximized. Learn that before redrawing, or the redraw
+                 * asks for the old maximized size and overrides the size being restored. */
+                UpdateWindowDimensions();
                 GFX_ResetScreen();
                 eatRestoredWindow = true;
                 continue;
@@ -7638,7 +7644,7 @@ bool DOSBOX_parse_argv() {
             fprintf(stderr,"                                          Make sure to surround the command in quotes to cover spaces.\n");
             fprintf(stderr,"  -set <section property=value>           Set the config option (overriding the config file).\n");
             fprintf(stderr,"                                          Make sure to surround the string in quotes to cover spaces.\n");
-            fprintf(stderr,"  -time-limit <n>                         Kill the emulator after 'n' seconds\n");
+            fprintf(stderr,"  -time-limit <n>                         Kill the emulator after 'n' seconds of emulated time\n");
             fprintf(stderr,"  -fastlaunch                             Fast launch mode (skip the BIOS logo and welcome banner)\n");
 #if C_DEBUG
             fprintf(stderr,"  -helpdebug                              Show debug-related options\n");
@@ -7945,14 +7951,18 @@ bool DOSBOX_parse_argv() {
         size_t argpos = std::string::npos;
         size_t p = 0;
         while((p = tmp.find('.', p)) != std::string::npos) {
-            size_t end = p + 4;
-            if((end == tmp.size() || tmp[end] == ' ') &&
-                (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
-                argpos = end;
+            if(tmp.size() - p >= 4) {
+                size_t end = p + 4;
+                if((end == tmp.size() || tmp[end] == ' ') &&
+                    (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
+                    argpos = end;
+                }
+                p = end;
             }
-            p = end;
+            else
+                break;
         }
         if(argpos != std::string::npos && argpos < tmp.size()) {
             args = tmp.substr(argpos);
@@ -8098,6 +8108,8 @@ void IDE_Init();
 void NE2K_Init();
 #if !defined(OSFREE)
 void DOSNET_Init();
+void ASPI_Init();
+void PASDriver_Init();
 #endif
 void FDC_Primary_Init();
 void AUTOEXEC_Init();
@@ -10097,6 +10109,8 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         NE2K_Init();
 #if !defined(OSFREE)
         DOSNET_Init();
+        ASPI_Init();
+        PASDriver_Init();
 #endif
 
 #if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
@@ -10229,6 +10243,9 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 
         bool MENU_get_mute(void);
         mainMenu.get_item("mixer_mute").check(MENU_get_mute()).refresh_item(mainMenu);
+
+        void update_recording_source_menu(void);
+        update_recording_source_menu();
 
         mainMenu.get_item("mapper_fscaler").check(render.scale.forced).refresh_item(mainMenu);
         mainMenu.get_item("3dfx_voodoo").check(strcasecmp(static_cast<Section_prop *>(control->GetSection("voodoo"))->Get_string("voodoo_card"), "false")).refresh_item(mainMenu);

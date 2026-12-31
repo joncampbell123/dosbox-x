@@ -37,6 +37,7 @@ extern Bitu CaptureState;
 
 void OPL_Init(Section* sec,OPL_Mode oplmode);
 void OPL_ShutDown(Section* sec);
+void OPL_SetPorts(Bitu sbbase,Bitu fmbase);
 
 void CMS_Init(Section* sec);
 void CMS_ShutDown(Section* sec);

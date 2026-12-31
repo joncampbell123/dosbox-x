@@ -411,6 +411,43 @@ static void cdrom(void) {
 	check("  sense: address out of range",(buf[2] & 0xF) | ((u32)buf[12] << 8),0x2105);
 }
 
+
+/* until the drive is ready: how often it was not, and the sense key and code of the first time */
+static unsigned until_ready(unsigned *sense) {
+	u8 c[12];
+	unsigned i;
+	*sense = 0;
+	for (i = 0; i < 100; i++) {
+		const u32 t0 = ticks();
+		memset(c,0,12);
+		if (!packet(1,c,0,0)) break;
+		port_restart(1);
+		c[0] = 0x03; c[4] = 18;
+		if (packet(2,c,18,0)) return 100;
+		if (i == 0) *sense = ((buf[2] & 15) << 8) | buf[12];
+		while (ticks() - t0 < 2);
+	}
+	return i;
+}
+
+/* a drive without a drive letter: another disc is not another drive */
+static void replace(void) {
+	u8 c[12];
+	unsigned sense;
+	system("imgmount -u d >NUL");
+	system("imgmount :sata:1 c:\\cd.iso -t iso >NUL");
+	port_restart(1);
+	check("drive without a letter: ready",until_ready(&sense) < 100,1);
+	P(1,SERR) = 0xFFFFFFFFUL;
+	system("imgmount :sata:1 c:\\other.iso -t iso -replace >NUL");
+	check("replaced the disc: no change of the link",P(1,SERR),0);
+	check("  ready",until_ready(&sense) < 100,1);
+	check("  the first sense was: medium changed",sense,0x628);
+	memset(c,0,12); c[0] = 0x28; c[4] = 1; c[5] = 0x2C; c[8] = 1;	/* 300 */
+	check("  READ(10)",packet(3,c,2048,1),0);
+	check("  data of the new disc",*(u32 *)buf,0x5A5A5A5AUL);
+}
+
 int main(void) {
 	union REGS r;
 	unsigned devfn, i, vec, m1, m2;
@@ -475,6 +512,7 @@ int main(void) {
 	disk();
 	fflush(lg);
 	cdrom();
+	replace();
 	port_stop(0); port_stop(1);
 	R32(4) &= ~2UL;
 	_disable();

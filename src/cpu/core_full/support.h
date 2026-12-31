@@ -117,6 +117,7 @@ enum {
 
 	O_BSWAPw, O_BSWAPd,
 	O_CMPXCHGb,O_CMPXCHGw,O_CMPXCHGd,O_CMPXCHG8B,
+	O_XADDb,O_XADDw,O_XADDd,
 	O_FPU
 
 
@@ -216,6 +217,7 @@ struct FullData {
 	bool repz;
 	Bitu prefix;
 	uint8_t opt_prefix;			/* MP_*, selects the form of an MMX or SSE instruction */
+	uint8_t opcode3;			/* the byte after 0F 38 and 0F 3A */
 };
 
 /* Some defines to get the names correct. */

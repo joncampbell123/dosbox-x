@@ -80,8 +80,10 @@
 #include "logging.h"
 #include "mixer.h"
 #include "dma.h"
+#include "pas.h"
 #include "pic.h"
 #include "bios.h"
+#include "joystick.h"
 #include "hardware.h"
 #include "control.h"
 #include "setup.h"
@@ -92,15 +94,15 @@
 #include "sb16_csp.h"
 using namespace std;
 
-#ifdef WIN32
-#include "mic_input_win32.h"
-#endif
+#include "mic_input.h"
 
 #define MAX_CARDS 2
 
 #define CARD_INDEX_BIT 28u
 
 int MPU401_GetIRQ();
+Bitu MPU401_GetBase(void);
+void MPU401_SetBase(int base);
 void MIDI_RawOutByte(uint8_t data);
 bool MIDI_Available(void);
 void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixer);
@@ -323,6 +325,7 @@ static void DSP_BusyComplete(Bitu val);
 static void DSP_RaiseIRQEvent(Bitu val);
 static void DSP_DMA_CallBack(DmaChannel * chan, DMAEvent event);
 static void DSP_E2_DMA_CallBack(DmaChannel *chan, DMAEvent event);
+static void SB16_DuplexEvent(Bitu val);
 static void DSP_SC400_E6_DMA_CallBack(DmaChannel *chan, DMAEvent event);
 
 static INLINE uint8_t expand16to32(const uint8_t t) {
@@ -629,6 +632,9 @@ struct SB_INFO {
 	void ESS_UpdateDMATotal();
 	void DSP_DoCommand(void);
 	void SB_OnEndOfDMA(void);
+	bool SB16_DuplexCommand(const bool bits16,const bool rec,const bool autoinit,const bool stereo,const bool sign,const Bitu length);
+	bool SB16_DuplexControl(const bool bits16);
+	void SB16_DuplexAck(const bool bits16);
 	void CTMIXER_Reset(void);
 	void DSP_FlushData(void);
 	std::string GetSBtype();
@@ -654,7 +660,7 @@ static const char *sbMixerChanNames[MAX_CARDS] = {
 
 static EMU8K emu8k_chip;
 static MixerChannel *awe_chan = NULL;
-static const Bitu emu8k_base = 0x620;
+static const uint16_t emu8k_base = 0x620;
 
 static void AWE_CallBack(Bitu len)
 {
@@ -706,10 +712,14 @@ void SB_INFO::gen_input_reset(void) {
 	gen_input_ofs = 0;
 }
 
+/* not in SB_INFO: a save state has that as a whole */
+static MicClient mic_client[MAX_CARDS];
+static pic_tickindex_t mic_direct_last[MAX_CARDS];
+
 double SB_INFO::gen_1khz_tone(const bool advance) {
 	/* sin() is pretty fast on today's hardware, no lookup table necessary */
 	if (advance) gen_tone_angle++;
-	return sin((gen_tone_angle * M_PI * 1000.0) / dma_dac_srcrate);
+	return sin((gen_tone_angle * 2.0 * M_PI * 1000.0) / dma_dac_srcrate);
 }
 
 int SB_INFO::gen_hiss(unsigned int mask) {
@@ -809,24 +819,19 @@ void SB_INFO::gen_input(Bitu dmabytes,unsigned char *buf) {
 			gen_input_1khz_tone(dmabytes,buf);
 			break;
 		case REC_MICROPHONE:
-#if defined(_MSC_VER) || defined(__MINGW64__)
-			LOG(LOG_SB,LOG_DEBUG)("MIC: IsAvailable=%d", MIC_IsAvailable() ? 1 : 0);
-			if (MIC_IsAvailable()) {
-				// Determine format from current DMA settings
-				bool stereo = mixer.stereo;
-				bool signed16bit = (dma.mode >= DSP_DMA_16);
-				uint32_t sampleRate = dma.rate;
-				LOG(LOG_SB,LOG_DEBUG)("MIC: Generating %u bytes, rate=%u, stereo=%d, 16bit=%d",
-					(unsigned)dmabytes, sampleRate, stereo?1:0, signed16bit?1:0);
-				MIC_GenerateInput(buf, dmabytes, sampleRate, stereo, signed16bit);
-			} else {
-				LOG(LOG_SB,LOG_WARN)("MIC: Not available, using silence");
-				gen_input_silence(dmabytes, buf);
+		{
+			/* dmabytes counts 16-bit samples with 16-bit DMA. The microphone gives signed 16-bit or unsigned 8-bit. */
+			const bool bits16 = (dma.mode == DSP_DMA_16 || dma.mode == DSP_DMA_16_ALIASED);
+			const Bitu bytes = (dma.mode == DSP_DMA_16) ? (dmabytes * 2u) : dmabytes;
+			MIC_GenerateInput(mic_client[card_index],buf,bytes,dma_dac_srcrate,dma.stereo,bits16);
+			if (bits16) {
+				if (!dma.sign) for (Bitu i=1;i < bytes;i += 2) buf[i] ^= 0x80;
 			}
-#else
-			gen_input_silence(dmabytes, buf);
-#endif
+			else if (dma.sign) {
+				for (Bitu i=0;i < bytes;i++) buf[i] ^= 0x80;
+			}
 			break;
+		}
 		default:
 			abort();
 	}
@@ -910,6 +915,191 @@ void SB_INFO::sb_update_recording_source_settings() {
 			recording_source = REC_MICROPHONE;
 		else
 			recording_source = REC_SILENCE;
+	}
+}
+
+/* Full duplex of the Sound Blaster 16: a transfer on the 8-bit DMA channel (commands Cxh) and one on the
+ * 16-bit DMA channel (Bxh) run at the same time, one plays and the other records. Not documented by
+ * Creative; this is what the driver of Windows 98 (SB16.VXD) does:
+ *  - both are auto-init and always of different sizes: what is opened first keeps its format, the driver
+ *    converts the other one. Both have the same sampling rate (41h and 42h), it refuses anything else.
+ *  - they share the IRQ. Mixer register 82h tells which one has reached the end of its block, each is
+ *    acknowledged at its own port (2xEh, 2xFh).
+ *  - to stop only one of them, its DMA channel is masked. D0h/D4h/DAh are for the 8-bit transfer,
+ *    D5h/D6h/D9h for the 16-bit one, a reset of the DSP ends both.
+ *
+ * sb[].dma stays the transfer that plays, with its connection to the mixer. This is the recording next to
+ * it. It is not in SB_INFO, because a save state has that as a whole. "listen to recording source" does not
+ * apply to it. */
+struct SB16_Duplex {
+	bool active;
+	bool paused;            /* D0h or D5h */
+	bool wait_ack;          /* the previous interrupt was not acknowledged in time, see SB_OnEndOfDMA() */
+	bool bits16,stereo,sign,autoinit;
+	uint8_t dma;            /* DMA channel */
+	uint32_t total,left;    /* length of the block and what is left of it, in bytes or 16-bit words */
+	uint32_t rate;          /* sample frames per second */
+	double start;           /* time (PIC_FullIndex) since which it runs without interruption */
+	uint64_t done;          /* and what has been transferred since then */
+};
+static SB16_Duplex duplex[MAX_CARDS];
+
+/* is this the DMA channel of the second transfer? */
+static bool SB16_DuplexOwns(const size_t ci,const DmaChannel * const chan) {
+	return duplex[ci].active && chan != NULL && chan == GetDMAChannel(duplex[ci].dma);
+}
+
+/* start counting the time from now on */
+static void SB16_DuplexResume(const size_t ci) {
+	SB16_Duplex &d = duplex[ci];
+	const DmaChannel * const chan = GetDMAChannel(d.dma);
+
+	PIC_RemoveSpecificEvents(SB16_DuplexEvent,(Bitu)ci);
+	d.start = PIC_FullIndex();
+	d.done = 0;
+	if (d.active && !d.paused && !d.wait_ack && chan != NULL && !chan->masked)
+		PIC_AddEvent(SB16_DuplexEvent,1.0,(Bitu)ci);
+}
+
+static void SB16_DuplexStop(const size_t ci) {
+	duplex[ci].active = false;
+	PIC_RemoveSpecificEvents(SB16_DuplexEvent,(Bitu)ci);
+}
+
+/* record what is due by now */
+static void SB16_DuplexUpdate(SB_INFO &c) {
+	SB16_Duplex &d = duplex[c.card_index];
+	DmaChannel * const chan = GetDMAChannel(d.dma);
+	uint16_t buf[1024];
+
+	if (!d.active || d.paused || d.wait_ack || chan == NULL) return;
+
+	const uint64_t due = (uint64_t)((PIC_FullIndex() - d.start) * d.rate / 1000.0) * (d.stereo ? 2u : 1u);
+	while (d.active && !d.wait_ack && !chan->masked && d.done < due) {
+		Bitu n = (due - d.done) < 1024u ? (Bitu)(due - d.done) : 1024u;
+		if (n > d.left) n = d.left;
+		if (n > (Bitu)chan->currcnt + 1u) n = (Bitu)chan->currcnt + 1u;
+
+		/* gen_input() takes the format from the main transfer */
+		const DMA_MODES mode = c.dma.mode;
+		const bool stereo = c.dma.stereo, sign = c.dma.sign;
+		const Bitu srcrate = c.dma_dac_srcrate;
+		c.dma.mode = d.bits16 ? DSP_DMA_16 : DSP_DMA_8;
+		c.dma.stereo = d.stereo;
+		c.dma.sign = d.sign;
+		c.dma_dac_srcrate = d.rate;
+		c.gen_input(n,(unsigned char*)buf);
+		c.dma.mode = mode;
+		c.dma.stereo = stereo;
+		c.dma.sign = sign;
+		c.dma_dac_srcrate = srcrate;
+
+		n = chan->Write(n,(uint8_t*)buf);
+		if (n == 0) break;
+		d.done += n;
+		d.left -= (uint32_t)n;
+		if (d.left == 0) {
+			const bool pending = d.bits16 ? c.irq.pending_16bit : c.irq.pending_8bit;
+
+			c.SB_RaiseIRQ(d.bits16 ? SB_IRQ_16 : SB_IRQ_8);
+			d.left = d.total;
+			if (!d.autoinit) SB16_DuplexStop(c.card_index);
+			else if (c.dsp.require_irq_ack && pending) d.wait_ack = true;
+		}
+	}
+}
+
+static void SB16_DuplexStart(const size_t ci,const uint8_t dma,const bool bits16,const bool stereo,const bool sign,const bool autoinit,const Bitu total,const Bitu left,const Bitu rate) {
+	SB16_Duplex &d = duplex[ci];
+	DmaChannel * const chan = GetDMAChannel(dma);
+
+	SB16_DuplexStop(ci);
+	if (chan == NULL) return;
+	d.paused = d.wait_ack = false;
+	d.bits16 = bits16;
+	d.stereo = stereo;
+	d.sign = sign;
+	d.autoinit = autoinit;
+	d.dma = dma;
+	d.total = (uint32_t)total;
+	d.left = (uint32_t)left;
+	d.rate = (uint32_t)rate;
+	d.active = true;
+	chan->userData = ci;
+	chan->Register_Callback(DSP_DMA_CallBack);
+	SB16_DuplexResume(ci);
+}
+
+/* A command Bxh or Cxh: does it start a second transfer next to the one that runs? Returns true if everything
+ * is done, false if it is one for sb[].dma. */
+bool SB_INFO::SB16_DuplexCommand(const bool bits16,const bool rec,const bool autoinit,const bool stereo,const bool sign,const Bitu length) {
+	SB16_Duplex &d = duplex[card_index];
+
+	/* it needs two DMA channels: not on a PC-98, where the card has one for both sizes */
+	if (type != SBT_16 || hw.dma8 >= 4 || hw.dma16 < 5 || hw.dma16 >= 8) return false;
+
+	const bool other = (mode == MODE_DMA || mode == MODE_DMA_MASKED || mode == MODE_DMA_PAUSE || mode == MODE_DMA_REQUIRE_IRQ_ACK) &&
+		dma.mode == (bits16 ? DSP_DMA_8 : DSP_DMA_16);
+
+	if (rec) {
+		if ((other && !dma.recording) || (d.active && d.bits16 == bits16)) {
+			LOG(LOG_SB,LOG_NORMAL)("Full duplex: %u-bit recording next to the playback",bits16 ? 16 : 8);
+			(bits16 ? irq.pending_16bit : irq.pending_8bit) = false;
+			SB16_DuplexStart(card_index,bits16 ? hw.dma16 : hw.dma8,bits16,stereo,sign,autoinit,length,length,DSP_RateLimitedFinalSB16Freq_New((unsigned int)freq));
+			return true;
+		}
+	}
+	else if (other && dma.recording) {
+		LOG(LOG_SB,LOG_NORMAL)("Full duplex: %u-bit playback next to the recording",bits16 ? 16 : 8);
+		chan->FillUp();
+		if (mode != MODE_NONE) { /* FillUp() can have been the end of a single cycle transfer */
+			const DSP_MODES old = mode;
+			SB16_DuplexStart(card_index,bits16 ? hw.dma8 : hw.dma16,!bits16,dma.stereo,dma.sign,dma.autoinit,dma.total,dma.left,dma_dac_srcrate);
+			d.paused = (old == MODE_DMA_PAUSE);
+			d.wait_ack = (old == MODE_DMA_REQUIRE_IRQ_ACK);
+			SB16_DuplexResume(card_index);
+		}
+		PIC_RemoveEvents(END_DMA_Event);
+		PIC_RemoveEvents(DMA_DAC_Event);
+		mode = MODE_NONE;
+		dma.mode = dma.mode_assigned = DSP_DMA_NONE;
+		dma.remain_size = 0;
+	}
+	else if (d.active && d.bits16 == bits16) {
+		SB16_DuplexStop(card_index); /* the DMA channel plays now */
+	}
+	return false;
+}
+
+/* The commands that halt, continue and end the transfer of one size. Returns true if there are two transfers and
+ * nothing is left to do for sb[].dma. */
+bool SB_INFO::SB16_DuplexControl(const bool bits16) {
+	SB16_Duplex &d = duplex[card_index];
+
+	if (!d.active) return false;
+	SB16_DuplexUpdate(*this);
+	if (!d.active || d.bits16 != bits16) return dma.mode != (bits16 ? DSP_DMA_16 : DSP_DMA_8);
+
+	switch (dsp.cmd) {
+		case 0xd0: case 0xd5: d.paused = true; break;
+		case 0xd4: case 0xd6: d.paused = false; break;
+		case 0xd9: case 0xda: d.autoinit = false; return true;
+		default: return true;
+	}
+	SB16_DuplexResume(card_index);
+	return true;
+}
+
+/* The interrupt of one size was acknowledged. Both share the IRQ line, and the interrupt handler can have read 82h
+ * before the other one came: it gets another interrupt then. */
+void SB_INFO::SB16_DuplexAck(const bool bits16) {
+	SB16_Duplex &d = duplex[card_index];
+
+	if (!d.active) return;
+	if (irq.pending_8bit || irq.pending_16bit) PIC_ActivateIRQ(hw.irq);
+	if (d.wait_ack && d.bits16 == bits16) {
+		d.wait_ack = false;
+		SB16_DuplexResume(card_index);
 	}
 }
 
@@ -1023,7 +1213,7 @@ void SB_INFO::GenerateDMASound(Bitu size) {
 					   16-bit DMA Read returns word size */
 					read=dma.chan->Write(read,(uint8_t *)&dma.buf.b16[dma.remain_size])
 						>> (dma.mode==DSP_DMA_16_ALIASED ? 1:0);
-					if (read > 0 && !listen_to_recording_source) gen_input_silence(read,(unsigned char*)(&dma.buf.b16[dma.remain_size])); /* mute before going out to mixer */
+					if (read > 0 && !listen_to_recording_source) gen_input_silence(read << (dma.mode==DSP_DMA_16_ALIASED ? 1:0),(unsigned char*)(&dma.buf.b16[dma.remain_size])); /* mute before going out to mixer */
 					Bitu total=read+dma.remain_size;
 #if defined(WORDS_BIGENDIAN)
 					if (dma.sign) chan->AddSamples_s16_nonnative(total>>1,dma.buf.b16);
@@ -1039,7 +1229,7 @@ void SB_INFO::GenerateDMASound(Bitu size) {
 				} else {
 					read=dma.chan->Write(read,(uint8_t *)dma.buf.b16)
 						>> (dma.mode==DSP_DMA_16_ALIASED ? 1:0);
-					if (read > 0 && !listen_to_recording_source) gen_input_silence(read,(unsigned char*)dma.buf.b16); /* mute before going out to mixer */
+					if (read > 0 && !listen_to_recording_source) gen_input_silence(read << (dma.mode==DSP_DMA_16_ALIASED ? 1:0),(unsigned char*)dma.buf.b16); /* mute before going out to mixer */
 #if defined(WORDS_BIGENDIAN)
 					if (dma.sign) chan->AddSamples_m16_nonnative(read,dma.buf.b16);
 					else chan->AddSamples_m16u_nonnative(read,(uint16_t *)dma.buf.b16);
@@ -1255,8 +1445,9 @@ void SB_INFO::DSP_DoDMATransfer(DMA_MODES new_mode,Bitu freq,bool stereo,bool do
 
 	dma.mode=dma.mode_assigned=new_mode;
 	dma.stereo=stereo;
-	irq.pending_8bit=false;
-	irq.pending_16bit=false;
+	/* not that of a recording next to it */
+	if (!duplex[card_index].active || duplex[card_index].bits16) irq.pending_8bit=false;
+	if (!duplex[card_index].active || !duplex[card_index].bits16) irq.pending_16bit=false;
 	switch (new_mode) {
 		case DSP_DMA_2:
 			type="2-bits ADPCM";
@@ -1510,6 +1701,7 @@ void SB_INFO::DSP_Reset(void) {
 	LOG(LOG_SB,LOG_NORMAL)("DSP:Reset");
 	PIC_DeActivateIRQ(hw.irq);
 
+	SB16_DuplexStop(card_index);
 	DSP_ChangeMode(MODE_NONE);
 	DSP_FlushData();
 	dsp.cmd=DSP_NO_COMMAND;
@@ -1569,6 +1761,7 @@ void SB_INFO::DSP_Reset(void) {
 	dsp.highspeed=0;
 	irq.pending_8bit=false;
 	irq.pending_16bit=false;
+	PIC_DeActivateIRQ(hw.irq); /* again: bringing the playback up to date (DSP_ChangeMode) can have ended a block */
 	chan->SetFreq(22050);
 	updateSoundBlasterFilter(22050);
 	//  DSP_SetSpeaker(false);
@@ -2635,6 +2828,9 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 
 			/* Generic 8/16 bit DMA */
 			//      DSP_SetSpeaker(true);       //SB16 always has speaker enabled
+			if (SB16_DuplexCommand((dsp.cmd & 0x10) > 0,(dsp.cmd & 0x8) > 0,(dsp.cmd & 0x4) > 0,
+					(dsp.in.data[0] & 0x20) > 0,(dsp.in.data[0] & 0x10) > 0,
+					1u+(unsigned int)dsp.in.data[1]+((unsigned int)dsp.in.data[2] << 8u))) break;
 			dma.sign=(dsp.in.data[0] & 0x10) > 0;
 			dma.recording=(dsp.cmd & 0x8) > 0;
 			DSP_PrepareDMA_New((dsp.cmd & 0x10) ? DSP_DMA_16 : DSP_DMA_8,
@@ -2646,6 +2842,7 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 		case 0xd5:  /* Halt 16-bit DMA */
 			DSP_SB16_ONLY;
 		case 0xd0:  /* Halt 8-bit DMA */
+			if (SB16_DuplexControl(dsp.cmd == 0xd5)) break;
 			chan->FillUp();
 			//      DSP_ChangeMode(MODE_NONE);
 			//      Games sometimes already program a new dma before stopping, gives noise
@@ -2691,6 +2888,7 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 		case 0xd6:  /* Continue DMA 16-bit */
 			DSP_SB16_ONLY;
 		case 0xd4:  /* Continue DMA 8-bit*/
+			if (SB16_DuplexControl(dsp.cmd == 0xd6)) break;
 			chan->FillUp();
 			if (mode==MODE_DMA_PAUSE) {
 				mode=MODE_DMA_MASKED;
@@ -2707,6 +2905,7 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 			DSP_SB16_ONLY;
 		case 0xda:  /* Exit Autoinitialize 8-bit */
 			DSP_SB2_ABOVE;
+			if (SB16_DuplexControl(dsp.cmd == 0xd9)) break;
 			/* Set mode to single transfer so it ends with current block */
 			dma.autoinit=false;      //Should stop itself
 			chan->FillUp();
@@ -2879,15 +3078,17 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 			dsp.midi_read_with_timestamps = true;
 			break;
 		case 0x20:	/* Direct ADC - 8-bit single sample */
-#if defined(_MSC_VER) || defined(__MINGW64__)
-			if (recording_source == REC_MICROPHONE && MIC_IsAvailable()) {
-				DSP_AddData(MIC_GetDirectADCSample());
+			if (recording_source == REC_MICROPHONE) {
+				/* one sample, for the time since the last one: the program sets the rate by its timing */
+				const pic_tickindex_t now = PIC_FullIndex();
+				const double ms = (double)(now - mic_direct_last[card_index]);
+				uint8_t v = 0x80;
+				mic_direct_last[card_index] = now;
+				MIC_GenerateInput(mic_client[card_index],&v,1,(ms > 0.0 && ms < 50.0) ? 1000.0 / ms : 8000.0,false,false);
+				DSP_AddData(v);
 			} else {
-				DSP_AddData(0x7f);   // fake silent input
+				DSP_AddData(0x7f);   // fake silent input for Creative parrot
 			}
-#else
-			DSP_AddData(0x7f);   // fake silent input for Creative parrot
-#endif
 			break;
 		case 0x88: /* Reveal SC400 ??? (used by TESTSC.EXE) */
 			if (reveal_sc_type != RSC_SC400) break;
@@ -3535,9 +3736,10 @@ Bitu SB_INFO::read_sb(Bitu port,Bitu /*iolen*/) {
 			if (irq.pending_8bit)  {
 				irq.pending_8bit=false;
 				PIC_DeActivateIRQ(hw.irq);
+				SB16_DuplexAck(false);
 			}
 
-			if (mode == MODE_DMA_REQUIRE_IRQ_ACK) {
+			if (mode == MODE_DMA_REQUIRE_IRQ_ACK && !(duplex[card_index].active && dma.mode == DSP_DMA_16)) {
 				chan->FillUp();
 				mode = MODE_DMA;
 			}
@@ -3555,9 +3757,10 @@ Bitu SB_INFO::read_sb(Bitu port,Bitu /*iolen*/) {
 				if (irq.pending_16bit)  {
 					irq.pending_16bit=false;
 					PIC_DeActivateIRQ(hw.irq);
+					SB16_DuplexAck(true);
 				}
 
-				if (mode == MODE_DMA_REQUIRE_IRQ_ACK) {
+				if (mode == MODE_DMA_REQUIRE_IRQ_ACK && !(duplex[card_index].active && dma.mode == DSP_DMA_8)) {
 					chan->FillUp();
 					mode = MODE_DMA;
 				}
@@ -3780,8 +3983,21 @@ static const unsigned char ViBRA_sysdev[] = {
  * Gold PnP). Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the EMU8000 cards the EMU8000 ("WaveTable") if
  * it is active, then the game port (first card only). The ViBRA16S, SB16 PnP, AWE32, SB32 and AWE64 (Gold) IDs are from
  * driver ID lists (Linux sb16 and ns558, Windows 95), not from real cards. */
+class SB16_PnP;
+static SB16_PnP *sb_pnp[MAX_CARDS] = {NULL};
+static void SB_PnP_SetBase(const size_t ci,const Bitu base);
+static void SB_PnP_SetWaveTable(const uint16_t *io);
+
 class SB16_PnP : public ISAPnPDevice {
 	public:
+		/* what the guest has written to the activate and I/O registers, in save states */
+		enum { LD_AUDIO=0, LD_WAVETABLE, LD_GAME, LD_COUNT };
+		struct Regs {
+			uint8_t act[LD_COUNT];		/* 30h */
+			uint8_t unused;
+			uint16_t io[LD_COUNT][3];	/* 60h-65h */
+		} regs = {};
+		bool regs_valid = false; /* false: the card is still as it was configured at power-on */
 		enum Model { ViBRA16C, ViBRA16S, SB16PnP, AWE32, SB32, AWE64, AWE64Gold };
 		size_t ci = 0;
 		Model model = ViBRA16C;
@@ -3789,6 +4005,7 @@ class SB16_PnP : public ISAPnPDevice {
 		int ld_game = -1;       /* logical device number of the game port, -1 if none */
 		SB16_PnP(const size_t n_ci,const Model n_model,const bool wavetable) : ISAPnPDevice() {
 			ci = n_ci;
+			sb_pnp[ci] = this;
 			model = n_model;
 			const bool awe32 = model != ViBRA16C && model != ViBRA16S && model != SB16PnP; /* has an EMU8000 */
 			resource_ident = 0;
@@ -3998,76 +4215,132 @@ class SB16_PnP : public ISAPnPDevice {
 
 			end_write_res();        // END
 		}
+		~SB16_PnP() {
+			if (sb_pnp[ci] == this) sb_pnp[ci] = NULL;
+			if (ci == 0 && regs_valid) { /* a new card starts at the configured ports */
+				MPU401_SetBase(-1);
+				JOYSTICK_SetBase(0x200);
+			}
+		}
+		/* as a PnP BIOS leaves the card: active at the configured resources */
+		void SetDefaults(void) {
+			memset(&regs,0,sizeof(regs));
+			regs.act[LD_AUDIO] = 1;
+			regs.io[LD_AUDIO][0] = (uint16_t)sb[ci].hw.base;
+			if (ci == 0) {
+				const Bitu mpu = MPU401_GetBase();
+
+				regs.io[LD_AUDIO][1] = (uint16_t)(mpu != 0 ? mpu : 0x330);
+				regs.io[LD_AUDIO][2] = 0x388;
+				regs.act[LD_WAVETABLE] = regs.act[LD_GAME] = 1;
+				for (unsigned int i=0;i < 3;i++) regs.io[LD_WAVETABLE][i] = (uint16_t)(emu8k_base + 0x400u*i);
+				regs.io[LD_GAME][0] = 0x200;
+			}
+			regs_valid = true;
+		}
+		void Apply(const int d) {
+			const bool act = regs.act[d] != 0;
+			const uint16_t *io = regs.io[d];
+
+			if (d == LD_AUDIO) {
+				const Bitu base = act ? io[0] : 0;
+
+				SB_PnP_SetBase(ci,base);
+				if (ci == 0) {
+					OPL_SetPorts(base,act ? io[2] : 0);
+					/* The MPU-401 and the game port are devices of their own in DOSBox-X ([midi], [joystick]),
+					 * and Windows can have them as such, besides this card. They follow the card if the
+					 * guest gives them a port, and stay where they are configured otherwise. */
+					MPU401_SetBase((act && io[1] != 0) ? io[1] : -1);
+				}
+				LOG(LOG_SB,LOG_DEBUG)("PnP audio: %s, I/O %03Xh %03Xh %03Xh",act?"active":"inactive",io[0],io[1],io[2]);
+			}
+			else if (d == LD_WAVETABLE) {
+				static const uint16_t none[3] = {0,0,0};
+
+				SB_PnP_SetWaveTable(act ? io : none);
+				LOG(LOG_SB,LOG_DEBUG)("PnP wavetable: %s, I/O %03Xh %03Xh %03Xh",act?"active":"inactive",io[0],io[1],io[2]);
+			}
+			else {
+				JOYSTICK_SetBase((act && io[0] != 0) ? io[0] : 0x200);
+				LOG(LOG_SB,LOG_DEBUG)("PnP game port: %s, I/O %03Xh",act?"active":"inactive",io[0]);
+			}
+		}
+		void ApplyAll(void) {
+			Apply(LD_AUDIO);
+			if (ld_wavetable >= 0) Apply(LD_WAVETABLE);
+			if (ld_game >= 0) Apply(LD_GAME);
+		}
+		/* the registers of the selected logical device, -1 if there is no such device */
+		int CurrentRegs(void) {
+			if (!regs_valid) SetDefaults();
+			if (logical_device == 0) return LD_AUDIO;
+			if (ld_wavetable >= 0 && (int)logical_device == ld_wavetable) return LD_WAVETABLE;
+			if (ld_game >= 0 && (int)logical_device == ld_game) return LD_GAME;
+			return -1;
+		}
+		void config(Bitu val) override {
+			if (val & 1) { /* reset the logical devices: inactive, no resources */
+				memset(&regs,0,sizeof(regs));
+				regs_valid = true;
+				sb[ci].hw.irq = sb[ci].hw.dma8 = sb[ci].hw.dma16 = 0xFF;
+				ApplyAll();
+			}
+		}
 		void select_logical_device(Bitu val) override {
 			logical_device = val;
 		}
 		uint8_t read(Bitu addr) override {
 			uint8_t ret = 0xFF;
+			const int d = CurrentRegs();
+			if (d >= 0) {
+				if (addr == 0x30) return regs.act[d];
+				if (addr >= 0x60 && addr <= 0x65) return (uint8_t)(regs.io[d][(addr - 0x60) >> 1] >> ((addr & 1) ? 0 : 8));
+			}
 			if (logical_device == 0) {
 				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] sound blaster */
-						ret = sb[ci].hw.base >> ((addr & 1) ? 0 : 8);
-						break;
-					case 0x62: case 0x63:   /* I/O [1] MPU */
-						ret = 0x330 >> ((addr & 1) ? 0 : 8); /* FIXME: What I/O port really IS the MPU on? */
-						break;
-					case 0x64: case 0x65:   /* I/O [1] OPL-3 */
-						ret = 0x388 >> ((addr & 1) ? 0 : 8); /* FIXME */
-						break;
 					case 0x70: /* IRQ[0] */
-						ret = sb[ci].hw.irq;
+						ret = sb[ci].hw.irq == 0xFF ? 0 : sb[ci].hw.irq;
 						break;
 						/* TODO: 0x71 IRQ mode */
 					case 0x74: /* DMA[0] */
-						ret = sb[ci].hw.dma8;
+						ret = sb[ci].hw.dma8 == 0xFF ? 4 : sb[ci].hw.dma8;
 						break;
 					case 0x75: /* DMA[1] */
 						ret = sb[ci].hw.dma16 == 0xFF ? sb[ci].hw.dma8 : sb[ci].hw.dma16;
+						if (ret == 0xFF) ret = 4;
 						break;
 
-				}
-			}
-			else if ((int)logical_device == ld_wavetable) {
-				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] EMU8000 */
-						ret = (uint8_t)(emu8k_base >> ((addr & 1) ? 0 : 8));
-						break;
-					case 0x62: case 0x63:   /* I/O [1] EMU8000 + 400h */
-						ret = (uint8_t)((emu8k_base + 0x400) >> ((addr & 1) ? 0 : 8));
-						break;
-					case 0x64: case 0x65:   /* I/O [2] EMU8000 + 800h */
-						ret = (uint8_t)((emu8k_base + 0x800) >> ((addr & 1) ? 0 : 8));
-						break;
-				}
-			}
-			else if ((int)logical_device == ld_game) {
-				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] gameport */
-						ret = 0x200 >> ((addr & 1) ? 0 : 8);
-						break;
 				}
 			}
 
 			return ret;
 		}
 		void write(Bitu addr,Bitu val) override {
+			const int d = CurrentRegs();
+			if (d >= 0) {
+				if (addr == 0x30) { /* activate: an inactive device does not answer on its ports */
+					regs.act[d] = val & 1;
+					Apply(d);
+					return;
+				}
+				if (addr >= 0x60 && addr <= 0x65) {
+					static const uint8_t lowmask[LD_COUNT][3] = {{0xF0,0xFE,0xFC},{0xFC,0xFC,0xFC},{0xF8,0,0}};
+					const unsigned int n = (unsigned int)(addr - 0x60) >> 1u;
+					uint16_t &io = regs.io[d][n];
+
+					if (n > 0 && (ci != 0 || d == LD_GAME)) return; /* no such range */
+					if (!(addr & 1)) { /* takes effect with the low byte, which comes second */
+						io = (uint16_t)((io & 0xFF) | ((val & (d == LD_WAVETABLE ? 0xF : 0x3)) << 8));
+						return;
+					}
+					io = (uint16_t)((io & 0xFF00) | (val & lowmask[d][n]));
+					Apply(d);
+					return;
+				}
+			}
 			if (logical_device == 0) {
 				switch (addr) {
-					case 0x30:  /* activate range */
-						/* TODO: set flag to ignore writes/return 0xFF when "deactivated". setting bit 0 activates, clearing deactivates */
-						break;
-					case 0x60: case 0x61:   /* I/O [0] sound blaster */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: Sound Blaster I/O port changing not implemented yet\n");
-						break;
-					case 0x62: case 0x63:   /* I/O [1] MPU */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: MPU I/O port changing not implemented yet\n");
-						break;
-					case 0x64: case 0x65:   /* I/O [1] OPL-3 */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: OPL-3 I/O port changing not implemented yet\n");
-						break;
 					case 0x70: /* IRQ[0] */
 						if (val & 0xF)
 							sb[ci].hw.irq = val;
@@ -4087,17 +4360,6 @@ class SB16_PnP : public ISAPnPDevice {
 							sb[ci].hw.dma16 = val & 7;
 						break;
 
-				}
-			}
-			else if ((int)logical_device == ld_wavetable) {
-				/* TODO: moving the EMU8000 (I/O [0-2] at 60h-65h) */
-			}
-			else if ((int)logical_device == ld_game) {
-				switch (addr) {
-					case 0x60: case 0x61:   /* I/O [0] gameport */
-						/* TODO: on-the-fly changing */
-						//LOG_MSG("ISA PnP Warning: Gameport I/O port changing not implemented yet\n");
-						break;
 				}
 			}
 		}
@@ -4133,6 +4395,11 @@ std::string GetSBhdma() {
 static void DSP_DMA_CallBack(DmaChannel * chan, DMAEvent event) {
 	const size_t ci = chan->userData;
 	assert(ci < MAX_CARDS);
+	if (SB16_DuplexOwns(ci,chan)) {
+		if (event==DMA_READ_COUNTER) SB16_DuplexUpdate(sb[ci]);
+		else if (event==DMA_MASKED || event==DMA_UNMASKED) SB16_DuplexResume(ci);
+		return;
+	}
 	if (chan!=sb[ci].dma.chan || event==DMA_REACHED_TC) return;
 	else if (event==DMA_READ_COUNTER) {
 		sb[ci].chan->FillUp();
@@ -4304,6 +4571,18 @@ static void DMA_DAC_Event(Bitu val) {
 	}
 	else {
 		PIC_AddEvent(DMA_DAC_Event,1000.0 / sb[ci].dma_dac_srcrate,(ci << CARD_INDEX_BIT));
+	}
+}
+
+static void SB16_DuplexEvent(Bitu val) {
+	assert(val < MAX_CARDS);
+	SB16_Duplex &d = duplex[val];
+	const DmaChannel * const chan = GetDMAChannel(d.dma);
+
+	SB16_DuplexUpdate(sb[val]);
+	if (d.active && !d.paused && !d.wait_ack && chan != NULL && !chan->masked) {
+		PIC_RemoveSpecificEvents(SB16_DuplexEvent,val);
+		PIC_AddEvent(SB16_DuplexEvent,1.0,val);
 	}
 }
 
@@ -4606,17 +4885,38 @@ class SBLASTER: public Module_base {
 			if (sb[ci].tandy && sb[ci].type == SBT_16 && !IS_PC98_ARCH)
 				TandyConfigReadHandler.Install(sb[ci].hw.base+0x404u,read_sb_tandy_configs[ci],IO_MB);
 		}
+		void UninstallDSPPorts() {
+			for (Bitu i=4;i<=0xf;i++) {
+				ReadHandler[i].Uninstall();
+				WriteHandler[i].Uninstall();
+			}
+		}
 	public:
+		/* ISA Plug & Play: 0 = no ports */
+		void PnP_SetBase(const Bitu base) {
+			if (sb[ci].type == SBT_NONE) return;
+			UninstallDSPPorts();
+			if (base == 0) return;
+			sb[ci].hw.base = base;
+			InstallDSPPorts();
+		}
+		/* The EMU8000 decodes bits 8-11 of the port: it can only be moved within 6xxh, Axxh and Exxh */
+		void SetWaveTablePorts(const uint16_t *io) {
+			for (unsigned int i=0;i < 3;i++) {
+				EmuReadHandler[i].Uninstall();
+				EmuWriteHandler[i].Uninstall();
+				if ((io[i] & 0xF00u) != 0x600u + 0x400u*i) continue;
+				EmuReadHandler[i].Install(io[i], read_emu8k, IO_MB | IO_MW, 4);
+				EmuWriteHandler[i].Install(io[i], write_emu8k, IO_MB | IO_MW, 4);
+			}
+		}
 		/* The PAS Plus/16 driver turns the Sound Blaster emulation on and off and moves its
 		 * base/IRQ/DMA through the PAS registers (F788h, F789h, FB8Ah). */
 		void PAS_SetCompat(bool enable, Bitu base, Bitu irq, Bitu dma) {
 			if (sb[ci].type == SBT_NONE) return;
 			sb[ci].hw.irq = irq;
 			sb[ci].hw.dma8 = (uint8_t)dma;
-			for (Bitu i=4;i<=0xf;i++) {
-				ReadHandler[i].Uninstall();
-				WriteHandler[i].Uninstall();
-			}
+			UninstallDSPPorts();
 			sb[ci].hw.base = base;
 			if (enable) InstallDSPPorts();
 		}
@@ -4865,8 +5165,11 @@ class SBLASTER: public Module_base {
 				CMS_Init(section);
 			}
 
-			if (sb[ci].pas_type != 0)
+			if (sb[ci].pas_type != 0) {
+				const std::string pirq = section->Get_string("pas irq"),pdma = section->Get_string("pas dma");
+				PAS_SetDefaults(pirq == "auto" ? -1 : atoi(pirq.c_str()),pdma == "auto" ? -1 : atoi(pdma.c_str()));
 				PAS_Init(sb[ci].pas_type, sb[ci].hw.base, sb[ci].hw.irq, sb[ci].hw.dma8, sb[ci].mixer.enabled);
+			}
 
 			if (sb[ci].type==SBT_NONE || sb[ci].type==SBT_GB) return;
 
@@ -4887,12 +5190,8 @@ class SBLASTER: public Module_base {
 					sb[ci].awe32 = false;
 				} else {
 					emu8k_chip.ChangeAddr(emu8k_base);
-					EmuReadHandler[0].Install(emu8k_base, read_emu8k, IO_MB | IO_MW, 4);
-					EmuWriteHandler[0].Install(emu8k_base, write_emu8k, IO_MB | IO_MW, 4);
-					EmuReadHandler[1].Install(emu8k_base + 0x400, read_emu8k, IO_MB | IO_MW, 4);
-					EmuWriteHandler[1].Install(emu8k_base + 0x400, write_emu8k, IO_MB | IO_MW, 4);
-					EmuReadHandler[2].Install(emu8k_base + 0x800, read_emu8k, IO_MB | IO_MW, 4);
-					EmuWriteHandler[2].Install(emu8k_base + 0x800, write_emu8k, IO_MB | IO_MW, 4);
+					const uint16_t io[3] = {emu8k_base, emu8k_base + 0x400, emu8k_base + 0x800};
+					SetWaveTablePorts(io);
 					awe_chan = MixerChanAwe.Install(AWE_CallBack, 44100, "AWE");
 					awe_chan->Enable(true);
 					LOG_MSG("AWE32: EMU8000 on port %03Xh RAM %d KB", (unsigned)emu8k_base, memsize);
@@ -5162,6 +5461,8 @@ ASP>
 		}
 
 		~SBLASTER() {
+			ISA_PNP_devunreg(sb_pnp[ci]); /* a reset makes a new one */
+
 			// DSP reset NOW: DSP_Reset will call Mixer FillUp() which will segfault if done any later in this destructor
 			if (!(sb[ci].type==SBT_NONE || sb[ci].type==SBT_GB)) sb[ci].DSP_Reset(); // Stop everything
 
@@ -5202,6 +5503,14 @@ ASP>
 
 static SBLASTER* test[MAX_CARDS] = {NULL};
 
+static void SB_PnP_SetBase(const size_t ci,const Bitu base) {
+	if (test[ci] != NULL) test[ci]->PnP_SetBase(base);
+}
+
+static void SB_PnP_SetWaveTable(const uint16_t *io) {
+	if (test[0] != NULL && sb[0].awe32) test[0]->SetWaveTablePorts(io);
+}
+
 /* Pro AudioSpectrum hooks (pas.cpp, adlib.cpp). The PAS is only ever card 0. */
 void SB_PAS_SetCompat(bool enable, Bitu base, Bitu irq, Bitu dma) {
 	if (test[0] != NULL) test[0]->PAS_SetCompat(enable, base, irq, dma);
@@ -5232,9 +5541,7 @@ void SBLASTER_ShutDown(Section* /*sec*/) {
 #if HAS_HARDOPL
 	HARDOPL_Cleanup();
 #endif
-#if defined(_MSC_VER) || defined(__MINGW64__)
 	MIC_Shutdown();
-#endif
 }
 
 void SBLASTER_OnReset(Section *sec) {
@@ -5275,13 +5582,6 @@ void SBLASTER_DOS_Boot(Section *sec) {
 void SBLASTER_Init() {
 	LOG(LOG_MISC,LOG_DEBUG)("Initializing Sound Blaster emulation");
 
-#if defined(_MSC_VER) || defined(__MINGW64__)
-	// Initialize microphone input for recording support
-	if (MIC_Initialize()) {
-		LOG(LOG_MISC,LOG_DEBUG)("Microphone input initialized successfully");
-	}
-#endif
-
 	AddExitFunction(AddExitFunctionFuncPair(SBLASTER_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(SBLASTER_OnReset));
 	AddVMEventFunction(VM_EVENT_DOS_EXIT_BEGIN,AddVMEventFunctionFuncPair(SBLASTER_DOS_Exit));
@@ -5296,6 +5596,7 @@ void *DMA_Silent_Event_PIC_Event = (void*)((uintptr_t)DMA_Silent_Event);
 void *DSP_FinishReset_PIC_Event = (void*)((uintptr_t)DSP_FinishReset);
 void *DSP_RaiseIRQEvent_PIC_Event = (void*)((uintptr_t)DSP_RaiseIRQEvent);
 void *END_DMA_Event_PIC_Event = (void*)((uintptr_t)END_DMA_Event);
+void *SB16_DuplexEvent_PIC_Event = (void*)((uintptr_t)SB16_DuplexEvent);
 
 void *SB_DSP_DMA_CallBack_Func = (void*)((uintptr_t)DSP_DMA_CallBack);
 void *SB_DSP_ADC_CallBack_Func = (void*)((uintptr_t)DSP_ADC_CallBack);
@@ -5341,6 +5642,8 @@ void POD_Save_Sblaster( std::ostream& stream )
 	// *******************************************
 
 	sb[ci].chan->SaveState(stream);
+
+	WRITE_POD( &duplex, duplex );
 }
 
 
@@ -5397,4 +5700,55 @@ void POD_Load_Sblaster( std::istream& stream )
 
 
 	sb[ci].chan->LoadState(stream);
+
+	/* older states end here */
+	READ_POD( &duplex, duplex );
+	if( stream.gcount() != (std::streamsize)sizeof(duplex) ) {
+		memset( &duplex, 0, sizeof(duplex) );
+		stream.clear();
+	}
+}
+
+/* the last part of the "Mixer" component: a state of an older version ends before it */
+void POD_Save_Sblaster_PnP( std::ostream& stream )
+{
+	if( stream.fail() ) return;
+
+	/* ISA Plug & Play: the ports that the guest has given to the cards */
+	for (size_t i=0;i < MAX_CARDS;i++) {
+		SB16_PnP::Regs regs = {};
+		const uint8_t valid = (sb_pnp[i] != NULL && sb_pnp[i]->regs_valid) ? 1 : 0;
+
+		if (valid) regs = sb_pnp[i]->regs;
+		WRITE_POD( &valid, valid );
+		WRITE_POD( &regs, regs );
+	}
+}
+
+void POD_Load_Sblaster_PnP( std::istream& stream )
+{
+	if( stream.fail() ) return;
+
+	for (size_t i=0;i < MAX_CARDS;i++) {
+		SB16_PnP::Regs regs = {};
+		uint8_t valid = 0;
+
+		READ_POD( &valid, valid );
+		READ_POD( &regs, regs );
+		if( stream.gcount() != (std::streamsize)sizeof(regs) ) {
+			valid = 0;
+			stream.clear();
+		}
+		if (sb_pnp[i] == NULL) continue;
+		if (valid) {
+			sb_pnp[i]->regs = regs;
+			sb_pnp[i]->regs_valid = true;
+			sb_pnp[i]->ApplyAll();
+		}
+		else if (sb_pnp[i]->regs_valid) { /* never moved, or an older state: back to the ports of the configuration */
+			if (i == 0) MPU401_SetBase(-1);
+			sb_pnp[i]->SetDefaults();
+			sb_pnp[i]->ApplyAll();
+		}
+	}
 }

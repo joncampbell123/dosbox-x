@@ -435,8 +435,12 @@ throttles the guest by duty cycle.
     without DOSBox-X seeing it, and the dynamic core's code pages have page handlers of their
     own (`MEM_SetPageHandler()`), which would be MMIO under KVM; the reset puts the old ones
     back and the slots follow.
-  - **TSC:** on the emulated core, `CPU_RDTSC()` gives the host's TSC plus KVM's offset for the
-    guest (`CPU_RDTSCHook`), so it goes on at the same rate and never goes back.
+  - **TSC:** on the emulated core, `CPU_RDTSC()` goes on from the guest's TSC in KVM at the host's
+    rate, but with the emulated time (`CPU_RDTSCHook`, `KVM_HeldTSC()`), and never goes back. Back in
+    KVM the vCPU's TSC gets that value. Until 2026-12-29 it was the host's TSC. The emulated time
+    comes in bursts there (10 ms in 1.4 ms of the host's, after the guest had fallen behind), and Linux,
+    which draws its console and then measures the TSC, got 0.4 to 2 GHz instead of 4. Test:
+    src/tools/cputest/tscvga.asm: 220 to 5594 MHz before, 3991 to 3993 now.
   - **Cycles:** with auto-adjusted cycles, KVM's (nanoseconds) and the emulated core's
     (instructions) are kept apart and swapped at each switch; the cycles left in the current
     millisecond are scaled and the auto-adjustment starts over. The emulated core starts at
@@ -775,8 +779,14 @@ throttles the guest by duty cycle.
   the host's time of each KVM_RUN with its exit (the delay of I/O ports included), only with auto-adjusted cycles. Test:
   src/tools/cputest/tscpit.asm (18700 MHz before, 4050 after, 3985 over 0.9 s). Linux then reads 3.4 to 4.1 GHz. Quake
   415 -> 455 fps, Doom and kvmbench the same, polling 3DAh for the retrace steadier.
-- [ ] Windows 98 (the image of w98run2.sh in ~/.cache/dosbox-x-ai-kvm-tools) does not get to the end of the run in about
-  1 of 10 starts: 2 of 17 before `KVM_KeepUp()`, 1 of 21 after. It was at 800x600 then. Cause not known.
+- [x] The Windows 98 test image (~/.cache/dosbox-x-ai-kvm-tools/w98) did not get to the end of the run in some starts
+  (2026-12-26). Not a DOSBox-X fault, two causes:
+  - The test ran without `serial1=disabled` and `serial2=disabled`, which the image was installed with: Windows found
+    new ports and waited for its CD ("serial.vxd"). Use the run.conf next to the image.
+  - The missing TLB flush of Windows 9x again (FlushMappedCacheBlock, see TODO.md; image not patched with patcher9x):
+    DirectCD crashed 3 times while its CDRTC.DLL was loaded. With the serial ports disabled 1 of 35 starts failed, on a
+    busy host. A trace of a failed start had all 33268 sectors right, with the right page in the disk cache. The copy
+    that Windows made of it had another page of the cache, with the address corrections of the right one applied to it.
 - **`MEM_SlowPath` conflicts**: when two devices claim a page, the handler table entry is left
   empty and resolved on every access. `MEM_ClassifyPage` returns whichever handler won.
 - **Guest physical 0xfffbc000-0xfffbffff is KVM's** (identity map page and the TSS set with
@@ -790,6 +800,12 @@ throttles the guest by duty cycle.
   the Voodoo registers): the KVM core runs such an instruction on the normal core (step 24).
   It does `REP OUTSW`/`OUTSD` one element per exit (it batches `REP INSW`), which is why the
   IDE data port writes are queued.
+  For other ports `KVM_RepOut()` does most of a long `REP OUTS` itself since 2026-12-29: after four exits
+  of the same instruction it takes the registers, sends the elements up to the end of the page while there
+  is emulated time, and leaves the last one to KVM. Before, each element cost about 10 us, since KVM enters
+  the guest again after each. In 1000 bytes per second, before / after / dynamic_x86: NE2000 packets 190 /
+  2850 / 3690, writes to an AHA-1520 (`REP OUTSW` of 128 bytes) 216 / 1336 / 2912. Not in long mode.
+  Test: src/tools/cputest/repouts.asm.
 - **Windows 98 image** (`~/emu/win98`): `BootGUI=0`, it boots to the DOS prompt. A test copy
   needs `WIN` in `AUTOEXEC.BAT` (step 24).
 - **Changing the CPU type at run time** calls `KVM_CoreInit()` again, which sets the CPUID
@@ -800,6 +816,17 @@ throttles the guest by duty cycle.
   or auto, which includes kvm.
 - **Pages above 4GB** (`memory file` + `Mem4GBPageHandler`) are plain RAM in the memory file
   and have a slot of their own since 2026-12-26 (`KVM_ApplyMapChanges()`), for PSE-36 and PAE guests.
+- **Intel hosts** (tested 2026-12-27) differ from AMD hosts in this:
+  - VMX keeps CR0.NE set for the CPU whatever the guest has there. An x87 exception that is not masked gives the guest
+    #MF (INT 10h) and not a stop until IRQ 13. `kvm_dnow` has breakpoints on the guest's #MF handlers for that. Windows
+    98 has two interrupt tables, one with a ring 0 gate for vector 10h and one with a ring 3 gate. An exception in ring
+    0 through the second becomes #GP, so the #GP handler is watched too, as long as x87 exceptions are not masked. Do
+    not decide that from the table that is loaded at the moment: the guest changes it without an exit.
+  - VM entry is refused (reason 80000021h) with "blocking by STI" and IF clear. `KVM_PutState()` clears it when DOSBox-X
+    has changed the registers.
+  - There is no SYSCALL in 32-bit code, KVM's emulation of it is wrong in long mode (see TODO.md).
+- **The ring of queued writes** has room for 169, but Linux 6.1 can take it as full with 85, depending on the
+  position in it. The write then exits, which works; only the measurement of the cost failed.
 
 ## Open issues of the KVM core
 
@@ -827,19 +854,64 @@ throttles the guest by duty cycle.
   In Windows 98, 22Eh and 331h look like counted loops of 65536 and 3 x 16384 reads (sound card
   detection), under a second together. The ports other than 40h and 3DAh come to
   about 490000 exits, 3-4 s at 6-9 us each, spread over many devices.
-- **Exit-heavy guests at low fixed cycle counts** can still run slower than on an emulated
-  core: exit costs vary, and the estimate (`KVM_Overhead()`) errs towards charging the guest,
-  so that it never gets free time. (Mode 13h no longer exits, step 21.)
+- **Exit-heavy guests at low fixed cycle counts (2026-12-30, cbac2edd5).** Exits that took longer than the estimate were
+  charged to the guest, quicker ones took nothing off: 0.1-0.2 us per exit, of the 3 or 20 us that an emulated
+  millisecond has at 3000 or 20000 cycles. With fixed cycles quicker exits now pay for slower ones (`kvm.exit_credit`),
+  and a KVM_RUN with queued writes that the slice timer ended is not charged half an exit. Emulated ms, one run each:
+
+  | | normal | KVM before | KVM since |
+  |---|---|---|---|
+  | OUTBENCH, 20000 cycles | 924 | 13534 | 2120 |
+  | IOBENCH, 20000 cycles | 1150 | 23363 | 10261 |
+  | CBBENCH, 3000 cycles | 251 | 13640 | 5278 |
+  | 200000 loops of 100 turns and one port read, 3000 cycles | 27401 | 28340 | 9424 |
+
+  Windows 95 did not like it: about half of its starts at `fixed 30000` stopped with "Windows protection error" (0 of 43
+  with the builds before). `max_ran` was applied before the cost of the exit was taken off, so a guest with little left of
+  its time slice was charged nothing for what it ran. Fixed the same day by the old order (18f790c19): 0 of 27 starts, 8 of 13
+  with the build before in the same run. The faster exits stay, only port reads lost a little (12.6 s instead of 10.2).
+  When comparing builds: it depends on the load of the host (none of 10 starts failed while a compiler ran), so run them
+  alternately, on an idle host.
+
+  At 100000 cycles no difference. Not at `cycles=max`: OUTBENCH was 28% slower with it. Windows 98 at 30000 cycles is at
+  the desktop after 19 instead of 23 s. 2 of about 140 starts stopped before the desktop, 0 of 137 with the build before;
+  0 of 80 each in the last series. The screens of those two were not seen. Later stops at 30000 cycles showed the known
+  crash of Explorer (Windows 9x TLB fault, the image is not patched): 2 of 128 starts, 5 of 143 with `KVM_RunFirst()`.
 - **Planar and unchained VGA modes** (16 colours, mode X/Y) exit for every video memory
-  access under KVM; the guest runs on an emulated core while that dominates (step 26). The
-  thresholds (40% to switch, 25% to stay, 20 ms and 50 ms) are first guesses, tuned on FastDoom
-  only. A guest whose VGA use comes in short bursts may switch often, and each switch back
-  resets the dynamic core's code cache.
-- **Short slices** (exit-bound guests at `cycles=max`) still spend part of their time
-  re-arming the slice timer.
-- **Paging changes inside the guest are not noticed** until the state is fetched: the first MB
-  layout (`firstmb`, EMS) follows the paging state DOSBox-X last saw. With
-  `KVM_CAP_SYNC_REGS` the core can check CR0 after every exit.
+  access under KVM; the guest runs on an emulated core while that dominates (step 26). It goes
+  back after four periods of 50 ms in a row with little access (2026-12-28; one period before, four
+  only after Voodoo use). Measured in 45 s: Duke Nukem 1 3 switches instead of 88 and 16 frames
+  per second as on the dynamic core instead of 14.7, Cosmo 10 instead of 182 and Keen 4 11 as
+  before, both with the same frame rate; Wolfenstein 3D, FastDoom and Quake unchanged.
+  Resetting the dynamic core's code cache at each switch back costs 0.02-0.05 ms and
+  translating the code again 1.0-1.6 ms: at most 0.5% of the time (Cosmo, 170 switches).
+- **Timer interrupts back to back (2026-12-28).** Cosmo sometimes hung at its start (2 of about
+  165 runs): it sets its tick counter to -1 and waits for 0, and two ticks came before its loop
+  ran again. A KVM_RUN was charged up to 20 us more than its budget (a whole emulated millisecond
+  at 20000 cycles), and an exit for an interrupt window its whole cost. Now: the budget at the
+  most, the cost of an interrupt window exit is estimated like that of the others, and a KVM_RUN
+  that ended more than 20 us late (the host ran something else) is charged a quarter of its
+  budget. Test and numbers: `src/tools/pictest/ticktest.asm`. Taking the thread's CPU time for the
+  time the guest ran did not help. CBBENCH takes about 5% longer.
+- [x] **Cosmo still hung at its start at times** (fixed 2026-12-30, 776e4cff5), the item above did not end it: 10 of 138 starts
+  before the change for exit-heavy guests, 7 of 258 with it, at 8000 and 20000 fixed cycles. The log at the exit then had
+  only `out 020h` (about 7900 in 8 s): the timer interrupt went on, the program waited. The cause was the same: the next
+  tick waited already when the handler returned. Now the guest runs up to 64 instructions on the normal core before an IRQ
+  is delivered, below 200000 cycles (`KVM_RunFirst()`): 0 of 120 starts, and `ticktest` sees no late tick at all.
+  - Only once for each IRQ: Windows 98 waits for the timer in a loop that enables interrupts for an instant, and the 64
+    instructions always ended with interrupts disabled. The IRQ never came, and it hung at its logo every time.
+  - The rest of the time slice has to go to `CPU_CycleLeft` meanwhile. Without that the emulated time jumped ahead and
+    back: PITWAIT saw reloads that were none, and Windows 98 stopped with the NDIS protection error (the delay loop,
+    see below) in 6 of about 208 starts at 150000 cycles, 0 of 256 since.
+  - Not tested: a busy host, an Intel host.
+- **Short slices** (exit-bound guests at `cycles=max`): re-arming the slice timer takes about 5% of the time of a port
+  read (measured 2026-12-30). Not worth a change.
+- [x] **Paging changes inside the guest were not noticed** until the state was fetched (fixed 2026-12-28): the EMS page
+  frame (`firstmb`) followed the paging state that DOSBox-X saw last. A program that turned paging on, called the
+  BIOS and went back to real mode read the RAM below the EMS pages, and its writes went there. Now CR0 in
+  `kvm_run` is checked before each KVM_RUN, and while paging is on nothing is mapped at the page frame: the first access
+  after paging was turned off exits, and goes to the EMS page. Left: right after paging was turned on, the EMS pages
+  are still there until the next exit, and hosts without `KVM_CAP_SYNC_REGS` are as before. Test: `src/tools/emspaging`.
 - **A port handler that reads guest linear memory and faults** (`GuestPageFaultException`)
   while its I/O exit is still pending would raise the #PF after the I/O instruction instead
   of at it. No such handler is known to fault in practice (Glide's parameters are in DOS
@@ -867,28 +939,44 @@ throttles the guest by duty cycle.
   350 MHz and up (AMDK6UPD.EXE replaces NDIS.VXD) and the unofficial FIX95CPU (patches both
   drivers) apply to guests under KVM too. Nothing to fix in DOSBox-X: slowing LOOP down is
   not something KVM can do.
+  **With `cycles=max` it now fails every time (2026-12-28):** 7 of 7 boots, since 65d9085f7 (the emulated time
+  keeps up with the TSC during exits, which Linux needs): 0 of 4 boots worked with it, 4 of 4 with the version before.
+  Low cycles make the loops take longer in emulated time. Boots that worked: `max limit 100000` 3 of 4,
+  `max limit 60000` 9 of 10, `fixed 60000` 17 of 18 (then the error did not name NDIS, so probably ESDI_506.PDR),
+  `fixed 30000` 22 of 22. Switching to automatic cycles on the desktop worked in 2 of 2 runs, a program there got 13 times
+  faster. A restart of Windows needs the low cycles again. The help text of `core` says so.
 - **3DNow! (cputype=k6_2, 2026-12-25):** current CPUs raise #UD for it, which goes to the guest without an exit.
   So a hardware breakpoint sits on the guest's #UD handler (up to 4 handlers are remembered, looked up in
   the IDT before each KVM_RUN). If the instruction was a 3DNow! one, the exception is undone and the normal
   core runs it and what follows, 400 instructions at a time while there is more 3DNow!. Limits: a guest that loads another
   IDT and runs 3DNow! without an exit in between (1 ms at most) gets the #UD; only debug registers the guest
   does not use are available.
+  In long mode too (2026-12-26), with the 64-bit core. KVM ignores the guest's own breakpoints while DOSBox-X has some
+  (KVM_GUESTDBG_USE_HW_BP), so DR7.GD is set: each MOV with a debug register exits and DOSBox-X runs it. The CPU clears
+  GD with every #DB, also with one that KVM delivers to the guest: it is set again after each debug exit, and
+  DOSBox-X delivers the guest's #DB itself.
 - **The FPU state goes through KVM_GET_XSAVE and KVM_SET_XSAVE (2026-12-25).** KVM_GET_FPU and KVM_SET_FPU have no
   MXCSR and ignore the XSAVE header: parts with initial values were read as old values, and writes to them
   were lost. States saved before have MXCSR 0; loading takes 1F80h instead. Also, an EFER set with KVM_SET_MSRS
   has to go into kvm_run's sregs too, or the next KVM_RUN sets the old one again.
 - **NMI (2026-12-26):** goes into the vCPU with KVM_NMI, which also holds back another one until the IRET. Before,
   DOSBox-X delivered it with an EIP that was not up to date and, since it never saw the IRET, only once.
-- **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
-  of CacheBlocks" partway through the test, also with the build from before this session; the
-  normal core and KVM run it. A dynamic core problem, not investigated.
-- **Windows 95 with 16 MB** (`~/emu/win95/dosbox.conf`, `memsize=16`): under KVM the desktop
-  came up but the Win32 test program started from `WIN.INI` did not run in 400 s; the dynamic
-  core ran it, and so did KVM with 32 MB, and the build from before steps 24-26 behaved the
-  same. Probably Windows waiting on something rather than the KVM core: a prompt about the
-  daylight saving time change, the NE2000 card not working (the test configuration leaves it
-  out; AUTOTYPE's Enter dismissed one such dialog), or reinstalling the IDE driver and asking
-  to restart. Not investigated yet.
+- **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ended with "Ran out
+  of CacheBlocks" partway through the test in October. Fixed by a later change: on 2026-12-27
+  the version of 2026-10-26 failed the same test and the current one passed it, with
+  dynamic_x86 and dynamic_rec, several CPU types and "dynamic core cache block size" 1 too.
+  Which change it was is not known.
+- [x] **Windows 95 with 16 MB** (`memsize=16`): a program in `WIN.INI` did not run under KVM (seen in October). Not
+  so on 2026-12-28, with `cycles=fixed 60000` and `max limit 60000`: it runs once the message about the network adapter
+  that is not there has been closed.
+- [x] **Slow motion with high fixed cycles while the guest polls** (2026-12-28; found as "Starting Windows 95..." for 24-27 s
+  with `cycles=fixed 200000`, now 4 s). A cycle is a nanosecond that the guest runs, the exits did not count, and
+  `KVM_KeepUp()` was only for auto-adjusted cycles: 2 s of INT 16h polling took 24 s of the host with 200000 cycles, 105 s with
+  1000000. Now with fixed cycles too, but only when the guest falls behind: what it ran ahead of the host's time, up to an
+  emulated millisecond, pays for the exits first. (Charging each exit made FastDoom 5% slower at 60000 cycles.) Test:
+  `src/tools/pictest/polltest.asm`. FastDoom, Doom, Quake, Cosmo, Duke Nukem 1, Keen 4, Windows 98 and
+  Windows 95 (`fixed 30000`, 8 of 8 boots) are as before; late timer ticks (ticktest) too. The TSC against the PIT with
+  200000 cycles (tscpit): 4.1 GHz, 14-17 before.
 
 - [x] **Windows XP does not use DMA for the CD-ROM drive during Setup: by design of XP.** Its
   `atapi.sys` (SP3) checks mode page 2Ah (the function at 1AD10h) at 1DD72h, but skips the
@@ -906,12 +994,32 @@ throttles the guest by duty cycle.
 31. **OS/2** once the floppy controller emulation is complete.
 32. **The other open issues above.**
 
-- [ ] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
-  - Once "E_Exit: BIOS error: POST function called while in protected/vm86
+- [x] Loading a save state while a DOS program waits in Open Watcom's delay() failed in most runs. Not the KVM core:
+  delay() reads the DOS time, for which `DOS_GetSystemTime()` runs INT 1Ah in a `DOSBOX_RunMachine()` of its own. The
+  host's stack is not in the state, so a state saved in that call and loaded outside of it ended the shell's loop at
+  once, and the other way round the program ended into a loop that nothing left. With KVM most of the time goes into
+  callbacks, so it hit often. Now `DOSBOX_WhenSettled()` (dosbox.h) delays the hotkey, menu and BREAK until no such call
+  runs, 100 ms at most (a second since 2026-12-29: a beep takes 300 to 500 ms, and 14 of 24 states were saved in the middle
+  of one). Test: `src/tools/savestatetest`.
+- [x] Left of it: a state of a program that waits for a key in INT 21h. It now holds the machine as it was just before the
+  call, with what has been typed of a line (`DOS_RestartInputCall`, dos.cpp), and loading a state from outside of such
+  calls leaves those of the replaced program with an exception (`DOSBOX_LeaveNestedCalls()`, dosbox.cpp).
+- [x] SAVESTATE at a breakpoint (or after the debugger's hotkey or the agent's pause) in the middle of a nested call: the
+  state is of exactly that stop. If the program's call can be done again (input calls that wait, the time and date calls,
+  AH=06h/0Bh), its registers are in the state too, and `DOS_FinishLostCall()` does it again when the nested call returns.
+  Others (screen output, disk delays, a second nested call in the first) still fit in the same call only: SAVESTATE says so,
+  and loading them outside of a nested call is refused, unless `forceloadstate=true`.
+- [x] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
+  - [x] Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
     Not seen again in about 40 starts with the bridge, nor in as many without.
     Possibly the kernel stack overflow by nested timer interrupts at very few
     cycles found on 2026-12-22 (see EMU10K1-TODO.md, Windows 98 on a busy host).
+    Closed on 2026-12-29, reopen it if it comes back: 0 of 50 starts (26 with
+    the bridge), 0 of 18 with 6 machines on 2 host CPUs, 0 of 8 with 300 to 1000
+    cycles. The floor of the automatic cycles went from 200 to 2000 after it was
+    seen (3b22770b7). That this was the cause is not proven: few cycles alone did
+    not bring it back. 2 of the 68 starts did not shut down, see below.
   - [x] 3 of 64 starts (2 with the bridge, 1 without) had not shut down after
     150 s. **Not a DOSBox-X fault: a program crashes at the start, with the
     signature of Windows 98's missing TLB flush** (the image is not patched
@@ -929,3 +1037,38 @@ throttles the guest by duty cycle.
       failed), as expected if Windows uses the page right after it maps it
       again, without an exit in between.
     - Not tested: an image patched with patcher9x under load.
+- [x] Linux 6.18 measures its TSC too high on a busy host (up to 11.4 GHz instead of 3.99), and its clock and waits are then
+  up to three times too slow. Found as a start that printed nothing in 60 s (pentium_iii, ACPI 2.0c, 256 MB, type=bt948),
+  2026-12-29. It does not hang, and the SCSI card has nothing to do with it: a memory dump of two such starts has the messages.
+  - The guest's TSC is the host's and goes on while the emulated time falls behind it. Linux compares it with the PIT and the
+    ACPI timer.
+  - 6 machines on 2 host CPUs: 2 of 16 starts measured 8.9 and 9.2 GHz. 3 or 20 machines on all 16: 0 of 144. Series with 4 to
+    8 machines: 1 of 2052 starts too slow. With all kernel messages on the serial port 3.4 to 4.1 GHz, also on an idle host.
+  - Not the cause: INT3 (the one that is counted is Linux's self-test).
+  - Fixed 2026-12-29: `KVM_FollowTSC()` puts the guest's TSC where the emulated time is before a KVM_RUN (more than 0.2 ms
+    off, never back to before the guest was left), and while the guest polls a port the time that the host ran something
+    else counts as emulated time. The TSC alone was not enough: the host takes the CPU away within a KVM_RUN. All starts under
+    overload finish, but still measure 2.6 to 6.1 GHz at worst. Quake, FastDoom, Windows 95, 98 and 10 are as fast as before.
+- Linux sometimes measures the clock of the AC'97 card wrong at the start on a busy host ("clocking to 43059" instead of 48000),
+  and all sound is then up to about 16% slow until the next start (2026-12-29: 2 to 7 of 30 starts, 5 or 6 machines at a time;
+  0 of 6 on the normal core). Left as it is.
+  - Cause: the host takes the CPU away within a KVM_RUN (one took 5061 us, 131 of them charged). The guest's TSC is ahead of the
+    emulated time then, and `KVM_FollowTSC()` holds it back until both agree. Linux plays for 50 ms and compares the samples
+    with its clock, which has lost those milliseconds. The TSC's rate is measured right.
+  - Charging the time at once brings back timer interrupts back to back. Charging it bit by bit makes the guest slower after
+    each interruption, and Linux can still measure in that time.
+  - Way around it: the kernel option `snd_intel8x0.ac97_clock=48000`, then Linux does not measure.
+- Windows 2000: playback had silences of up to 12 ms while Windows wrote files, with AC'97 and ES1371 (2026-12-29).
+  - Cause: PIO disk writes. The hard disk offered 128 sectors per interrupt, and Windows moves a block within its interrupt
+    handler (20 to 35 ms). Fixed in 9af4710bf: 16 sectors, about 3 ms.
+  - Playbacks of 2.5 s with a gap, KVM: 16 of 60 before, 2 of 30 with 16 sectors, 0 of 20 with DMA. Normal core: 0 of 70.
+  - DMA also avoids it: `pci bus master=piix4` in [ide, primary] and `pci isa bridge=piix4` in [dosbox].
+  - PIO writes on KVM are 4 to 8% slower than with 128 sectors, reads are not. States with 128 sectors load and go on.
+  - The gaps left (1 of 80 playbacks on a busy host, 2 of 80 with the emulator held on one CPU with other programs) come
+    most likely when the host takes the CPU away during PIO writes: the two longer ones came when 35 and 67 ms were lost
+    within 25 ms while Windows wrote 112 sectors, more than in 99.9% of the time. Not proven: up to 145 ms lost gave only
+    one gap of 0.3 ms in 40 playbacks. Left as it is; charging lost time differently has other problems (see above).
+- [x] Windows 98 (the test image, not patched with patcher9x) stopped at an empty desktop in 1 of 62 starts, both with and
+  without `KVM_FollowTSC()` (2026-12-29). Most likely the known crash of Explorer from the Windows 9x TLB bug, about 1% of the
+  starts, see TODO.md: in a saved state Explorer had ended (its task was freed, no icons), while the other tasks of Windows
+  waited. What ended it was not to be seen any more.

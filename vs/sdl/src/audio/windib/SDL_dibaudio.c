@@ -219,6 +219,11 @@ void DIB_PlayAudio(_THIS)
 
 void DIB_WaitDone(_THIS)
 {
+#if defined(SDL_WIN32_HX_DOS)
+	/* HX reports the last buffer as done only after about a second, and
+	 * its sound driver plays the last 16 KB again and again until then */
+	waveOutReset(sound);
+#else
 	int i, left;
 
 	do {
@@ -232,6 +237,7 @@ void DIB_WaitDone(_THIS)
 			SDL_Delay(100);
 		}
 	} while ( left > 0 );
+#endif
 }
 
 void DIB_CloseAudio(_THIS)

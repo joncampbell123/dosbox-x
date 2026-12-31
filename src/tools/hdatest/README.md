@@ -3,7 +3,8 @@
 `hdatest.c` is a DOS program (32-bit, with the CauseWay extender) that programs the Intel ICH6 controller and
 the codec directly: registers and reset, commands through CORB/RIRB and the immediate command registers, what the
 codec says about itself, amplifiers and pins, then 3 seconds of playback at 44100 Hz with interrupts and a
-24-bit recording at 48000 Hz at the same time, both started together with SSYNC.
+24-bit recording at 48000 Hz at the same time, both started together with SSYNC. Then a recording alone at
+44100 Hz, which must be free of noise.
 
 `hdatest.py` builds it with Open Watcom, runs it in DOSBox-X without a window, and checks the frequencies
 of the captured playback:
