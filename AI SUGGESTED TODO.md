@@ -4848,6 +4848,24 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   same results as before, and Windows 3.1, 95, 98 and 2000 start.
 - Only the code of master was compared, it was not tried there.
 
+**FPU: 32-bit Visual Studio builds crash with FSINCOS and FPTAN** (8998e88e4,
+`src/fpu/fpu_x86_assembly.h`, issue #6980).
+- Why: the `__asm` macros for Visual Studio change EBX. The compiler saves EBX for the caller, but
+  in a function that has a variable with an alignment of 16 (`FPU_Reg_80`) it also keeps the stack
+  pointer of the caller in EBX, and the function ends with `mov esp,ebx`, `pop ebx`, `ret`. In the
+  Win32 programs of 2026.12.01 these are `FPU_FSINCOS()` and `FPU_FPTAN()`. EBX is the offset of an
+  FPU register there (0 to 70h), so DOSBox-X crashes at the return. Wolfenstein 3D uses FSINCOS 900
+  times at startup. The dynamic core runs FPU instructions on the host as long as the guest masks
+  all exceptions, but the game does not (control word 1372h), and since 2026.12.01 that core calls
+  `FPU_FSINCOS()` then, too. Builds for x64 and ARM and builds with GCC or Clang are not affected.
+  Which functions are hit can change with the compiler and with every new variable.
+- How: use EDX instead of EBX in all macros of the Visual Studio half of the file. None of them
+  uses EDX yet, and an `__asm` block may change EAX, ECX and EDX. Add a comment that EBX must not
+  be used.
+- Test: a Win32 Release build, SDL1 and SDL2. Start Wolfenstein 3D with `fpu=true`: the title
+  screen has to appear. In the disassembly no function may have both `mov ebx,esp` at its start and
+  another change of EBX. Until then, `fpu=false` avoids the crash.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
