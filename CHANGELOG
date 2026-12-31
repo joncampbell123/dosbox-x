@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Two Plug & Play Sound Blasters ([sblaster] and [sblaster2]):
+    the second one has a serial number of its own, the guest could not
+    tell two cards of the same type apart. Windows 98 no longer takes a
+    second sbtype=sb16pnp for a wavetable MIDI device.
   - [AI] The video memory of the S3 cards and of the DOSBox Integrated
     Device (machine=svga_dosbox) moves when the guest writes another
     address to the base address register in the PCI configuration space,
