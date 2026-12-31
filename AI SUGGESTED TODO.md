@@ -5385,6 +5385,31 @@ READ(12) in `src/hardware/ide.cpp`).
   be 08h.
 - Only the code of master was compared, it was not tried there.
 
+**IMGSWAP and the disk swap hotkeys: wrong disk, reads outside of the list** (part of 1fa37b155,
+`src/ints/bios_disk.cpp`).
+- Why: four faults.
+  - `IMGSWAP A: 2` loads the previous disk, not disk 2: with three images it is disk 3. The same for
+    CD-ROM drives. `swapInDrive()` calls `CycleDisks(drive, true, position)`, but the third
+    parameter is `rev`, and the position is the fourth one.
+  - `swapInDrive()` also moves `swapPosition` if the drive is not the one that the floppy list
+    belongs to, for example for a CD. `IMGMOUNT` then shows a wrong swap slot, and the next change
+    skips a disk.
+  - `swapInPrevDisk()` (Host+Shift+O) without a list looks for the last disk with a loop that does
+    not stop at 0, and reads before the start of `diskSwap`. With a full list of 20 disks,
+    `swapInNextDisk()` and `swapInDrive()` read one entry after its end.
+  - An image that cannot be read leaves an empty entry in the list of `IMGMOUNT 0 a.img b.img
+    c.img`. Host+O goes back to the first disk there, so the images after it cannot be reached.
+- How: pass `false` for `rev` and the position as the fourth parameter. In `swapInDrive()`, change
+  `swapPosition` only if the drive is `swapInDisksSpecificDrive`. Compare the position with
+  `MAX_SWAPPABLE_DISKS` before the array is read, and return early if the list is empty. Do not
+  leave empty entries when the list is filled. `main-ai` went further and gave each floppy drive a
+  list of its own; that is not necessary for these fixes.
+- Test: three floppy images in A: and three CDs in D:, each with another file. `IMGSWAP A: 2` and
+  `IMGSWAP D: 2` have to load the second one, and `IMGSWAP D:` must not change the swap slot of
+  drive number 0 in the output of `IMGMOUNT`. Host+Shift+O without any image: no crash (a build with
+  AddressSanitizer shows the read). `IMGMOUNT 0 a.img bad.vhd c.img -fs none` where bad.vhd is not a
+  disk image: Host+O has to reach c.img.
+
 ### 7. DOS, IPX, save states, debugger and build
 
 **DOS: date but no time for a file extended with an FCB** (f4c83497c, `DOS_FCBIncreaseSize()`).
