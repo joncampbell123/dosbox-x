@@ -4866,6 +4866,20 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   screen has to appear. In the disassembly no function may have both `mov ebx,esp` at its start and
   another change of EBX. Until then, `fpu=false` avoids the crash.
 
+**core=simple hangs at startup in 32-bit builds** (e02ae528e, `src/cpu/core_simple.cpp`).
+- Why: after a reset a 386 starts with a CS base of FFFF0000h and IP FFF0h. `CPU_Core_Simple_Run()`
+  adds that to `MemBase` and compares the host pointer with the end of the emulated memory, to
+  leave such addresses to the normal core. In a 32-bit program the sum wraps around to 10h bytes
+  below `MemBase`, so the check passes and the core executes what is there. The Win32 program of
+  2026.12.01 hangs at startup with `core=simple`. The 64-bit builds are not affected. A 32-bit
+  MinGW build of main-ai started, but the comparison is wrong there, too.
+- How: compare guest addresses instead of host pointers. The limit is the size of the memory minus
+  the safety margin of 16384, the address is the base of CS plus EIP, both in 64 bits so that
+  nothing wraps around. Do it at both places, before the loop and in the loop, and there before
+  the host pointer is computed.
+- Test: a Win32 Release build with `core=simple` has to start and run DOS commands. On Linux the
+  results of 19 CPU test programs did not change with this.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
