@@ -4912,6 +4912,24 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   directions as with `doublescan=false`. Set the mode up again if a change of the scaler changes
   this. Leave 640x200 and modes with 400 real lines alone.
 
+**PCI video cards: the linear framebuffer does not move with the base address register**
+(88e8e9a1a, `src/hardware/pci_bus.cpp`, `VGA_StartUpdateLFB()` in `src/hardware/vga_memory.cpp`).
+- Why: the guest can write another address to base address register 0 of the S3 cards and of the
+  DOSBox Integrated Device, but the framebuffer stays at `S3_LFB_BASE`. Linux with its driver s3fb
+  shows garbage when it has to move the card. On an S3 the register is common with CR59 and CR5A.
+- How: after a write to the register is complete (not after each of its bytes), put the address into
+  `S3_LFB_BASE`, which the VESA BIOS reports, on an S3 also into the bits of `la_window` that the
+  register has, and map the framebuffer again. Hide it while bit 1 of the command register is 0, and
+  while the address is over the main memory or at the end of the 4 GB: guests write all ones to read
+  the size. A reset of the machine puts the register back.
+- Test: `src/tools/lfbmove` of main-ai. Linux with `reserve=0xE0000000,0x4000000` and s3fb.
+
+**machine=svga_dosbox has no linear framebuffer with -fastlaunch** (673bfdf71, `src/ints/bios.cpp`).
+- Why: only the start screen of the BIOS calls `VGA_StartUpdateLFB()` for this card, and
+  `-fastlaunch` leaves before that.
+- How: call it in `FinishSetMode_DOSBoxIG()` in `src/hardware/vga.cpp`, at every mode set.
+- Test: with `-fastlaunch`, set VESA mode 4101h and write to the address the VESA BIOS reports.
+
 ### 4. Timer, keyboard, clock and ports
 
 **PIT: IRQ 0 comes too late after a control word** (4f2af90e3, `write_p43()` in
