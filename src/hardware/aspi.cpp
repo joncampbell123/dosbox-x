@@ -784,6 +784,11 @@ void ASPI::NeedVM(void) {
 /* INT 2Fh */
 bool ASPI::Multiplex(void) {
 	switch (reg_ax) {
+		case 0x4B02: case 0x4B03: case 0x4B05:
+			/* A task switcher starts: that of Windows in standard mode, or DOSSHELL. Every DOS program gets the interrupt
+			 * vectors that are there now. Windows calls AX=1605h only after that. */
+			HookIRQ();
+			break;
 		case 0x1608:			/* Windows has started in enhanced mode: there are virtual machines from now on */
 			windows = true;
 			break;
