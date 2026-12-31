@@ -5493,6 +5493,22 @@ READ(12) in `src/hardware/ide.cpp`).
   the mouse. Without the fix it stops after "Mouse driver installed", and the log has "Illegal
   Unhandled Interrupt Called 5". Until then, `startbanner=false` avoids the crash.
 
+**BOOT: memory is not cleared, and `-zeromem` crashes** (9613f1eb5, `src/gui/sdlmain.cpp`,
+`src/dos/dos_programs.cpp`).
+- Why: the power-on test of a real BIOS clears the memory. BOOT leaves what the DOS kernel and the
+  shell had there. The disk cache of Illusion City (PC-98) expects zeros in its table of cached
+  sectors, finds false entries for drive 2 and returns wrong data. The game then says "this medium
+  cannot be handled". `BOOT -zeromem` is no way out: it clears the memory while the DOS kernel is
+  still running, and the shutdown of the kernel ends DOSBox-X with "Corrupt MCB chain".
+- How: clear the memory where the guest is started, after the shutdown of the DOS kernel and before
+  the boot sector is copied into memory. Only do it if there is a boot sector to copy. Start at 501h
+  (PC-98: 600h), and end at the memory size of the BIOS (40:13h), at most A0000h, so that the
+  Extended BIOS Data Area stays. Report the range to `MEM_CodeWritten()` if the branch has it.
+  Remove the clearing from BOOT itself, but keep accepting `-zeromem`.
+- Test: Illusion City with disk 1 in drive 1 and disk 2 in drive 2, third entry of the main menu
+  ("from the starting point"). The story has to begin. This also needs the previous entry (IOPL and
+  NT). Boot any floppy image with `-zeromem`: no crash. Boot hard disk images and CDs as before.
+
 ### 8. Fixes without an AI line in the commit
 
 These commits are not marked as AI-written, and `master` does not have them. They may not need a
