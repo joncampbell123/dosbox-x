@@ -101,8 +101,11 @@ enum {
 /* host adapter status */
 enum { HS_OK = 0x00,HS_SELECTION_TIMEOUT = 0x11,HS_RUN = 0x12,HS_PHASE = 0x14 };
 
+/* features in the extended host adapter inquiry. 01h would be scatter/gather: Adaptec's drivers for DOS do not have it. */
+enum { FEATURE_RESIDUAL = 0x02 };
+
 /* SRB flags */
-enum { FLAG_POST = 0x01,FLAG_LINK = 0x02,FLAG_TO_HOST = 0x08,FLAG_TO_TARGET = 0x10,FLAG_NO_DATA = 0x18 };
+enum { FLAG_POST = 0x01,FLAG_LINK = 0x02,FLAG_RESIDUAL = 0x04,FLAG_TO_HOST = 0x08,FLAG_TO_TARGET = 0x10,FLAG_NO_DATA = 0x18 };
 
 const unsigned int	SRB_CDB = 0x40;
 const unsigned int	MAX_CDB = 12;
@@ -445,6 +448,16 @@ void ASPI::Call(RealPt srb,bool pm,uint16_t vm) {
 			for (unsigned int i=0;i < 16;i++) mem_writeb(p + 42u + i,0);
 			mem_writew(p + 46u,card.base);
 			mem_writeb(p + 48u,card.irq);
+			/* The extended inquiry: the program asks with 55h AAh and the size of its buffer, the answer is AAh 55h and
+			 * the number of bytes. The same 4 bytes as from ASPI4DOS.SYS 3.36 and ASPI8DOS.SYS 1.32. */
+			if (mem_readw(p + 4u) == 0xAA55) {
+				const uint8_t features[4] = { FEATURE_RESIDUAL,0,0,0 };	/* and no scatter/gather list */
+				const uint16_t n = (std::min)(mem_readw(p + 6u),(uint16_t)sizeof(features)) & ~1u;
+
+				for (unsigned int i=0;i < n;i++) mem_writeb(p + 58u + i,features[i]);
+				mem_writew(p + 4u,0x55AA);
+				mem_writew(p + 6u,n);
+			}
 			mem_writeb(p + 1u,SS_DONE);
 			break;
 		case CMD_TYPE:
@@ -596,8 +609,9 @@ void ASPI::Event(unsigned int id) {
 			uint8_t s[256];
 			r.block.Write(SRB_CDB + r.cdblen,s,SCSI_DirectSense(id,s,r.senselen));
 		}
-		/* the length is only checked if the SRB has the direction */
-		if (target == 0 && (r.flags & FLAG_NO_DATA) != 0 && (r.overrun || r.moved != r.data.len)) host = HS_RUN;
+		/* the length is only checked if the SRB has the direction. The residual length tells of too few data. */
+		if (target == 0 && (r.flags & FLAG_NO_DATA) != 0 &&
+			(r.overrun || (r.moved != r.data.len && !(r.flags & FLAG_RESIDUAL)))) host = HS_RUN;
 		Finish(id,(target != 0 || host != HS_OK) ? SS_ERROR : SS_DONE,host,target);
 		return;
 	}
@@ -647,6 +661,11 @@ void ASPI::Finish(unsigned int id,uint8_t status,uint8_t host,uint8_t target) {
 }
 
 void ASPI::Done(Request &r,uint8_t status,uint8_t host,uint8_t target) {
+	if (r.cmd == CMD_EXECUTE && (r.flags & FLAG_RESIDUAL)) { /* how much of the length was not used */
+		const uint32_t left = r.data.len - r.moved;
+		const uint8_t b[4] = { (uint8_t)left,(uint8_t)(left >> 8u),(uint8_t)(left >> 16u),(uint8_t)(left >> 24u) };
+		r.block.Write(0x0A,b,4);
+	}
 	r.block.Write(0x18,&host,1);
 	r.block.Write(0x19,&target,1);
 	r.block.Write(0x01,&status,1);		/* the last one: a program may be waiting for it */

@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ASPI manager for DOS: programs can ask for the residual length,
+    the number of bytes of a SCSI command that were not transferred (bit
+    2 of the SRB flags), and the extended host adapter inquiry says so.
+    It was ignored before: the length stayed as it was, and too few data
+    were an error. The same as in Adaptec's ASPI4DOS.SYS 3.36.
   - [AI] IDE hard disks and CD-ROM drives have different serial numbers.
     They were all the same, and Windows 2000 gave the second hard disk
     and the second CD-ROM drive no drive letter. A hard disk as primary
