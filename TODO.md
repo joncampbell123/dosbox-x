@@ -2482,6 +2482,31 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   sb-*). 16-bit recordings were partly heard from the speakers, fixed in 25964edaf. PC mode with 16-bit sound on an 8-bit DMA
   channel had the same fault, not tested there.
 
+# Moving I/O ports: ISA Plug & Play and PCI
+
+- [ ] ISA Plug & Play devices have to move their base I/O port when the guest OS changes the ISA PnP configuration, as they
+  do with the IRQ and DMA channels (user, 2026-12-30). State of the code on that day:
+  - Sound Blaster 16 PnP (`SB16_PnP`, src/hardware/sblaster.cpp): IRQ and DMA change, writes to the I/O registers are
+    ignored and always read back as the old ports, although the resource data offers 220h-280h and 300h/330h. To move:
+    - logical device 0: the DSP and mixer (60h/61h, `hw.base`, with the FM ports at base+0 and base+8, which adlib.cpp
+      installs), the MPU-401 (62h/63h, mpu401.cpp; the read is fixed at 330h) and the OPL3 (64h/65h, 388h);
+    - the wavetable of the AWE32 (three ranges, `emu8k_base`) and the game port (200h, joystick.cpp).
+  - Also register 30h (activate): an inactive logical device must not answer on its ports. It is ignored now.
+  - Works already, as examples: NE2000 PnP, AHA-1520 PnP, InterWave (Gravis Ultrasound PnP). The new base takes effect
+    with the low byte, which software writes second, not half written.
+  - Keep in mind: BLASTER in the environment and `sbbase` have the old port; save states need the ports; a move onto the
+    ports of another device; the same card with `isapnpbios=false`, which must not change.
+- [ ] PCI devices have to move their I/O ports when the guest OS changes the base address registers in the PCI configuration
+  space (user, 2026-12-30). State of the code on that day, from reading it:
+  - These have it: AC'97, AudioPCI, Sound Blaster Live!, RTL8139, RTL8029, Am53C974, BT-948, USB (UHCI) and the bus master
+    registers of the PIIX3/PIIX4 IDE. The memory windows of HD Audio, AHCI, USB, Mach32 and Voodoo move too.
+  - AC'97, AudioPCI, Live! and IDE take over each byte of the register on its own, so the ports are at a mixed address for
+    a moment. The others wait for the last byte.
+  - Missing: the memory window (BAR0) of the S3 cards and of the DOSBox-X video device. The register can be written, but
+    the window stays at `S3_LFB_BASE`.
+- [ ] A test for both in src/tools: move each device, check that it answers at the new ports and no longer at the old ones,
+  also after a save state. Then Windows 95/98: change the I/O range of the Sound Blaster 16 in the Device Manager.
+
 # Sound Blaster 16 emulation
 
 - [ ] Port 624h (base+404h): do all Sound Blaster 16 cards have a configuration register there to read the IRQ and
