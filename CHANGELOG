@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Windows builds made with Visual Studio, dynamic core
+    (dynamic_x86): the x87, MMX and 3DNow! registers are no longer lost
+    or replaced by old values when DOSBox-X changes between the dynamic
+    and the normal core. Programs could calculate with wrong numbers.
   - [AI] Windows builds made with Visual Studio: a 16-bit or 32-bit read
     from ports that only have 8 bits reads the lower port first, as on
     real hardware and as the other builds do. The compiler had turned
