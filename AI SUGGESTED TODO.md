@@ -4897,6 +4897,18 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
 - Test: a Win32 Release build with `core=simple` has to start and run DOS commands. On Linux the
   results of 19 CPU test programs did not change with this.
 
+**Visual Studio builds read the higher port first** (fe5249a08, `IO_ReadDefault()` in
+`src/hardware/iohandler.cpp`, `Tandy_TransferInProgress()` in `src/ints/bios.cpp`).
+- Why: a 16-bit or 32-bit read from 8-bit ports is split into two reads within one expression.
+  C++ leaves their order to the compiler. GCC and Clang read the lower port first, as real
+  hardware does. Visual Studio (x86, x64, ARM64) reads the higher one first. That gives wrong
+  values if one read changes the next, as on the VGA palette ports (3C8h, 3C9h). The Tandy code
+  reads the DMA count from one port twice in the same way, so its two bytes can be swapped.
+- How: read the lower port in a statement of its own, then combine it with the second read. In the
+  Tandy code, do the same with the low byte.
+- Test: `src/tools/cputest`, program IOS of main-ai, in a Visual Studio build: the output has to be
+  the same as on Linux.
+
 **Dynamic cores: code that changes itself across a page boundary** (79f37dc4a,
 `InvalidateRange()` in `src/cpu/core_dyn_x86/cache.h` and `src/cpu/core_dynrec/cache.h`).
 - Why: if a program writes to an instruction further on in the block that is running, the block has
