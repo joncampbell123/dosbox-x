@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Normal core: XCHG with memory gave the wrong result if the
+    write caused a page fault and the guest ran the instruction again,
+    because the register had already been changed. (luvwagn)
+  - [AI] slirp: freed timers and closed file descriptors are now really
+    removed from the lists. They were still used after they had been
+    freed. (luvwagn)
   - [AI] ISA Plug & Play: a restart of the guest puts the read port and
     the card select numbers back to what the PnP BIOS reports. A new read
     port is only accepted in the isolation state, and cards ignore
