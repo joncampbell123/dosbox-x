@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ISA Plug & Play: a restart of the guest puts the read port and
+    the card select numbers back to what the PnP BIOS reports. A new read
+    port is only accepted in the isolation state, and cards ignore
+    everything until they get the initiation key and are woken up. Added
+    debug logging. (rderooy)
   - [AI] 32-bit Windows builds made with Visual Studio, cputype=opteron
     and core_i7 in 64-bit mode: 32-bit instructions with a negative
     result no longer set the upper half of the register. It was a fault
