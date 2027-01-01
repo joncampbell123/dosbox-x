@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: programs no longer stop and wait for a key after the key
+    buffer was completely full, for example because a key was held down.
+    Touhou Project 5 did when a game was ended with the pause menu.
   - [AI] Normal core: XCHG with memory gave the wrong result if the
     write caused a page fault and the guest ran the instruction again,
     because the register had already been changed. (luvwagn)

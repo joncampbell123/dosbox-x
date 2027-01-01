@@ -501,9 +501,9 @@ static bool get_key(uint16_t &code) {
     else {
         head =mem_readw(BIOS_KEYBOARD_BUFFER_HEAD);
         tail =mem_readw(BIOS_KEYBOARD_BUFFER_TAIL);
+        if (head==tail) return false; /* not on PC-98: with 16 keys in the buffer head and tail are equal */
     }
 
-    if (head==tail) return false;
     thead=head+2;
     if (thead>=end) thead=start;
 
@@ -1374,7 +1374,8 @@ void INT16_PutBackKey(uint16_t code) {
     const PhysPt headp = IS_PC98_ARCH ? 0x524 : BIOS_KEYBOARD_BUFFER_HEAD, tailp = IS_PC98_ARCH ? 0x526 : BIOS_KEYBOARD_BUFFER_TAIL;
     uint16_t head = mem_readw(headp);
     head = (uint16_t)((head <= start ? end : head) - 2u);
-    if (head == mem_readw(tailp)) return; /* full */
+    /* full: the PC-98 buffer goes by the key count, the other one always has a free entry */
+    if (IS_PC98_ARCH ? (mem_readb(0x528) >= 0x10) : (head == mem_readw(tailp))) return;
     real_writew(IS_PC98_ARCH ? 0 : 0x40,head,code);
     mem_writew(headp,head);
     if (IS_PC98_ARCH) mem_writeb(0x528,mem_readb(0x528) + 1u);

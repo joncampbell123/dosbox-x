@@ -16,3 +16,11 @@ must not be entered itself, and the next key has to be. No key has to be pressed
 the scan codes of the keys that fail and FAIL, or PASS, after about 20 seconds. Run it with
 several layouts (`keyboardlayout=us`, `gr` and `fr` in `[dos]`): until 2026-12-30 the keys
 that the layout translates did not end the wait. It has not run on a real machine.
+
+# PC98FULL: the PC-98 key buffer with all 16 keys in use
+
+`pc98full.asm` (MS-DOS on PC-98, `nasm -f bin -o PC98FULL.COM pc98full.asm`) puts 16 keys
+into the buffer at 0050:0002 and reads them back with INT 18h, for each place where the buffer
+can start, then reads and empties a full buffer with DOS. No key has to be pressed. Prints PASS
+or FAIL; if it waits for a key, that is a failure too: until 2026-12-31 the keys of a full
+buffer were lost. It has not run on a real machine.
