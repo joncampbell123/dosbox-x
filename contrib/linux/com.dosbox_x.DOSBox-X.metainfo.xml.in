@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Copyright 2011-2026 Jonathan Campbell -->
+<!-- Copyright 2011-2027 Jonathan Campbell -->
 <component type="desktop">
   <id>com.dosbox_x.DOSBox-X</id>
   <project_license>GPL-2.0</project_license>
@@ -15,7 +15,7 @@
     <category>Emulator</category>
   </categories>
   <releases>
-          <release version="@PACKAGE_VERSION@" date="2026-12-1"/>
+          <release version="@PACKAGE_VERSION@" date="2026-12-31"/>
   </releases>
   <screenshots>
 	  <screenshot type="default">

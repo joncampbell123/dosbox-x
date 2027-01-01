@@ -1,4 +1,5 @@
-Next version:
+
+2027.01.01:
   - macOS: Add missing headers to avoid compile error. (maron2000)
   - midi_synth.h: Prevent soundfont search from choosing a directory. (Leo3418)
   - localDrive::FindFirst Keep directory search state when returning a volume 
