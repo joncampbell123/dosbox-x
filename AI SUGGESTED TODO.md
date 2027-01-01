@@ -5381,6 +5381,29 @@ recording part of `GenerateDMASound()` in `src/hardware/sblaster.cpp`).
   the mute of the board, which master does not have.
 - Compared with master at `31b1e62da` on 2026-12-30, not tried there.
 
+**PC-9801-86: an intermittent tone in DOOM and DOOM II** (bc051028e, `pcm86gen_checkbuf()` in
+`src/hardware/snd_pc98/sound/pcm86c.c`, `fmport_a()` and `fmport_b()` in `fmtimer.c` there).
+- Why: while the FIFO is at or below the threshold, the IRQ is requested again on each step of the
+  mixer, also when the handler of the guest is already running and has sent its EOI. The handler
+  of DOOM allows interrupts while it mixes. It is entered a second time and then writes 1 KB of a
+  pattern of 4 bytes, a tone of 45 ms. With a slow CPU (12000 cycles) this happens almost always.
+- How:
+  - Request the IRQ once when the FIFO gets to the threshold, and not again while `irqflag` is set.
+    The guest clears that with bit 4 of A468h; if the FIFO is still low then, request it again.
+  - Remember when `realbuf` was above the threshold. After that, request the IRQ the next time even
+    if `irqflag` is still set, for guests that never clear it. The field `_write` is not used for
+    anything else and can hold this. For the same reason keep the repeated request while the FIFO
+    is completely empty.
+  - The two FM timer functions also request the IRQ for the FIFO. They must not do that for an
+    `irqflag` that was set before. The IRQ of the timers themselves stays as it is.
+- Test: play with a threshold of 512 bytes and a handler that sends the EOI, allows interrupts and
+  waits 5 ms before it writes 1 KB and clears the flag. It must not be entered again. On `main-ai`
+  that happened 215 times in 2 seconds before the change and never after it
+  (`src/tools/pc98sound/pc98sound.py --only play` there).
+- A tone can still come now and then (2 in 55 s of the DOOM II demo): the timer routine of the game
+  calls the sound handler itself if that is in service. That is in the game.
+- The tones were recorded with a build of master too on 2026-12-31. The fix was not tried there.
+
 **No microphone in the 32-bit MinGW builds** (2144c2ebe, `src/hardware/mic_input_win32.cpp`,
 `src/hardware/sblaster.cpp`).
 - Why: the code is compiled if `_MSC_VER` or `__MINGW64__` is defined. `__MINGW64__` means a 64-bit
@@ -5816,6 +5839,24 @@ READ(12) in `src/hardware/ide.cpp`).
   `auto`.
 - Test: Windows 2000 with two hard disks and two CD-ROM drives has to show all four. IMGMOUNT
   prints the place of each drive to the log: it has to be the one after `-ide`.
+
+**GitHub builds: no Windows installers, "Install libslirp" fails** (475177b7d,
+`.github/workflows/mingw64.yml`, `.github/workflows/windows-installers.yml`).
+- Why: both MinGW64 jobs build libslirp from the current recipe of MSYS2. The recipe downloads
+  `libslirp-v4.9.9.tar.bz2` from gitlab.freedesktop.org and checks its SHA-256. Since the evening
+  (UTC) of 2026-12-31 the server compresses this archive with bzip2; before, it was gzip in spite
+  of the name. The files inside are the same and match the tag `v4.9.9`, but the checksum does
+  not, and `makepkg` stops. Without this job the installer job is skipped.
+- How: in the step "Install libslirp" of both files, do not clone `MINGW-packages`. Download the
+  source package `mingw-w64-libslirp-4.9.9-1.src.tar.zst` from the folder `mingw/sources` of
+  repo.msys2.org instead, and unpack it with `bsdtar`. It contains the folder
+  `mingw-w64-libslirp` with the same recipe and the original archive, which `makepkg` then uses
+  without a download. The rest of the step stays as it is. Check the SHA-256 of the package
+  before unpacking: `e4a23ee529c01318c769085f5a440f9ea436c629459f15bca8cfec06f9a03fb9`. Do not
+  turn off the checks of `makepkg`. `mingw64.yml` has CRLF line ends.
+- Not needed any more when MSYS2 has corrected the checksum or has a newer libslirp.
+- Test: "Install libslirp" has to pass in both workflows, and the job "Build_Windows_Installer"
+  has to run.
 
 ### 8. Fixes without an AI line in the commit
 
