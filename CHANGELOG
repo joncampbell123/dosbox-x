@@ -11,6 +11,11 @@ Next version:
   - macOS: Use MacPorts for Intel builds. (maron2000)
   - Linux: Avoid unnecessary working-directory prompt on startup (rderooy)
   - Bump ESFMu to ver. 1.3.1 (maron2000)
+  - Linux: Fixed fullscreen issues on Wayland (rderooy)
+  - SDL1: Silenced fgrep deprecation warnings (rderooy)
+  - Silenced autoconf warnings (rderooy)
+  - Fixed out-of-bounds access when parsing command-line extensions (maron2000)
+  - Fixed CTRL+C behavior regression (maron2000)⁠
 
 2026.12.01:
   - Fixed code bug that only enabled EXEPACK handling for OSFREE builds.
