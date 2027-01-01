@@ -1,3 +1,6 @@
+Next version:
+  - The CPU type menu is too long, causing SDL drawn menus to cut off
+    and fail to render the "Core i7" text in the menu (joncampbell123).
 
 2027.01.01:
   - [AI] PC-98: fixed an intermittent tone in the sound of the
