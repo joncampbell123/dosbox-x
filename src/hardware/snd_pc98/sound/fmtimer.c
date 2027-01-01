@@ -116,7 +116,7 @@ void fmport_a(NEVENTITEM item) {
 	BOOL	intreq = FALSE;
 
 //	if (item->flag & NEVENT_SETEVENT) {
-		intreq = pcm86gen_intrq();
+		intreq = !pcm86.irqflag && pcm86gen_intrq(); /* not again if it has been requested */
 		if (fmtimer.reg & 0x04) {
 			fmtimer.status |= 0x01;
 			intreq = TRUE;
@@ -135,7 +135,7 @@ void fmport_b(NEVENTITEM item) {
 	BOOL	intreq = FALSE;
 
 //	if (item->flag & NEVENT_SETEVENT) {
-		intreq = pcm86gen_intrq();
+		intreq = !pcm86.irqflag && pcm86gen_intrq(); /* not again if it has been requested */
 		if (fmtimer.reg & 0x08) {
 			fmtimer.status |= 0x02;
 			intreq = TRUE;

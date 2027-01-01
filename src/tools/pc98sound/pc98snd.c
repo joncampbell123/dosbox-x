@@ -2,6 +2,7 @@
  *
  *   pc98snd 86 <A46Ah format in hex> <rate code>    the PCM part of the PC-9801-86, interrupts of the FIFO
  *   pc98snd mix <sector>                            the same with FM music and the audio track of the CD from there
+ *   pc98snd play                                    playback with interrupts of the FIFO and a handler that takes its time
  *   pc98snd over                                    the same without reading: FIFO full, overflow, reset
  *   pc98snd wss <irq> <dma> <format in hex>         the CS4231 of the later PC-9821 models: capture and playback by DMA
  *   pc98snd sb <irq> <dma> <bits> <channels> [old]  the PC-98 Sound Blaster 16 at D2h: recording and playback by DMA,
@@ -253,6 +254,49 @@ static void overflow_86(void) {
 	(void)i;
 }
 
+/* Playback, 8 bit stereo at 11025 Hz, 1 KB for each interrupt at 512 bytes. Like the one of PC-98 DOOM the handler allows
+ * interrupts before it prepares the data, and clears the request at the end: there must be no second one until then. */
+static volatile unsigned busy,nested;
+static int clear_request;
+
+static void __interrupt __far on_play(void) {
+	unsigned i;
+
+	if (busy) { nested++; eoi(12); return; }
+	busy = 1;
+	irqs++;
+	eoi(12);
+	_enable();
+	wait_ms(5);
+	for (i=0;i < 1024;i++) outp(0xA46C,0);
+	if (clear_request) { outp(0xA468,0xA4); outp(0xA468,0xB4); }
+	_disable();
+	busy = 0;
+}
+
+static void play_86(void) {
+	unsigned i;
+	u32 t;
+
+	for (clear_request=1;clear_request >= 0;clear_request--) {
+		irqs = nested = busy = 0;
+		outp(0xA468,0x0C); outp(0xA468,0x04);		/* reset the FIFO, 11025 Hz */
+		outp(0xA46A,0xF2);				/* 8 bits, stereo */
+		for (i=0;i < 1024;i++) outp(0xA46C,0);
+		outp(0xA468,0x34);
+		outp(0xA46A,512 / 128 - 1);
+		hook(12,on_play);
+		t = stamp();
+		outp(0xA468,0xB4);
+		while (since(t) < 307200UL * 2) ;
+		outp(0xA468,0x04);
+		unhook(12);
+		out("info %u interrupts in 2 s, %u while the handler was busy",irqs,nested);
+		check(irqs >= 42 && irqs <= 44,clear_request ? "interrupts" : "interrupts, the request is never cleared");
+		check(nested == 0,"none while the handler is busy");
+	}
+}
+
 /* ---- CS4231 */
 
 static unsigned wss_irq;
@@ -501,6 +545,7 @@ int main(int argc,char **argv) {
 	if ((lin & 0xFFFF) > 0x10000UL - SIZE) mem = (u8 far*)MK_FP(FP_SEG(mem) + (u16)((0x10000UL - (lin & 0xFFFF) + 15) >> 4),FP_OFF(mem));
 	_fmemset(mem,0x55,SIZE);
 	if (!strcmp(what,"over")) overflow_86();
+	else if (!strcmp(what,"play")) play_86();
 	else if (!strcmp(what,"mix")) mixer_86(strtoul(argv[2],NULL,10));
 	else if (!strcmp(what,"vol")) volume_86(strtoul(argv[2],NULL,10));
 	else if (!strcmp(what,"state")) test_state();

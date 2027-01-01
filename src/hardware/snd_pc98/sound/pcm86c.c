@@ -124,10 +124,20 @@ void pcm86_setnextintr(void) {
 }
 
 void SOUNDCALL pcm86gen_checkbuf(void) {
-	if ((pcm86.fifo & 0x20) == 0x20 && pcm86.realbuf <= pcm86.fifosize) {
-		pcm86.reqirq = 0;
-		pcm86.irqflag = 1;
-		pic_setirq(fmtimer.irq);
+	if (pcm86.realbuf > pcm86.fifosize) {
+		pcm86._write = 1;	/* refilled */
+	}
+	else if (pcm86.fifo & 0x20) {
+		/* One interrupt each time the FIFO runs low. The flag stays set until the guest clears it (bit 4 of A468h), and
+		 * there must be no second interrupt while the handler is still preparing the data: the handler of PC-98 DOOM
+		 * allows interrupts before it writes, was entered again, and wrote 45 ms of garbage. If the FIFO is empty,
+		 * ask again all the same, for guests that do not clear the flag. */
+		if (!pcm86.irqflag || pcm86._write || pcm86.realbuf <= 0) {
+			pcm86._write = 0;
+			pcm86.reqirq = 0;
+			pcm86.irqflag = 1;
+			pic_setirq(fmtimer.irq);
+		}
 	}
 #if 0
 	long	bufs;

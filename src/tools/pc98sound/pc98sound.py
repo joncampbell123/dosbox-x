@@ -7,6 +7,7 @@ those of ../audiopci/apcitest.py.
   86-*     the PCM part of the PC-9801-86 in different formats: pitch, level, noise, interrupts, speed
   mix      the same with FM music and a CD, and different volumes for the recording (A466h). Needs genisoimage.
   vol      the volumes of FM, CD and PCM in the output (A466h) and the mute (A66Eh). Needs genisoimage.
+  play     playback with the interrupts of the FIFO: one each time it runs low, none while the handler is busy
   over     the FIFO of the PC-9801-86 is not read: full, overflow, reset
   wss-*    the Windows Sound System of the later PC-9821 models, [wss] wss=true: capture and playback by DMA, with the
            IRQs and DMA channels it can have. The playback has to be in the output of DOSBox-X.
@@ -38,6 +39,7 @@ TESTS = {
     '86-8k': ('86 32 5', 16, True, 2, RATES[5], None, 'board86'),
     'mix': ('mix', 16, True, 2, RATES[1], None, 'board86'),
     'vol': ('vol', 0, True, 2, 0, None, 'board86'),
+    'play': ('play', 0, True, 0, 0, None, 'board86'),
     'over': ('over', 0, True, 0, 0, None, 'board86'),
     'wss-12-1': ('wss 12 1 50', 16, False, 2, 22050, 'irq=12\ndma=1\n', 'auto'),
     'wss-3-0': ('wss 3 0 40', 16, False, 1, 22050, 'irq=3\ndma=0\n', 'auto'),
