@@ -394,6 +394,8 @@ jobs:
       - name: Install libslirp
         run: |
           # Run this job when MSYS2 drops MinGW 64-bit library support (Other libraries can be built as well)
+          # MSYS2 dropped glib2 (needed by libslirp) from MINGW64, so install the last signed build from their archive
+          pacman --noconfirm -U --needed https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-glib2-2.90.3-2-any.pkg.tar.zst
           top=`pwd`
           mkdir pkg
           cd pkg
@@ -402,7 +404,7 @@ jobs:
           cd MINGW-packages
           cd mingw-w64-libslirp
           sed -i -e "s/^mingw_arch=\(.*\)/mingw_arch=(\'mingw64\')/" PKGBUILD
-          MINGW_ARCH=MINGW64 makepkg-mingw -sCLf --noconfirm
+          MINGW_ARCH=MINGW64 makepkg -sCLf --noconfirm
           pacman --noconfirm -U mingw-w64-*-any.pkg.tar.zst
       - name: Build MinGW64 SDL1
         run: |

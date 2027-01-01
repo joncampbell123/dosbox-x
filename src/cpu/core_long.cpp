@@ -243,7 +243,16 @@ template <> struct SignedOf<uint16_t> { typedef int16_t t; };
 template <> struct SignedOf<uint32_t> { typedef int32_t t; };
 template <> struct SignedOf<uint64_t> { typedef int64_t t; };
 template <typename T> inline unsigned int Bits_() { return (unsigned int)sizeof(T) * 8u; }
+#if defined(_MSC_VER) && defined(_M_IX86)
+/* Visual Studio 2019 (v142) for 32-bit x86 uses the upper half of a conversion like the one below for the same value
+ * without the sign as well: SetReg(uint32_t) then writes FFFFFFFFh to the upper half of the register */
+template <typename T> inline uint64_t Sext(const T v) {
+	const uint64_t sign = (uint64_t)1u << (Bits_<T>() - 1u);
+	return ((uint64_t)v ^ sign) - sign;
+}
+#else
 template <typename T> inline uint64_t Sext(const T v) { return (uint64_t)(int64_t)(typename SignedOf<T>::t)v; }
+#endif
 
 template <typename T> inline T HostRead(const uint8_t *p);
 template <> inline uint8_t  HostRead<uint8_t>(const uint8_t *p)  { return *p; }

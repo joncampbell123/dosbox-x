@@ -5214,8 +5214,8 @@ void LOADFIX::Run(void)
 
     if (cmd->FindCommand(commandNr,temp_line)) {
         if (temp_line[0]=='-' || (temp_line[0]=='/')) {
-            char ch = temp_line[1];
-            if ((*upcase(&ch)=='D') || (*upcase(&ch)=='F')) {
+            const char ch = temp_line.size() > 1 ? (char)toupper((unsigned char)temp_line[1]) : 0;
+            if (ch=='D' || ch=='F') {
                 // Deallocate all
                 if (ems) {
                     for (auto i=LOADFIX_ems_handles.begin();i!=LOADFIX_ems_handles.end();i++) {
@@ -6090,7 +6090,7 @@ class IMGMOUNT : public Program {
 			cmd->FindString("-ide",ideattach,true);
 			std::transform(ideattach.begin(), ideattach.end(), ideattach.begin(), ::tolower);
 
-			if(isdigit(tdr) && tdr - '0' >= 2) { //Allocate to respective slots if drive number is specified
+			if(isdigit(tdr) && tdr - '0' >= 2 && ideattach == "auto") { //Allocate to respective slots if drive number is specified without -ide
 				ide_index = (tdr - '2') / 2;     // Drive number 2 = 1m (index=0, slave=false), 3 = 1s (index=0, slave=true), ...
 				ide_slave = (tdr - '2') & 1 ? true : false;
 			} else if(ideattach == "auto") {

@@ -39,6 +39,9 @@ bool APIC_HasInterrupt(void);
 void IOAPIC_Raise(unsigned int irq);
 void IOAPIC_Lower(unsigned int irq);
 
+/* a message signaled interrupt: the memory write of a PCI device to FEExxxxxh. False if nobody takes it */
+bool APIC_MSI(uint32_t address,uint16_t data);
+
 void APIC_LogState(void);
 
 #endif

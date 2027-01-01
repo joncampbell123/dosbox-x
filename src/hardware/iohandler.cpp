@@ -72,14 +72,14 @@ static Bitu IO_ReadDefault(Bitu port,Bitu iolen) {
 		LOG(LOG_IO,LOG_WARN)("Read from port %04X",(int)port);
 		io_readhandlers[0][port]=IO_ReadBlocked;
 		return 0xff;
-	case 2:
-		return
-			(io_readhandlers[0][port+0](port+0,1) << 0) |
-			(io_readhandlers[0][port+1](port+1,1) << 8);
-	case 4:
-		return
-			(io_readhandlers[1][port+0](port+0,2) << 0) |
-			(io_readhandlers[1][port+2](port+2,2) << 16);
+	/* the lower port first, as on the bus. In one expression the compiler may choose the order
+	 * (Visual Studio reads the higher port first) */
+	case 2: {
+		const Bitu lo = io_readhandlers[0][port+0](port+0,1);
+		return lo | (io_readhandlers[0][port+1](port+1,1) << 8); }
+	case 4: {
+		const Bitu lo = io_readhandlers[1][port+0](port+0,2);
+		return lo | (io_readhandlers[1][port+2](port+2,2) << 16); }
 	}
 	return ~0ul;
 }

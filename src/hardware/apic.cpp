@@ -30,7 +30,9 @@
  * The timer counts in emulated time. CR8 of 64-bit mode is the upper half of the task priority register: cpu_long.cr8 has
  * a copy, in all modes.
  *
- * Not there: other CPUs (messages to them get lost), x2APIC, message signaled interrupts, SMIs, and LINT1: an NMI goes to
+ * PCI devices with message signaled interrupts send the vector themselves, see APIC_MSI().
+ *
+ * Not there: other CPUs (messages to them get lost), x2APIC, SMIs, and LINT1: an NMI goes to
  * the CPU directly. The polarity bits have no function, a line is on or off here. */
 
 #include <math.h>
@@ -246,6 +248,14 @@ static void send(void) {
 			break;
 	}
 	message(mode,vector,false);
+}
+
+/* Address: bits 12-19 the destination, bit 2 logical destination. Data: the vector and the delivery mode at the places of
+ * the ICR. The messages of PCI devices are edge triggered. */
+bool APIC_MSI(uint32_t address,uint16_t data) {
+	if (!apic_present || (address >> 20u) != 0xFEEu) return false;
+	if (!is_destination((uint8_t)(address >> 12u),(address & 4u) != 0)) return false;
+	return message(data & LVT_MODE,(uint8_t)data,false);
 }
 
 static void end_of_interrupt(void) {

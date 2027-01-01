@@ -3981,7 +3981,7 @@ static const unsigned char ViBRA_sysdev[] = {
  * sbtype=awe32 (Sound Blaster AWE32 PnP),
  * sbtype=sb32 (Sound Blaster 32 PnP), sbtype=awe64 (Sound Blaster AWE64 PnP) and sbtype=awe64gold (Sound Blaster AWE64
  * Gold PnP). Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the EMU8000 cards the EMU8000 ("WaveTable") if
- * it is active, then the game port (first card only). The ViBRA16S, SB16 PnP, AWE32, SB32 and AWE64 (Gold) IDs are from
+ * it is active, then the game port (the first card, and without a function a second SB16 PnP). The ViBRA16S, SB16 PnP, AWE32, SB32 and AWE64 (Gold) IDs are from
  * driver ID lists (Linux sb16 and ns558, Windows 95), not from real cards. */
 class SB16_PnP;
 static SB16_PnP *sb_pnp[MAX_CARDS] = {NULL};
@@ -4023,7 +4023,9 @@ class SB16_PnP : public ISAPnPDevice {
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x3,0x9)); /* CTL0039: Sound Blaster AWE32 PnP */
 			else
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x7,0x0)); /* CTL0070: ViBRA C */
-			host_writed(ident+4,0xFFFFFFFFUL);
+			/* serial number: two cards of the same type need different ones, the guest cannot tell them apart otherwise.
+			 * FFFFFFFFh is "none", the first card has always had that and Windows knows it under it. */
+			host_writed(ident+4,ci == 0 ? 0xFFFFFFFFUL : (uint32_t)ci + 1u);
 			checksum_ident();
 
 			// Real ViBRA hardware acts as if PNP data is read from a 256-byte ROM. The AWE32's extra logical device
@@ -4199,7 +4201,9 @@ class SB16_PnP : public ISAPnPDevice {
 				write_IO_Port(/*min*/emu8k_base+0x800,/*max*/emu8k_base+0x800,/*count*/0x04,/*align*/0x01);
 			}
 
-			if (ci == 0) {
+			// The second card has no game port of its own. A second SB16 PnP lists one that does nothing: Windows takes
+			// the card ID for the device ID if there is only one logical device, and CTL0024 is a wavetable device there.
+			if (ci == 0 || model == SB16PnP) {
 				// NTS: DOSBox-X as coded now always has a joystick port at 0x201 even if no joystick
 				ld_game = ld++;
 				if (model == AWE64 || model == AWE64Gold)
@@ -4210,7 +4214,8 @@ class SB16_PnP : public ISAPnPDevice {
 					write_Logical_Device_ID('C','T','L',0x7,0x0,0x0,0x1); // CTL7001
 				write_Compatible_Device_ID('P','N','P',0xB,0x0,0x2,0xF); // PNPB02F
 				write_Identifier_String("Game");
-				write_IO_Port(/*min*/0x200,/*max*/0x200,/*count*/0x08);
+				if (ci == 0) write_IO_Port(/*min*/0x200,/*max*/0x200,/*count*/0x08);
+				else write_IO_Port(/*min*/0x208,/*max*/0x218,/*count*/0x08,/*align*/0x08); /* the PnP BIOS has 208h-20Bh */
 			}
 
 			end_write_res();        // END
@@ -4261,7 +4266,7 @@ class SB16_PnP : public ISAPnPDevice {
 				SB_PnP_SetWaveTable(act ? io : none);
 				LOG(LOG_SB,LOG_DEBUG)("PnP wavetable: %s, I/O %03Xh %03Xh %03Xh",act?"active":"inactive",io[0],io[1],io[2]);
 			}
-			else {
+			else if (ci == 0) {
 				JOYSTICK_SetBase((act && io[0] != 0) ? io[0] : 0x200);
 				LOG(LOG_SB,LOG_DEBUG)("PnP game port: %s, I/O %03Xh",act?"active":"inactive",io[0]);
 			}

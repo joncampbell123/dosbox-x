@@ -341,6 +341,7 @@ public:
 			case 2: case 3: return "AHA-1520";
 			case 4: return "Am53C974";
 			case 5: return "BT-948";
+			case 6: return "AHA-1542CP";
 			default: return "SCSI";
 		}
 	}
@@ -486,6 +487,8 @@ public:
 
 	void state(SCSIStateOut &s) override { fields(s); }
 	void state(SCSIStateIn &s) override { fields(s); }
+
+	virtual uint8_t board_id(void) const { return 0x41; } /* AHA-1540B/1542B */
 
 protected:
 	/* what the BusLogic cards have and the AHA-1542B does not */
@@ -661,9 +664,9 @@ void AHA1542::command_run(void) {
 			LOG(LOG_MISC,LOG_DEBUG)("SCSI: %u mailboxes at %06Xh",(unsigned int)mb_count,(unsigned int)mb_addr);
 			break;
 		case 0x04:
-			/* board ID 41h = AHA-1540B/1542B, standard options, firmware revision. (Drivers do without scatter/gather
-			 * if the revision is 33h, which had a fault, or if command 21h is missing.) */
-			out = { 0x41,0x30,0x32,0x30 };
+			/* board ID, standard options, firmware revision. (Drivers do without scatter/gather if the revision of an
+			 * AHA-1542B is 33h, which had a fault, or if command 21h is missing.) */
+			out = { board_id(),0x30,0x32,0x30 };
 			break;
 		case 0x05:
 			mbo_interrupt = param[0] != 0;
@@ -1083,6 +1086,64 @@ template <class S> void AHA1542::fields(S &s) {
 	s.list(waiting);
 	s(signature);
 }
+
+/* ------------------------------------------------------------------------------------------
+ * Adaptec AHA-1542CP: an AHA-1542 with ISA Plug & Play. From the AHA-1542C on the card's BIOS can lock the mailboxes,
+ * so that a driver that does not know the BIOS' larger disk geometries fails to start (extended translation). Drivers read
+ * the lock with command 28h and unlock the mailboxes with 29h. There is no BIOS here, so there is nothing to unlock.
+ * Not emulated: the floppy controller, SCAM, and the commands for the EEPROM.
+ * ------------------------------------------------------------------------------------------ */
+
+class AHA1542CP : public AHA1542 {
+public:
+	AHA1542CP(uint16_t base_,uint8_t irq_,uint8_t dma_) : AHA1542(base_,irq_,dma_) {}
+
+	uint8_t kind(void) const override { return 6; }
+	uint8_t board_id(void) const override { return 0x46; } /* the firmware revision is not known, it is that of the 1542B */
+	void install(void) override { configure(base,irq,dma,true); }
+	bool irq_level(void) const override { return active_card && AHA1542::irq_level(); }
+
+	void configure(uint16_t newbase,uint8_t newirq,uint8_t newdma,bool active) {
+		if (newirq != irq) PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
+		if (mapped) {
+			rh.Uninstall();
+			wh.Uninstall();
+		}
+		base = newbase;
+		irq = newirq;
+		dma = newdma;
+		active_card = active;
+		mapped = active && base != 0;
+		if (mapped) AHA1542::install();
+		update_irq();
+	}
+	/* from a save state: the IRQ line is in the state of the PIC, which is loaded already */
+	void state_configure(uint16_t newbase,uint8_t newirq,uint8_t newdma,bool active) {
+		intr = 0;
+		configure(newbase,newirq,newdma,active);
+	}
+
+protected:
+	bool command_start(uint8_t c) override {
+		switch (c) {
+			case 0x28: cmd_need = 0; return true;	/* extended BIOS information */
+			case 0x29: cmd_need = 2; return true;	/* mailbox interface: 0, lock code */
+			default: return AHA1542::command_start(c);
+		}
+	}
+	void command_run(void) override {
+		if (cmd == 0x28) {
+			out = { 0x00,0x00 };	/* extended translation off, no lock */
+			command_done();
+		}
+		else if (cmd == 0x29) command_done();
+		else AHA1542::command_run();
+	}
+
+private:
+	bool		mapped = false;
+	bool		active_card = true;
+};
 
 /* ------------------------------------------------------------------------------------------
  * The SCSI bus with its phases, for the cards whose driver sees them: one target is connected, and asks for (or offers)
@@ -1706,8 +1767,10 @@ template <class S> void AHA152x::fields(S &s) {
 }
 
 /* ------------------------------------------------------------------------------------------
- * type=aha1520pnp: the ISA Plug & Play registers of the card, one logical device. The I/O port and IRQ choices are
- * those of the jumpers of an AHA-1520; this is not a copy of the resource data of a real card.
+ * type=aha1520pnp, aha1542cp: the ISA Plug & Play registers of the card, one logical device.
+ * The I/O port and IRQ choices of the AHA-1520 are those of its jumpers, not a copy of the resource data of a real card.
+ * Those of the AHA-1542CP are what FreeBSD 5.3 printed with a real one (lists.freebsd.org, i386/77477), without the memory
+ * range of the BIOS, which is not emulated.
  * ------------------------------------------------------------------------------------------ */
 
 class SCSI_PnP : public ISAPnPDevice {
@@ -1717,12 +1780,43 @@ public:
 		uint8_t		rchk = 0;	/* 31h I/O range check */
 		uint8_t		irqsel = 0;	/* 70h */
 		uint16_t	io = 0;		/* 60h-61h */
+		uint8_t		dma = 4;	/* 74h, 4 = none */
 
 		template <class S> void state(S &s) { s(act); s(rchk); s(irqsel); s(io); }
 	} regs;
+	const bool master;	/* AHA-1542CP */
 
-	SCSI_PnP() : ISAPnPDevice() {
+	SCSI_PnP(bool n_master) : ISAPnPDevice(),master(n_master) {
 		resource_ident = 0;
+		if (master) {
+			host_writed(ident+0,ISAPNP_ID('A','D','P',0x1,0x5,0x4,0x2)); /* ADP1542 */
+			host_writed(ident+4,0xFFFFFFFFUL);
+			checksum_ident();
+
+			alloc(256 - 9/*ident*/);
+			begin_write_res();
+			write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
+			write_Identifier_String("Adaptec AHA-1542CP");
+			write_Logical_Device_ID('A','D','P',0x1,0x5,0x4,0x2); // ADP1542
+			write_IRQ_Format(ISAPnPDevice::irq2mask(10,11,12,14,15));
+			write_DMA_Format(
+					ISAPnPDevice::dma2mask(5,6,7),
+					DMATransferType_16bitOnly,
+					true,/*bus master*/
+					false,/*byte mode */
+					false,/*word mode*/
+					DMASpeedSupported_Compat);
+			static const uint16_t ports[6] = { 0x330,0x334,0x234,0x230,0x134,0x130 };
+			for (unsigned int i=0;i < 6;i++) {
+				if (i == 0) write_Dependent_Function_Start(ISAPnPDevice::DependentFunctionConfig::PreferredDependentConfiguration);
+				else if (i < 5) write_Dependent_Function_Start(ISAPnPDevice::DependentFunctionConfig::AcceptableDependentConfiguration,true);
+				else write_Dependent_Function_Start(ISAPnPDevice::DependentFunctionConfig::SubOptimalDependentConfiguration);
+				write_IO_Port(ports[i],ports[i],/*count*/4,/*align*/4);
+			}
+			write_End_Dependent_Functions();
+			end_write_res();        // END
+			return;
+		}
 		host_writed(ident+0,ISAPNP_ID('A','D','P',0x1,0x5,0x2,0x2)); /* ADP1522 */
 		host_writed(ident+4,0xFFFFFFFFUL);
 		checksum_ident();
@@ -1742,16 +1836,16 @@ public:
 	}
 	~SCSI_PnP();
 	/* as a PnP BIOS leaves the card: active at the configured resources */
-	void BIOSConfigure(uint16_t base,uint8_t irq) {
+	void BIOSConfigure(uint16_t base,uint8_t irq,uint8_t dma) {
 		regs.io = base;
 		regs.irqsel = irq;
+		regs.dma = master ? dma : 4;
 		regs.act = 1;
 		regs.rchk = 0;
 		Apply();
 	}
-	static AHA152x *card(void) {
-		return (adapter != NULL && adapter->kind() == 3) ? static_cast<AHA152x*>(adapter) : NULL;
-	}
+	/* whether the host adapter is this card */
+	bool present(void) const { return adapter != NULL && adapter->kind() == (master ? 6 : 3); }
 	uint8_t irq(void) const { return regs.irqsel == 2 ? 9 : regs.irqsel; }
 	void Apply(void) {
 		/* the range check is for a card that is not active: its ports read as 55h or AAh */
@@ -1761,10 +1855,11 @@ public:
 			rh_check.Uninstall();
 			checking = false;
 		}
-		if (card() == NULL) return;
-		card()->configure(regs.io,irq(),regs.act != 0);
+		if (!present()) return;
+		if (master) static_cast<AHA1542CP*>(adapter)->configure(regs.io,irq(),regs.dma,regs.act != 0);
+		else static_cast<AHA152x*>(adapter)->configure(regs.io,irq(),regs.act != 0);
 		if (check) {
-			rh_check.Install(regs.io,(regs.rchk & 1) ? check_55 : check_AA,IO_MB,32);
+			rh_check.Install(regs.io,(regs.rchk & 1) ? check_55 : check_AA,IO_MB,master ? 4 : 32);
 			checking = true;
 		}
 		LOG(LOG_MISC,LOG_DEBUG)("SCSI PnP: %s, I/O %03Xh, IRQ %u",regs.act?"active":"inactive",(unsigned)regs.io,(unsigned)irq());
@@ -1772,9 +1867,18 @@ public:
 	void config(Bitu val) override {
 		if (val & 1) { /* reset the logical device */
 			regs = Registers();
-			if (card()) card()->power_on();
+			if (present()) adapter->power_on();
 			Apply();
 		}
+	}
+	/* from a save state */
+	template <class S> void state(S &s) {
+		regs.state(s);
+		if (master) s(regs.dma);
+	}
+	void state_apply(void) {
+		if (master) static_cast<AHA1542CP*>(adapter)->state_configure(regs.io,irq(),regs.dma,regs.act != 0);
+		else static_cast<AHA152x*>(adapter)->state_configure(regs.io,irq(),regs.act != 0);
 	}
 	void select_logical_device(Bitu val) override {
 		logical_device = (unsigned char)val;
@@ -1788,7 +1892,8 @@ public:
 			case 0x61: return (uint8_t)regs.io;
 			case 0x70: return regs.irqsel;
 			case 0x71: return 0x02; /* edge, high */
-			case 0x74: case 0x75: return 0x04; /* no DMA */
+			case 0x74: return regs.dma;
+			case 0x75: return 0x04; /* no second DMA channel */
 			default: return 0x00;
 		}
 	}
@@ -1798,8 +1903,9 @@ public:
 			case 0x30: regs.act = val & 1; break;
 			case 0x31: regs.rchk = val & 3; break;
 			case 0x60: regs.io = (uint16_t)((regs.io & 0xFF) | ((val & 3) << 8)); return; /* takes effect with the low byte */
-			case 0x61: regs.io = (uint16_t)((regs.io & 0x300) | (val & 0xE0)); break;
+			case 0x61: regs.io = (uint16_t)((regs.io & 0x300) | (val & (master ? 0xFC : 0xE0))); break;
 			case 0x70: regs.irqsel = val & 0xF; break;
+			case 0x74: if (!master) return; regs.dma = val & 7; break;
 			default: return;
 		}
 		Apply();
@@ -2895,13 +3001,13 @@ static void SCSI_Destroy(void) {
 /* like the IDE controllers: set up again at a reset, but a guest system that is booted or reboots keeps its drives */
 static void SCSI_OnReset(Section *sec) {
 	static uint16_t base = 0;
-	static uint8_t irq = 0;
+	static uint8_t irq = 0,dma = 0;
 
 	(void)sec;
 	if ((bootguest || (use_quick_reboot && !bootvm)) && bootdrive >= 0) {
 		if (adapter != NULL) adapter->power_on();
 		/* the guest may have moved a Plug & Play or PCI card */
-		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) scsi_pnp->BIOSConfigure(base,irq);
+		if (scsi_pnp != NULL && scsi_pnp->present()) scsi_pnp->BIOSConfigure(base,irq,dma);
 		if (scsi_pci != NULL && PCI_AM53C974_Device::card() != NULL) scsi_pci->BIOSConfigure(base,irq);
 		if (bt_pci != NULL && BT948::card() != NULL) bt_pci->BIOSConfigure(irq);
 		return;
@@ -2910,12 +3016,13 @@ static void SCSI_OnReset(Section *sec) {
 
 	Section_prop *section = static_cast<Section_prop*>(control->GetSection("scsi"));
 	const std::string type = section != NULL ? section->Get_string("type") : "none";
-	const bool pnp = type == "aha1520pnp";
-	const bool small = pnp || type == "aha1520";
+	const bool cp = type == "aha1542cp";
+	const bool pnp = cp || type == "aha1520pnp";
+	const bool small = (pnp && !cp) || type == "aha1520";
 	const bool buslogic = type == "bt948";
 	const bool pci = buslogic || type == "am53c974";
-	if (!small && !pci && type != "aha1542b") return;
-	const char *name = buslogic ? "BT-948" : pci ? "Am53C974" : pnp ? "AHA-1520 Plug & Play" : (small ? "AHA-1520" : "AHA-1542B");
+	if (!small && !pci && !cp && type != "aha1542b") return;
+	const char *name = buslogic ? "BT-948" : pci ? "Am53C974" : cp ? "AHA-1542CP" : pnp ? "AHA-1520 Plug & Play" : (small ? "AHA-1520" : "AHA-1542B");
 	if (IS_PC98_ARCH) {
 		LOG_MSG("SCSI: the %s is not available in PC-98 mode",name);
 		return;
@@ -2926,7 +3033,7 @@ static void SCSI_OnReset(Section *sec) {
 	}
 	base = (uint16_t)section->Get_hex("iobase");
 	irq = (uint8_t)section->Get_int("irq");
-	const uint8_t dma = (uint8_t)section->Get_int("dma");
+	dma = (uint8_t)section->Get_int("dma");
 
 	if (buslogic) {
 		if (bt_pci == NULL) {
@@ -2975,17 +3082,27 @@ static void SCSI_OnReset(Section *sec) {
 		LOG_MSG("SCSI: the %s cannot use IRQ %u",name,irq);
 		irq = 11;
 	}
+	if (cp && irq == 9) {
+		LOG_MSG("SCSI: the %s cannot use IRQ %u",name,irq);
+		irq = 11;
+	}
+	if (cp && dma < 5) {
+		LOG_MSG("SCSI: the %s cannot use DMA %u",name,dma);
+		dma = 6;
+	}
 
 	if (small) adapter = new AHA152x(base,irq,pnp);
+	else if (cp) adapter = new AHA1542CP(base,irq,dma);
 	else adapter = new AHA1542(base,irq,dma);
 	adapter->install();
 	IDE_SCSI_CreateBus(section,adapter);
 	if (pnp) {
+		if (scsi_pnp != NULL && scsi_pnp->master != cp) ISA_PNP_devunreg(scsi_pnp); /* the other card */
 		if (scsi_pnp == NULL) {
-			scsi_pnp = new SCSI_PnP();
+			scsi_pnp = new SCSI_PnP(cp);
 			ISA_PNP_devreg(scsi_pnp);
 		}
-		scsi_pnp->BIOSConfigure(base,irq);
+		scsi_pnp->BIOSConfigure(base,irq,dma);
 	}
 	if (small) LOG_MSG("SCSI: Adaptec %s at I/O %03Xh IRQ %u",name,base,irq);
 	else LOG_MSG("SCSI: Adaptec %s at I/O %03Xh IRQ %u DMA %u",name,base,irq,dma);
@@ -3023,7 +3140,7 @@ private:
 		stream.write(reinterpret_cast<const char*>(head),sizeof(head));
 		if (adapter == NULL) return;
 		SCSIStateOut o = { stream };
-		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) scsi_pnp->regs.state(o);
+		if (scsi_pnp != NULL && scsi_pnp->present()) scsi_pnp->state(o);
 		adapter->state(o);
 	}
 
@@ -3048,9 +3165,9 @@ private:
 			return false;
 		}
 		SCSIStateIn i = { stream };
-		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) {
-			scsi_pnp->regs.state(i);
-			if (stream) SCSI_PnP::card()->state_configure(scsi_pnp->regs.io,scsi_pnp->irq(),scsi_pnp->regs.act != 0);
+		if (scsi_pnp != NULL && scsi_pnp->present()) {
+			scsi_pnp->state(i);
+			if (stream) scsi_pnp->state_apply();
 		}
 		adapter->state(i);
 		if (!stream) {

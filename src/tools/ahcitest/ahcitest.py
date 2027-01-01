@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ahcitest.py [--dosbox PATH] [--exe AHCITEST.EXE] [--core CORE] [--savestate] [--newprocess] [--keep]
+"""ahcitest.py [--dosbox PATH] [--exe AHCITEST.EXE] [--core CORE] [--savestate] [--newprocess] [--msi] [--keep]
 
 Runs ahcitest.c in DOSBox-X with [sata] type=ich9, a hard disk image and a CD-ROM image. The program checks everything and
 logs PASSED or FAILED. The helpers are those of ../audiopci/apcitest.py.
@@ -9,6 +9,7 @@ logs PASSED or FAILED. The helpers are those of ../audiopci/apcitest.py.
 --core       the CPU core (default: auto)
 --savestate  save a state during the queued reads, run on, then load it. Needs the debugger.
 --newprocess load the state in another DOSBox-X that has a copy of the hard disk image under another name
+--msi        message signaled interrupts instead of the IRQ
 --keep       keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if the test passes."""
@@ -91,6 +92,7 @@ def main():
     p.add_argument('--core', default='auto')
     p.add_argument('--savestate', action='store_true')
     p.add_argument('--newprocess', action='store_true')
+    p.add_argument('--msi', action='store_true')
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
     work = tempfile.mkdtemp(prefix='ahcitest.')
@@ -112,15 +114,15 @@ def main():
             conf = os.path.join(work, 'test.conf')
             with open(conf, 'w') as f:
                 f.write('[dosbox]\nmachine=svga_s3\nmemsize=16\nenable pci bus=true\n%s'
-                        '[cpu]\ncore=%s\ncputype=pentium\ncycles=50000\n[sata]\ntype=ich9\n'
+                        '[cpu]\ncore=%s\ncputype=%s\ncycles=50000\n[sata]\ntype=ich9\n'
                         '[sblaster]\nsbtype=none\noplmode=none\n[midi]\nmpu401=none\nmididevice=none\n'
                         '[autoexec]\nmount c "%s"\nimgmount 2 "%s/%s" -fs none -size 512,%d,%d,%d -sata 0\n'
                         'imgmount d "%s/cd.iso" -t iso -sata 1\nc:\n%s\n'
-                        % (extra, a.core, work, work, disk, SECTORS, HEADS, CYLINDERS, work, program))
+                        % (extra, a.core, 'pentium_iii\nenable apic=true' if a.msi else 'pentium', work, work, disk, SECTORS, HEADS, CYLINDERS, work, program))
             with open(out, 'ab') as o:
                 return subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=work, env=env, stdout=o, stderr=o)
         ctl = ap.Control() if a.savestate or a.newprocess else None
-        r = start(ctl, 'disk.img', 'ahcitest\nexit')
+        r = start(ctl, 'disk.img', 'ahcitest%s\nexit' % (' msi' if a.msi else ''))
         try:
             if a.newprocess:
                 savestate(ctl, work, result, True)

@@ -401,8 +401,12 @@ static void dh_fpu_copy_to_common()
 	fpu.sw = dyn_dh_fpu.state.sw;
 	fpu_detail::UpdateSummary();
 	const uint8_t* buffer = &dyn_dh_fpu.state.st_reg[0][0];
-	for (Bitu i = 0; i < 8; ++i)
+	for (Bitu i = 0; i < 8; ++i) {
 		memcpy(&fpu.p_regs[STV(i)], buffer + i * 10, 10);
+#ifndef HAS_LONG_DOUBLE
+		fpu.use80[STV(i)] = true; // this value, not the double in fpu.regs from before (Visual Studio)
+#endif
+	}
 	dyn_dh_fpu.state_dirty = false;
 }
 
@@ -413,8 +417,15 @@ static void dh_fpu_copy_from_common()
 	dyn_dh_fpu.state.sw = fpu.sw.reg;
 	dyn_dh_fpu.state.tag = fpu_detail::GetTag();
 	uint8_t* buffer = &dyn_dh_fpu.state.st_reg[0][0];
-	for (Bitu i = 0; i < 8; ++i)
+	for (Bitu i = 0; i < 8; ++i) {
+#ifdef FPU_HOST_DOUBLE
+		FPU_Reg_80 value; // the register can be a double
+		FPU_GetRegister80((int)STV(i), value);
+		memcpy(buffer + i * 10, &value, 10);
+#else
 		memcpy(buffer + i * 10, &fpu.p_regs[STV(i)], 10);
+#endif
+	}
 	dyn_dh_fpu.state_used = false;
 	dyn_dh_fpu.state_dirty = false;
 }

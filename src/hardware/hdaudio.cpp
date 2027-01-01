@@ -982,9 +982,8 @@ public:
 		config_writemask[0x44] = 0x07;		/* TCSEL: traffic class, no function */
 	}
 	bool config_saved_elsewhere() const override { return true; } /* component "HDAudio" */
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		PCI_Device::config_write(regnum,iolen,value);
-		if (hda != NULL) config_changed();
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		if (hda != NULL && (config_touches(regnum,iolen,0x04,0x05) || config_touches(regnum,iolen,0x10,0x17))) config_changed();
 	}
 	void config_changed(void) {
 		/* above 4 GB it is out of reach */

@@ -31,6 +31,7 @@
 #include "inout.h"
 #include "pic.h"
 #include "apic.h"
+#include "ahci.h"
 #include "hardware.h"
 #include "pci_bus.h"
 #include "joystick.h"
@@ -3166,7 +3167,8 @@ static bool Tandy_TransferInProgress(void) {
     else if (tandy_dac.port) tandy_dma = tandy_dac.dma;
 
     IO_Write(0x0c,0x00);
-    uint16_t datalen = (IO_ReadB(tandy_dma * 2 + 1)) + (IO_ReadB(tandy_dma * 2 + 1) << 8);
+    uint16_t datalen = (uint16_t)IO_ReadB(tandy_dma * 2 + 1); /* low byte first, in a statement of its own */
+    datalen |= (uint16_t)(IO_ReadB(tandy_dma * 2 + 1) << 8);
     if (datalen==0xffff) return false;  /* no DMA transfer */
     else if ((datalen<0x10) && (real_readb(0x40,0xd4)==0x0f) && (real_readw(0x40,0xd2)==0x1c)) {
         /* stop already requested */
@@ -10159,7 +10161,13 @@ extern bool DOS_BreakConioFlag;
 static Bitu pc98_default_stop_handler(void) {
     // INT 06h, which means someone pressed the STOP key... or the CPU is signalling an invalid opcode.
     // The overlap makes it extremely unclear.
-    LOG_MSG("Invalid opcode or unhandled PC-98 STOP key interrupt 06h");
+    // A guest that runs into nowhere calls this without end: hundreds of megabytes of log within a minute.
+    static unsigned int calls = 0;
+    if (calls < 8) {
+        calls++;
+        LOG_MSG("Invalid opcode or unhandled PC-98 STOP key interrupt 06h%s",
+            calls == 8 ? " (further calls are not logged)" : "");
+    }
 
     // try to make it work as CTRL+BREAK in the built-in DOS environment.
     if (!dos_kernel_disabled)
@@ -11800,7 +11808,8 @@ static void BuildSMBIOSTable(void) {
 
 void BuildACPITable(void) {
 	const bool acpi2 = ACPI_version >= 0x200; /* 64-bit tables */
-	const bool no_msi_flag = ACPI_version >= 0x30A; /* ACPI 3.0a: a flag for machines without message signaled interrupts */
+	const bool no_msi_flag = ACPI_version >= 0x30A && SATA_Ports() == 0; /* ACPI 3.0a: a flag for machines
+		without message signaled interrupts. Of the emulated devices only the SATA controller has them. */
 	const unsigned int rsdptr_len = acpi2 ? 36 : 20;
 	uint32_t rsdt_reserved = 16384;
 	unsigned char *w,*f;

@@ -6,7 +6,7 @@ The helpers are those of ../audiopci/apcitest.py.
 
 --dosbox     the DOSBox-X binary (default: src/dosbox-x of this tree)
 --test       cdrom: scsitest.c with [scsi] type=aha1542b (default)
-             disk1542, disk1520, disk1520pnp, disk974: scsidisk.c with type=aha1542b, aha1520, aha1520pnp or am53c974
+             disk1542, disk1542cp, disk1520, disk1520pnp, disk974: scsidisk.c with type=aha1542b, aha1542cp, aha1520, aha1520pnp or am53c974
              bt948: bt948.c with type=bt948
              aspi: aspitest.c with the ASPI manager that is built into DOSBox-X
 --type       another host adapter than the one of the test
@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'audiopci'))
 import apcitest as ap
 
 SECTORS = 3000
-TYPES = {'aspi': 'aha1542b', 'cdrom': 'aha1542b', 'disk1542': 'aha1542b', 'disk1520': 'aha1520', 'disk1520pnp': 'aha1520pnp', 'disk974': 'am53c974', 'bt948': 'bt948'}
+TYPES = {'aspi': 'aha1542b', 'cdrom': 'aha1542b', 'disk1542': 'aha1542b', 'disk1542cp': 'aha1542cp', 'disk1520': 'aha1520', 'disk1520pnp': 'aha1520pnp', 'disk974': 'am53c974', 'bt948': 'bt948'}
 
 def make_iso(path):
     """an ISO 9660 image without files; the sectors from 32 on have 32 bit words that count up"""
@@ -70,7 +70,7 @@ def savestate(ctl, work, result):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[1])
     p.add_argument('--dosbox', default=os.path.join(ap.ROOT, 'src', 'dosbox-x'))
-    p.add_argument('--test', default='cdrom', choices=('aspi', 'cdrom', 'disk1542', 'disk1520', 'disk1520pnp', 'disk974', 'bt948'))
+    p.add_argument('--test', default='cdrom', choices=('aspi', 'cdrom', 'disk1542', 'disk1542cp', 'disk1520', 'disk1520pnp', 'disk974', 'bt948'))
     p.add_argument('--type')
     p.add_argument('--driver')
     p.add_argument('--exe')
@@ -98,7 +98,7 @@ def main():
         scsi = 'iobase=334\n' if card == 'bt948' else ''    # an ISA address, as the tests of the AHA-1542 need
         if a.driver:
             shutil.copy(a.driver, os.path.join(work, 'ASPI.SYS'))
-            load = 'device c:\\aspi.sys%s\n' % (' /p334' if card == 'aha1542b' else '')
+            load = 'device c:\\aspi.sys%s\n' % (' /p334' if card in ('aha1542b', 'aha1542cp') else '')
         if a.savestate:
             ctl = ap.Control()
             extra = 'mcp_server=%d\ndebugger headless=true\n' % ctl.port
@@ -112,7 +112,7 @@ def main():
                     '[midi]\nmpu401=none\nmididevice=none\n'
                     '[autoexec]\nmount c "%s"\nimgmount d "%s" -t iso -scsi 3\n'
                     '%sc:\n%s%s %s\nexit\n'
-                    % (work, extra, a.core, card, scsi, 'false' if a.driver else 'true', work, iso, disk, load, prog, a.test[4:] if prog == 'scsidisk' else ''))
+                    % (work, extra, a.core, card, scsi, 'false' if a.driver else 'true', work, iso, disk, load, prog, a.test[4:] if prog == 'scsidisk' else '1542cp' if card == 'aha1542cp' else ''))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.txt'), 'wb') as o:
             r = subprocess.run([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=work, env=env, stdout=o, stderr=o, timeout=a.timeout)

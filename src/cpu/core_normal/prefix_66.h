@@ -324,7 +324,10 @@
 		{	
 			GetRMrd;uint32_t oldrmrd=*rmrd;
 			if (rm >= 0xc0 ) {GetEArd;*rmrd=*eard;*eard=oldrmrd;}
-			else {GetEAa;*rmrd=LoadMd(eaa);SaveMd(eaa,oldrmrd);}
+			else {
+				/* the register only once the write has not faulted: the instruction may run again */
+				GetEAa;const uint32_t val=LoadMd(eaa);SaveMd(eaa,oldrmrd);*rmrd=val;
+			}
 			break;
 		}
 	CASE_D(0x89)												/* MOV Ed,Gd */

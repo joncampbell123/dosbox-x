@@ -1381,6 +1381,8 @@ static INLINE void gen_dispatch_note(uint32_t lin,CacheBlock * block) {
 
 static void gen_dispatch_clear(void) {
 	memset(dyn_dispatch,0,sizeof(dyn_dispatch));
+	/* no block yet: slot 0 must not match linear address 0, which belongs there; 1 does not */
+	dyn_dispatch[0].lin = 1;
 }
 
 static Bits dyn_dispatch_flags_off = 0;

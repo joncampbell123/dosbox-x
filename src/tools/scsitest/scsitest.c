@@ -11,6 +11,7 @@
  *   - 4 MB read in blocks of 32 KB (scsitest.py --savestate saves and loads a state meanwhile)
  * Every command must end with an interrupt.
  *
+ * SCSITEST 1542cp: the same with type=aha1542cp, which has another board ID.
  * Writes SCSITEST.LOG (PASSED or FAILED on the last line).
  *
  * Build (Open Watcom): wcl -bt=dos -ml -3 scsitest.c */
@@ -163,7 +164,7 @@ int main(int argc,char **argv) {
 	unsigned i, n, want_irqs;
 	int c, vec;
 
-	(void)argc; (void)argv;
+	const int cp = argc > 1 && strcmp(argv[1],"1542cp") == 0;	/* type=aha1542cp */
 	lg = fopen("SCSITEST.LOG","w");
 	if (!lg) return 1;
 
@@ -202,7 +203,7 @@ int main(int argc,char **argv) {
 
 	c = adapter(0x04,NULL,0,a,4);
 	check("inquiry: bytes",c,4);
-	check("board ID",a[0],0x41);
+	check("board ID",a[0],cp ? 0x46 : 0x41);
 	check("special options",a[1],0x30);
 	par[0] = 0x5A;
 	c = adapter(0x1F,par,1,a,1);

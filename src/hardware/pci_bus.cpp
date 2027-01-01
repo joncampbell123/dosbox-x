@@ -132,12 +132,45 @@ PCI_Device::PCI_Device(uint16_t vendor, uint16_t device) {
 	host_writew(config_writemask+0x04,0x0403);	/* allow changing mem/io enable and interrupt disable */
 }
 
-class PCI_DOSBoxIGVGADevice:public PCI_Device {
+/* Base of the S3 cards and the DOSBox Integrated Device: the video memory is where BAR 0 puts it, if the command register
+ * has the memory space on. */
+void VGA_PCIWindowChanged(uint32_t base,uint32_t mask,bool moved); /* vga_memory.cpp */
+
+class PCI_LFBDevice:public PCI_Device {
+public:
+	PCI_LFBDevice(uint16_t vendor,uint16_t device):PCI_Device(vendor,device) { }
+	/* after a reset the window is where "svga lfb base" puts it */
+	void power_on(void) {
+		config[0x04] = 0x23;	// command register (vga palette snoop, ports enabled, memory space enabled)
+		config[0x05] = 0x00;
+		host_writed(config+0x10,(((uint32_t)S3_LFB_BASE)&0xfffffff0) | 0x8);
+	}
+	bool MemoryEnabled(void) const {
+		return (config[0x04] & 0x02u) != 0;
+	}
+	uint32_t Base(void) const {
+		return host_readd(config+0x10) & 0xfffffff0u;
+	}
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		const bool moved = config_touches(regnum,iolen,0x10,0x13);
+		if (moved || config_touches(regnum,iolen,0x04,0x04)) changed(moved);
+	}
+	/* the chip registers with the position of the window are in the state of the video card, which is loaded later */
+	void config_loaded() override {
+		changed(false);
+	}
+private:
+	void changed(bool moved) {
+		VGA_PCIWindowChanged(Base(),host_readd(config_writemask+0x10),moved);
+	}
+};
+
+class PCI_DOSBoxIGVGADevice:public PCI_LFBDevice {
 private:
 	static const uint16_t vendor=0xD05B;		// DOSBox
 	static const uint16_t device=0x6845;		// VGA device
 public:
-	PCI_DOSBoxIGVGADevice():PCI_Device(vendor,device) {
+	PCI_DOSBoxIGVGADevice():PCI_LFBDevice(vendor,device) {
 		Bitu vmmask = bitop::rounduppow2mask(vga.mem.memsize - 1u); // vga.mem.memmask is not yet initialized here
 
 		config[0x08] = 0x00;	// revision ID
@@ -151,19 +184,17 @@ public:
 
 		config[0x3c] = 0xff;	// no irq
 
-		// reset
-		config[0x04] = 0x23;	// command register (vga palette snoop, ports enabled, memory space enabled)
-		config[0x05] = 0x00;
+		// reset (command register and BAR0: power_on())
 		config[0x06] = 0x80;	// status register (medium timing, fast back-to-back)
 		config[0x07] = 0x02;
 
 		host_writew(config_writemask+0x04,0x0023);	/* allow changing mem/io enable and VGA palette snoop */
 		host_writed(config_writemask+0x10,(uint32_t)(~vmmask));	/* BAR0: memory resource aligned to vmemsize */
-		host_writed(config+0x10,(((uint32_t)S3_LFB_BASE)&0xfffffff0) | 0x8);
+		power_on();
 	}
 };
 
-class PCI_VGADevice:public PCI_Device {
+class PCI_VGADevice:public PCI_LFBDevice {
 private:
 	static const uint16_t vendor=0x5333;		// S3
 //	static const uint16_t device=0x8811;		// trio64
@@ -199,7 +230,7 @@ public:
 
 		return 0x8811; // Trio64 DOSBox SVN default even though SVN is closer to Vision864 functionally
 	}
-	PCI_VGADevice():PCI_Device(vendor,GetDevice()) {
+	PCI_VGADevice():PCI_LFBDevice(vendor,GetDevice()) {
 		// init (S3 graphics card)
 
 		// revision ID
@@ -217,9 +248,7 @@ public:
 
 		config[0x3c] = 0xff;	// no irq
 
-		// reset
-		config[0x04] = 0x23;	// command register (vga palette snoop, ports enabled, memory space enabled)
-		config[0x05] = 0x00;
+		// reset (command register and BAR0: power_on())
 		config[0x06] = 0x80;	// status register (medium timing, fast back-to-back)
 		config[0x07] = 0x02;
 
@@ -246,7 +275,7 @@ public:
 				host_writed(config_writemask+0x10,0xFF800000);	/* BAR0: memory resource 8MB aligned [22:0 reserved] */
 				break;
 		};
-		host_writed(config+0x10,(((uint32_t)S3_LFB_BASE)&0xfffffff0) | 0x8);
+		power_on();
 	}
 };
 
@@ -593,9 +622,9 @@ int PCI_GetISABridgeSlot(void) {
 	return (ISA_PCI != NULL) ? PCI_PIIX_ISA_Device::slot : -1;
 }
 
-static PCI_Device *S3_PCI=NULL;
+static PCI_LFBDevice *S3_PCI=NULL;
 static PCI_Device *SST_PCI=NULL;
-static PCI_Device *DOSBoxIG_PCI=NULL;
+static PCI_LFBDevice *DOSBoxIG_PCI=NULL;
 
 extern bool enable_pci_vga;
 
@@ -626,6 +655,21 @@ void PCI_AddSVGAS3_Device(void) {
 
 		RegisterPCIDevice(S3_PCI);
 	}
+}
+
+/* Is the S3 card or the DOSBox Integrated Device a PCI device? Then: BAR 0, and whether the memory space is on. */
+bool PCI_GetLFB(uint32_t &base,bool &enabled) {
+	const PCI_LFBDevice *dev = (svgaCard == SVGA_DOSBoxIG) ? DOSBoxIG_PCI : S3_PCI;
+	if (dev == NULL) return false;
+	base = dev->Base();
+	enabled = dev->MemoryEnabled();
+	return true;
+}
+
+/* reset of the machine, after S3_LFB_BASE has been set again */
+void PCI_ResetLFB(void) {
+	if (S3_PCI != NULL) S3_PCI->power_on();
+	if (DOSBoxIG_PCI != NULL) DOSBoxIG_PCI->power_on();
 }
 
 static PCI_Mach32Device *Mach32_PCI=NULL;

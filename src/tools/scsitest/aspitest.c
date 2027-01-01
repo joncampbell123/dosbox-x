@@ -8,6 +8,7 @@
  *   - commands with polling: INQUIRY, READ(10) up to 60 KB and with odd addresses, WRITE(10) and reading it back
  *   - errors: sense data, too few and too many data, a target that is not there
  *   - posting: the address of the SRB, the registers, commands from inside the post routine, two drives at once
+ *   - the extended inquiry and the residual length, if the manager has them
  *   - abort and device reset
  *   - 5 MB read in blocks of 32 KB
  * What the managers may do differently is printed as "info" and is not checked.
@@ -103,6 +104,7 @@ extern u16 call_aspi(void far *srb);
 	"l4: mov ds,bx" \
 	parm [dx ax] value [ax] modify [bx cx dx si di es];
 
+static int has_residual = 0;		/* the extended inquiry says so */
 static u16 saved_ok = 0;		/* registers that a call did not preserve */
 
 static void aspi(struct srb far *s) { saved_ok |= call_aspi(s); }
@@ -239,12 +241,21 @@ int main(void) {
 	aspi(s);
 	check("inquiry of a second one: no success",s->status != 1,1);		/* 81h. ASPI4DOS.SYS 3.22: 0 */
 	say("info  its status: %X\n",s->status);
-	_fmemset(s,0,sizeof(*s)); s->res[0] = 0xAA; s->res[1] = 0x55; s->res[2] = 14;	/* extended inquiry */
+	_fmemset(s,0,sizeof(*s)); s->res[0] = 0x55; s->res[1] = 0xAA; s->res[2] = 14;	/* extended inquiry */
 	aspi(s);
 	b = (u8 far *)s;
 	say("info  extended inquiry: status %X, bytes 4-7 %02X %02X %02X %02X, 58-71",s->status,b[4],b[5],b[6],b[7]);
 	for (i=58;i < 72;i++) say(" %02X",b[i]);
 	say("\n");
+	if (b[4] == 0xAA && b[5] == 0x55) {
+		has_residual = b[58] & 2;
+		for (i=0;i < 5;i++) {		/* not more than there is room for */
+			_fmemset(s,0,sizeof(*s)); _fmemset(b+58,0xEE,8);
+			s->res[0] = 0x55; s->res[1] = 0xAA; s->res[2] = (u8)i;
+			aspi(s);
+			if (b[6] > i || b[58+i] != 0xEE) say("info  extended inquiry with %u bytes: %u, %02X after them\n",i,b[6],b[58+i]);
+		}
+	}
 	_fmemset(s,0,sizeof(*s)); s->cmd = 0x33;
 	aspi(s);
 	check("an invalid command",s->status,0x80);
@@ -343,6 +354,35 @@ int main(void) {
 		say("info  36 bytes for a length of 20, %s: status %X, adapter %X, target %X\n",i == 0 ? "checked" : "not checked",s->status,s->hastat,s->tstat);
 		check("nothing after the 20 bytes",buf[20],0xEE);
 	}
+	/* the residual length. ASPI4DOS.SYS 3.22 and BTDOSM.SYS do not have it. */
+	if (has_residual) {
+		static const struct { int dir; u16 len,left; const char *what; } r[] = {
+			{ DIR_IN,36,0,"all data" }, { DIR_IN,100,64,"too few data" },
+			{ 0,100,64,"too few data, no direction" }, { DIR_IN,20,0,"too many data" }
+		};
+		char w[60];
+		for (i=0;i < 4;i++) {
+			prepare(s,CDROM,r[i].dir | 4,c,6,buf,r[i].len); run(s);
+			sprintf(w,"residual length, %s",r[i].what);
+			check(w,s->len,r[i].left);
+			if (i < 3) result(w,s,1,0,0);
+			else say("info  %s: status %X, adapter %X, target %X\n",w,s->status,s->hastat,s->tstat);
+		}
+		/* over 64 KB: 60 KB of 100 KB. There is no memory after the 60 KB that the drive could write to. */
+		read10(c,100,30);
+		prepare(s,CDROM,DIR_IN | 4,c,10,buf,102400ul); run(s);
+		result("60 KB of 100 KB",s,1,0,0);
+		check("its residual length",s->len,40960ul);
+		check("the data",wrong_words(buf,100ul*512ul,15360),0);
+		read10(c,0x100000ul,1);
+		prepare(s,CDROM,DIR_IN | 4,c,10,buf,2048); run(s);
+		say("info  residual length with a sense error: %lu, status %X, adapter %X, target %X\n",s->len,s->status,s->hastat,s->tstat);
+		memset(c,0,sizeof(c)); c[0] = 0x12; c[4] = 36;
+		prepare(s,NOBODY,DIR_IN | 4,c,6,buf,36); run(s);
+		say("info  residual length with nobody there: %lu, status %X, adapter %X\n",s->len,s->status,s->hastat);
+	}
+	prepare(s,CDROM,DIR_IN,c,6,buf,100); run(s);
+	check("the length stays without the flag",s->len,100);
 	t = ticks();
 	prepare(s,NOBODY,DIR_IN,c,6,buf,36); run(s);
 	result("INQUIRY of nobody",s,4,0x11,0);

@@ -318,7 +318,7 @@ src/tools/cputest.
     Devices in 64-bit Vista (2026-12-26), all with its own drivers: HD Audio (playing and recording, 64-bit and 32-bit
     programs), USB on OHCI, EHCI and UHCI (disk, CD-ROM, tablet), SATA (disk, CD-ROM), and the RTL8139 network card. It
     has none for AC'97, the RTL8029AS and the Voodoo. Not tested: xHCI (it has no driver), the Sound Blaster cards.
-    Not there: other CPUs, x2APIC, MSI, SMI messages, NMI through LINT1, the MP table (without ACPI Linux stays in
+    Not there: other CPUs, x2APIC, SMI messages, NMI through LINT1, the MP table (without ACPI Linux stays in
     virtual wire mode).
     Under KVM each write that lowers CR8 exits (KVM_EXIT_SET_TPR), and each EOI is an MMIO exit. If that is too slow for
     64-bit Windows: KVM_CAP_SPLIT_IRQCHIP has the local APIC in the kernel, with the I/O APIC in DOSBox-X.
@@ -1970,8 +1970,8 @@ table, field, flag, object and AML opcode.
   X_ fields, PM profile, boot flags and the reset register (port 834h, value 1),
   FACS version 1, DSDT revision 2.
 - [x] 3.0 to 3.0b (2026-12-29): FACP of the XSDT revision 4, MADT revision 2, and from
-  3.0a on the flag "MSI Not Supported" (no emulated device has message signaled
-  interrupts; Linux turns them off then). The flag USE_PLATFORM_CLOCK is left clear:
+  3.0a on the flag "MSI Not Supported" (Linux turns them off then) unless there is the
+  SATA controller, the only emulated device with message signaled interrupts. The flag USE_PLATFORM_CLOCK is left clear:
   it would keep Windows from using the time stamp counter, its fastest clock. The new
   objects are optional or for things that are not emulated (thermal zones, batteries,
   PCI Express). The tables that Windows 98 to XP read are the same as with 2.0c, byte
@@ -2500,7 +2500,14 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
     none: Windows often has them as devices of their own, and the card gets a configuration without them then.
   - A configuration without 388h leaves DOS games in a DOS box without an AdLib card, as on a real card.
   - After a restart of the guest the card was listed once more each time, fixed too.
-  - Left: not tested with a second card (`sblaster2`), nor a move onto the ports of another device, which would take them away.
+  - Second card (`sblaster2`) and moves onto the ports of a GUS, an NE2000 and the other card and away again: work (2026-12-31).
+    Two cards of the same type had the same serial number, and Windows 98 took a second SB16 PnP for a wavetable device, both
+    fixed (58322a143). Windows 98 lists two SB16 now, and a second game port with nothing behind it (4d4f67d30).
+  - Windows 98 plays different tones on both cards, one after the other and at once (recorded, 2026-12-31). It uses the
+    settings of dosbox.conf: 220h, IRQ 5, DMA 1/5 and 240h, IRQ 9 or 10, DMA 3 with 6 or 7.
+  - Code 15 in the Device Manager and no sound: another device has the ports or the IRQ. In the test image that is a separate
+    "MPU-401 Compatible" with 330h and IRQ 9, which stops the first card, and a second one with IRQ 9. It keeps them when it is
+    disabled: remove it, or choose a configuration without the MPU-401 for the card.
 - [x] PCI devices have to move their I/O ports when the guest OS changes the base address registers in the PCI configuration
   space (user, 2026-12-30). All of them did, with two faults, fixed on that day (ac2af5b0a). Test: src/tools/pcimove.
   - AC'97, AudioPCI, Live!, USB (UHCI) and the bus master IDE took over each byte of a 32-bit write. For a moment they were
@@ -2509,10 +2516,18 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   - Now `PCI_Device::config_written()` is called once after each write of the guest. New devices should move in it.
   - Windows 98 moved the UHCI controller to D420h in the Device Manager. Linux 6.18 with `reserve=0xE000,0x1FA0` moves AC'97,
     ES1371 and the Live!, and they play as before. Not tested with Windows XP.
-- [ ] The memory window (BAR0) of the S3 cards and of the DOSBox-X video device does not move: the register can be written,
-  but the window stays at `S3_LFB_BASE`, which the VESA BIOS also reports. First check whether a guest does that at all.
-- [ ] HD Audio and AHCI take over each byte of a memory base address on its own. No harm is known, the memory handlers do not
-  take each other's place. `config_written()` would fit.
+- [x] The memory window (BAR0) of the S3 cards and of the DOSBox-X video device moves, and the memory bit of the command
+  register works (88e8e9a1a). `S3_LFB_BASE` follows, the VESA BIOS reports it. Test: src/tools/lfbmove.
+  - Linux 6.18 with s3fb moves it with `reserve=0xE0000000,0x4000000`, all pixels were wrong before. Windows 98 runs with a moved
+    window, but did before too, its S3 driver sets CR59/5A itself. Not tested: Windows 3.1 and XP.
+  - On a real S3 a write to CR59/5A also changes BAR0. Not done, so the driver of Windows 3.1, which puts the window to A0000h
+    for a DOS box, does not change the PCI register.
+  - Found on the way (673bfdf71): no linear framebuffer on machine=svga_dosbox with -fastlaunch, nor after loading a save
+    state that has it at another address than the session.
+- [x] HD Audio and AHCI took over each byte of a memory base address on its own. No guest could notice it, the new test passed
+  before too. They use `config_written()` now (748e938f9). Test: src/tools/pcimove, `pcimmove.c` moves the memory ranges of
+  HD Audio, AHCI, OHCI, EHCI, BT-948 and RTL8139. Linux 6.18 with `reserve=0xF0000000,0x200000` moves HD Audio and AHCI, sound
+  and disk work there. Not tested with Windows 7.
 - [x] Two devices at the same I/O ports: when one moved away, the other had lost the ports too. Fixed 2026-12-30 (418a21304):
   `IO_Owners` in iohandler.cpp knows all of them in the order they came, the last one answers. Test: src/tools/pcimove.
   A write still goes to the last one only, on a real PC two ISA cards both take it.
@@ -3139,7 +3154,36 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     installation of Windows 7 on a SATA disk: not tested.
   - DOS drivers for AHCI CD-ROM drives: not tested. INT 13h and MSCDEX are DOSBox-X's own.
   - Not emulated: IDE mode of the chip, index/data pair, link power management, port multipliers,
-    command completion coalescing, MSI (apic.cpp has no messages from devices yet).
+    command completion coalescing, more than one MSI message.
+- [x] SATA: message signaled interrupts, 2026-12-31, 19a2a4562. APIC_MSI() in apic.cpp takes them, for other devices too.
+  - Linux 6.18 (kvm, dynamic_x86) and Windows 10 22H2 Setup (kvm) use them, 64-bit Vista Setup does not. `ahcitest.py --msi` on normal, both dynamic cores and kvm, save states, also
+    one from before.
+  - Linux on kvm, reads of 4 KB with `hard disk instant mode=true`: 201 us instead of 226 us, with 16 programs 230 us instead
+    of 252 us (3 runs each, in turn). One MMIO exit less for each interrupt. With the simulated seek time (21 ms) there is
+    no difference. HD Audio, xHCI and the others have no MSI: worth it only with a similar gain.
+  - Windows 10 22H2 (32-bit) installed on a SATA disk from a SATA DVD, kvm, core_i7, acpi=6.0, 2026-12-31: three times with
+    MSI, twice with the version before, up to the first-use questions (not answered, so no desktop). On three of them 3.5 GB
+    copied from the DVD and again on the disk while 500 MB were read from the DVD: checksums right, nothing from storahci,
+    disk or ntfs in the event log, clean shutdown and file system. One of them started again from the disk.
+- [ ] One of nine runs of that Setup (1 of 6 with MSI, 0 of 3 without) stood still for ten minutes: dism.exe took 640 s, in
+  the others that were looked at 6 s, 501 s of them to load the registry hive COMPONENTS (cbs.log). The CPU was busy (72%),
+  hardly any disk access, no new program started for some minutes; then it went on as usual. Cause not known. It was the
+  only run without mcp_server. Windows takes the RTC as its clock there: 12.3 million writes to port 70h in that run, 7.6 to
+  7.8 million in two others. If it comes back: look at the guest's EIP and the rate of the RTC interrupts.
+- [x] Linux on kvm marks its TSC unstable during these reads (6.18 i386, cputype=pentium_iii, with and without MSI, with
+  `hard disk instant mode=true`): looked into on 2026-12-31, left as it is. No wrong data; it reads the slower ACPI timer
+  then, and small reads take up to three times as long. Way around it: the kernel option `tsc=reliable`.
+  - Cause: Linux allows about 0.5 ms between the TSC and the ACPI timer in half a second. Each read is about 25 us of work of
+    the device, not charged to the guest (`KVM_KeepUp()` leaves out gaps of 10 us and more). `KVM_FollowTSC()` holds the TSC
+    back for them, but a few us too little each time: it reads the host's TSC before its ioctls, and skips less than 20 us.
+    With 900 such gaps in 100 ms the TSC gets 10 to 20 ms ahead of the emulated time, at times more.
+  - Tried: also corrections below 20 us when it is more than 0.3 ms off, the host's TSC read right before the offset is set,
+    and the slice timer armed before that. Unstable in 6 of 50 runs instead of 16 of 50. Windows 98 (about 30 starts each)
+    and Quake as fast as before.
+  - Not taken: ticktest saw late timer ticks in 6 of 7 runs (0 of 7 without it; Cosmo hung from those), and tscpit often
+    measured 3.0 to 3.4 GHz instead of 4.1 in the first milliseconds. The parts alone (only the order, only the small
+    corrections, both without moving the timer) had late ticks too. Any new try has to pass ticktest and tscpit several times.
+  - A host that takes the CPU away for 100 ms within a KVM_RUN: neither version helps, the TSC cannot be put back for that.
 
 # USB emulation
 
@@ -3677,8 +3721,17 @@ controllers without registers.
   - Windows 3.1, standard and enhanced mode: aspiwin.c with WINASPI.DLL 1.0 and VASPID.386 1.0, and aspitest in a DOS
     window. What these need is not in Adaptec's specification, see the comments in aspi.cpp: the fifth byte of the IOCTL,
     SRB command 7Fh, routines for protected mode, INT 2Fh AX=1605h, 1683h and 1685h.
-- [ ] ASPI, left: scatter/gather and the residual length (neither driver above has them, later ones do), CDBs longer than
-  12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups 3.11 (not tested).
+  - Residual length (SRB flag 04h) and the extended inquiry that announces it (55h AAh at offset 4), 2026-12-31, bd2af1ee4. The
+    same answers as ASPI4DOS.SYS 3.36; ASPI2DOS.SYS has it since 3.22 at least, ASPI4DOS.SYS 3.22 and BTDOSM.SYS do not.
+    Windows 3.1, both modes, WINASPI.DLL (aspiwin.c) and a DOS window: the same. Not tested: a real program that uses it.
+  - Fixed in 9a1499c44: no post routine was called for a DOS program in Windows 3.1 standard mode if nothing had used ASPI
+    before Windows. The task switcher copies the interrupt vectors before INT 2Fh AX=1605h, so the vector is set at
+    AX=4B02h/4B03h/4B05h now. DOSSHELL of MS-DOS 5.0 with the task swapper: without the fix only the first program got its
+    posts, now all do, as with ASPI4DOS.SYS 3.36. Not tested: switching programs while a command is under way.
+  - No scatter/gather, on purpose: ASPI2DOS.SYS 3.68, ASPI4DOS.SYS 3.36, ASPI8DOS.SYS 1.32 and ASPI8U2.SYS 1.00 all announce
+    that they do not have it. The format of the list is only documented for OS/2, with physical addresses.
+- [ ] ASPI, left: CDBs longer than 12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups
+  3.11 (not tested).
 - [x] type=bt948: BusLogic BT-948, PCI 104B:1040 (slot 11, I/O D900h, memory F0300000h), 2026-12-29. A narrow card with
   firmware 5.07B: it has the 8 SCSI IDs of our bus, and all BusLogic drivers below know it. `iobase` gives it an ISA
   address too (off by default, as on the real card). A subclass of the AHA-1542 in scsi.cpp.
@@ -3693,7 +3746,7 @@ controllers without registers.
     of the text mode part, a copy of I386 (1211 files, 30 MB) and a 16 MB file compare equal; shuts down.
     With `iobase=0` its loader does not find the disk ("Could not read from the selected boot disk").
     fsck reports a cluster chain that is too long for WINNT\NETLOGON.CHG, the same one on both: a file that NT allocates in
-    advance, probably not our matter.
+    advance, not our matter: the same with the AHA-1542CP, and gone on one of two disks after a clean shutdown.
   - DOS: BTDOSM.SYS 4.32a, `scsitest.py --test aspi --type bt948 --driver BTDOSM.SYS`. It does not post an aborted command.
 - [ ] BT-948, not emulated or not tested: target mode, SCAM, commands 03h and 83h (a SCSI command without a mailbox), the
   BIOS, Windows NT 3.5 to 4.0 (probably with `iobase=330`), a complete installation of Windows 2000. The revision, the
@@ -3736,7 +3789,25 @@ controllers without registers.
   page of a page list, the EEPROM of the Tekram DC-390 (read through the PCI
   configuration space). Revision 10h is reported: for older ones the driver of
   Windows works around chip errors that are not emulated. Not tested: a DOS driver.
-- [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542).
+- [x] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542): `type=aha1542cp`, 2026-12-31 (da81fdb00). Tests: `scsitest.py --test
+  disk1542cp`, and `--test cdrom` and `--test aspi` with `--type aha1542cp`.
+  - Windows 98 finds it and needs no restart; 20 MB to and from the SCSI disk and 12 CAB files from the SCSI CD compare
+    equal. It asks for its files before the CD-ROM has a letter, as with the AHA-1520: put them on the hard disk.
+  - Linux 6.18 (aha1542, KVM and dynamic_x86) moves it from 334h, DMA 6 to 330h, DMA 5; 20 MB written and read back.
+  - The resource choices are from the FreeBSD 5.3 boot log of a real card (i386/77477), the board ID from FreeBSD's
+    ahareg.h. Not known: the firmware revision, it is that of the 1542B.
+  - Windows 95 and Windows 2000 (KVM, 2026-12-31) find it by themselves as "Adaptec AHA-154X Plug and Play SCSI Host
+    Adapter". 20 MB to and from the SCSI disk and the files copied from the SCSI CD (14 and 489) compare equal. Windows 95
+    needs its files on the hard disk, but no restart; Windows 2000 asks for no files, but for a restart.
+  - Windows 2000 refuses access to the SCSI CD-ROM ("Access is denied") for 2 to 3 s, once after each start: it scans the
+    bus again (INQUIRY to every ID, 0.5 s for each empty one, the time-out that the driver sets), reads the CD and releases
+    it. No command to the drive fails. Probably its Removable Storage service, not our matter; not seen with an IDE CD.
+  - Windows NT 3.1 Advanced Server, 32 MB, `iobase=330` (KVM) and 334 (dynamic_x86), 2026-12-31: AHA154X.SYS finds the card,
+    complete installation from the SCSI CD to the SCSI disk, starts from it, also after the cores and the I/O addresses were
+    swapped. The 206 files of the text mode part, a copy of I386 (1211 files, 30 MB) and a 16 MB file compare equal; shuts
+    down.
+  - Left: the floppy controller (second logical device), the BIOS, SCAM, the EEPROM commands. Not tested: Windows NT 3.5 to
+    4.0 (no copy at hand).
 - [x] Windows 95 works with all five cards, 2026-12-30 (KVM with `cycles=fixed 30000`, and dynamic_x86): the 19 CAB
   files of its CD and 20 MB to and from the SCSI disk compare equal. It finds the Am53C974 (whose driver it has installed
   already), the BT-948 and the Plug & Play AHA-1520 by itself, the AHA-1542B with the search for new hardware.

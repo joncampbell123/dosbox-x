@@ -4,6 +4,83 @@ Next version:
     port is only accepted in the isolation state, and cards ignore
     everything until they get the initiation key and are woken up. Added
     debug logging. (rderooy)
+  - [AI] 32-bit Windows builds made with Visual Studio, cputype=opteron
+    and core_i7 in 64-bit mode: 32-bit instructions with a negative
+    result no longer set the upper half of the register. It was a fault
+    of the compiler in the SDL2 version.
+  - [AI] Windows builds made with Visual Studio, dynamic core
+    (dynamic_x86): the x87, MMX and 3DNow! registers are no longer lost
+    or replaced by old values when DOSBox-X changes between the dynamic
+    and the normal core. Programs could calculate with wrong numbers.
+  - [AI] Windows builds made with Visual Studio: a 16-bit or 32-bit read
+    from ports that only have 8 bits reads the lower port first, as on
+    real hardware and as the other builds do. The compiler had turned
+    the order around, which gave wrong values for ports where one read
+    changes the next, such as those of the VGA palette.
+  - [AI] The dynamic cores (x86-64) no longer crash DOSBox-X when a
+    program jumps to 0000:0000, for example through a null pointer. The
+    PC-98 game Ginga Tetsudou no Tabi did this at the start. Only builds
+    since the middle of December had this fault.
+  - [AI] Dynamic cores: a program that changes an instruction shortly
+    before it runs it no longer runs the old one if a 4 KB page boundary
+    lies between the two. Martian Memorandum with a Sound Blaster
+    unpacked its music wrongly, overwrote memory, and DOSBox-X crashed
+    when it was closed.
+  - [AI] The scalers advmame, advinterp, hq2x, hq3x, 2xsai, super2xsai
+    and supereagle no longer read past the end of the frame buffer.
+  - [AI] machine=jega: selecting a video mode that the machine does not
+    have no longer searches in the memory after the list of modes.
+  - [AI] LOADFIX with an option, such as "loadfix -4", no longer
+    overwrites memory of DOSBox-X.
+  - [AI] "CONFIG -set property=value" no longer reads memory before the
+    text.
+  - [AI] PC-98: the message about an unhandled STOP key interrupt or
+    invalid opcode is written to the log 8 times at most. A game that
+    had crashed wrote hundreds of megabytes within a minute.
+  - [AI] The SATA controller ([sata] type=ich9) has message signaled
+    interrupts (MSI). Windows 10 and Linux use them if the CPU has an
+    APIC. Small reads take about 10% less time with core=kvm and "hard
+    disk instant mode".
+  - [AI] ASPI manager for DOS: the post routines of a DOS program are
+    called in Windows 3.1 standard mode too, if no program has used ASPI
+    before Windows, and for every program that is started from DOSSHELL
+    with the task swapper, not only for the first one. The interrupt
+    vector was set too late for these task switchers.
+  - [AI] ASPI manager for DOS: programs can ask for the residual length,
+    the number of bytes of a SCSI command that were not transferred (bit
+    2 of the SRB flags), and the extended host adapter inquiry says so.
+    It was ignored before: the length stayed as it was, and too few data
+    were an error. The same as in Adaptec's ASPI4DOS.SYS 3.36.
+  - [AI] IDE hard disks and CD-ROM drives have different serial numbers.
+    They were all the same, and Windows 2000 gave the second hard disk
+    and the second CD-ROM drive no drive letter. A hard disk as primary
+    master and a CD-ROM drive as secondary master keep the old number; a
+    guest OS may detect drives at other places once as new.
+  - [AI] IMGMOUNT with a drive number (imgmount 3 disk.img -t hdd -fs
+    none -ide 2m) attaches the hard disk where -ide says. The option was
+    ignored, and the number decided the place. Without -ide it still
+    does.
+  - [AI] New SCSI host adapter: type=aha1542cp in the [scsi] section, an
+    Adaptec AHA-1542CP. It is an AHA-1542 as an ISA Plug & Play card, a
+    bus master that Windows 98 detects by itself and can move to another
+    I/O base, IRQ and DMA channel. Linux (aha1542) has a driver for it,
+    the driver for DOS is ASPI4DOS.SYS. Its floppy controller and its
+    BIOS are not emulated.
+  - [AI] Two Plug & Play Sound Blasters ([sblaster] and [sblaster2]):
+    the second one has a serial number of its own, the guest could not
+    tell two cards of the same type apart. Windows 98 no longer takes a
+    second sbtype=sb16pnp for a wavetable MIDI device.
+  - [AI] The video memory of the S3 cards and of the DOSBox Integrated
+    Device (machine=svga_dosbox) moves when the guest writes another
+    address to the base address register in the PCI configuration space,
+    and is hidden while the guest has switched off the memory space in
+    the command register. The VESA BIOS reports the new address. Linux
+    with its S3 driver showed garbage when it had to move the card.
+    Test: src/tools/lfbmove.
+  - [AI] machine=svga_dosbox had no linear framebuffer with -fastlaunch:
+    only the start screen of the BIOS mapped it. After a save state was
+    loaded, the linear framebuffer could be missing if it was at another
+    address in the session that loaded the state.
   - [AI] core=simple no longer hangs at startup in 32-bit Visual Studio
     builds. The start address of a 386 after reset (FFFFFFF0h) wrapped
     around in the check for the end of memory, so the core executed

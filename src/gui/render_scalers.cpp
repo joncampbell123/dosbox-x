@@ -67,11 +67,11 @@ void scalerFrameCacheFree(void) {
 
 void scalerFrameCacheAlloc(unsigned int p,unsigned int w,unsigned int h) {
 	if (!scalerFrameCache.b32.d) {
-		if ((scalerFrameCache.b32.d=(uint8_t*)malloc((p+16)*h)) == NULL)
+		/* the advanced scalers read up to two lines and a few pixels past the last line of the frame */
+		if ((scalerFrameCache.b32.d=(uint8_t*)calloc(h+4u,p+16u)) == NULL)
 			return;
 
 		/* advanced scalers assume p = w*bytes/pixel */
-		memset(scalerFrameCache.b32.d,0,(p+16)*h);
 		scalerFrameCache.b32.width = w;
 		scalerFrameCache.b32.pitch = p;
 	}

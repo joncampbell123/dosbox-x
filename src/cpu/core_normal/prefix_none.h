@@ -556,14 +556,20 @@
 		{	
 			GetRMrb;uint8_t oldrmrb=*rmrb;
 			if (rm >= 0xc0 ) {GetEArb;*rmrb=*earb;*earb=oldrmrb;}
-			else {GetEAa;*rmrb=LoadMb(eaa);SaveMb(eaa,oldrmrb);}
+			else {
+				/* the register only once the write has not faulted: the instruction may run again */
+				GetEAa;const uint8_t val=LoadMb(eaa);SaveMb(eaa,oldrmrb);*rmrb=val;
+			}
 			break;
 		}
 	CASE_W(0x87)												/* XCHG Ew,Gw */
 		{	
 			GetRMrw;uint16_t oldrmrw=*rmrw;
 			if (rm >= 0xc0 ) {GetEArw;*rmrw=*earw;*earw=oldrmrw;}
-			else {GetEAa;*rmrw=LoadMw(eaa);SaveMw(eaa,oldrmrw);}
+			else {
+				/* the register only once the write has not faulted: the instruction may run again */
+				GetEAa;const uint16_t val=LoadMw(eaa);SaveMw(eaa,oldrmrw);*rmrw=val;
+			}
 			break;
 		}
 	CASE_B(0x88)												/* MOV Eb,Gb */

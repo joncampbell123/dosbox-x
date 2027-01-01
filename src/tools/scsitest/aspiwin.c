@@ -81,6 +81,7 @@ static u32 wrong_words(void far *p,u32 first,WORD n) {
 int PASCAL WinMain(HINSTANCE inst,HINSTANCE prev,LPSTR cmd,int show) {
 	HINSTANCE dll;
 	WORD w,i;
+	int residual;
 
 	(void)prev; (void)cmd; (void)show;
 	lg = fopen("ASPIWIN.LOG","w");
@@ -108,6 +109,13 @@ int PASCAL WinMain(HINSTANCE inst,HINSTANCE prev,LPSTR cmd,int show) {
 		check("host adapter inquiry",s->status,1);
 		_fmemcpy(t,(u8 far *)s + 10,32); t[32] = 0;
 		say("info  \"%s\"\n",t);
+		/* the extended inquiry: does the manager have the residual length? */
+		_fmemset(s,0,sizeof(*s)); s->res[0] = 0x55; s->res[1] = 0xAA; s->res[2] = 4;
+		send(s);
+		_fmemcpy(c,(u8 far *)s + 58,4);
+		say("info  extended inquiry: status %X, bytes 4-7 %02X %02X %02X %02X, 58-61 %02X %02X %02X %02X\n",s->status,
+			s->res[0],s->res[1],s->res[2],s->res[3],c[0],c[1],c[2],c[3]);
+		residual = s->res[0] == 0xAA && s->res[1] == 0x55 && (c[0] & 2);
 		_fmemset(s,0,sizeof(*s)); s->cmd = 1; s->id = 3;
 		send(s);
 		check("get device type",s->status,1);
@@ -132,6 +140,22 @@ int PASCAL WinMain(HINSTANCE inst,HINSTANCE prev,LPSTR cmd,int show) {
 		run(s,3,0x08,c,10,buf,2048);
 		check("READ(10) past the end",((u32)s->status << 16) | s->tstat,0x40002ul);
 		check("sense key",s->cdb[10+2] & 15,5);
+
+		memset(c,0,sizeof(c)); c[0] = 0x12; c[4] = 36;
+		for (i=0;i < 2;i++) {			/* with polling, with a post routine */
+			posts = 0;
+			run(s,3,0x08 | i,c,6,buf,100);
+			say("info  36 bytes for a length of 100: status %X, adapter %X, length %lu\n",s->status,s->hastat,s->len);
+			check("the length stays without the flag",s->len,100);
+			if (!residual) continue;
+			posts = 0;
+			run(s,3,0x0C | i,c,6,buf,36);
+			check("residual length, all data",s->len,0);
+			run(s,3,0x0C | i,c,6,buf,100);
+			check("residual length, too few data",s->len,64);
+			check("no error",((u32)s->status << 16) | (s->hastat << 8) | s->tstat,0x10000ul);
+			check("posts",posts,i * 2);
+		}
 	}
 	say(ok ? "PASSED\n" : "FAILED\n");
 	fclose(lg);
