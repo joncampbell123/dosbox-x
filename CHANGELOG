@@ -1,4 +1,5 @@
-Next version:
+
+2027.01.01:
   - [AI] PC-98: fixed an intermittent tone in the sound of the
     PC-9801-86, for example in DOOM and DOOM II. The interrupt of its
     sample buffer was requested again and again while the buffer was
