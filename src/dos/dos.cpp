@@ -2533,9 +2533,15 @@ static Bitu DOS_21Handler(void) {
             reg_bx=RealOff(dos.dta());
             break;
         case 0x30:      /* Get DOS Version */
-            if (reg_al==0) {
+            /* DOS 5+ returns the OEM number in BH only if AL==0. Older versions ignore AL and always
+             * return it. Windows/386 2.x calls this with AL=machine model byte and then uses BH. */
+            if (reg_al==0 || dos.version.major < 5) {
                 if(IS_J3100) {
                     reg_bh=0x29;     /* Fake Toshiba DOS */
+                } else if (dos.version.major == 3 && dos.version.minor >= 10 && dos.version.minor < 21) {
+                    /* There was no generic Microsoft release before 3.21, 3.10 and 3.20 are IBM DOS.
+                     * Windows/386 2.01 does not accept 3.10 with the OEM number of Microsoft. */
+                    reg_bh=0x00;     /* Fake IBM DOS */
                 } else {
                     reg_bh=0xFF;     /* Fake Microsoft DOS */
                 }
@@ -3329,6 +3335,9 @@ static Bitu DOS_21Handler(void) {
             while (count<DOS_DRIVES && Drives[count] && !Drives[count]->isRemovable()) count++;
             dos_infoblock.SetBlockDevices(count);
             RealPt addr=dos_infoblock.GetPointer();
+            /* The word at List of Lists-22h is 1 in DOS 5+ and 0 in older versions, Windows/386 2.x checks that.
+             * Written here as well because the reported version can change. */
+            mem_writew(Real2Phys(addr)-0x22,dos.version.major >= 5 ? 1 : 0);
             SegSet16(es,RealSeg(addr));
             reg_bx=RealOff(addr);
             LOG(LOG_DOSMISC,LOG_NORMAL)("Call is made for list of lists - let's hope for the best");
@@ -5110,6 +5119,8 @@ void DOSNET_Setup(void);
 void ASPI_Setup(void);
 void PASDriver_Setup(void);
 void DOS_SetupIHSEG(void);
+void DOS_SetupWin386DiskSwapSignature(void);
+bool DOS_IsWin386Version(void);
 void DOS_CreateDummyDeviceMCB(void);
 void DOS_MemStartChange(uint16_t adjto);
 void DOS_AllocMinFreePadding(uint16_t upto);
@@ -5547,6 +5558,9 @@ public:
 
 		DOS_IHSEG = DOS_GetMemory(1,"DOS_IHSEG");
 
+		/* must be below DOS_INFOBLOCK_SEG, allocates nothing unless the DOS version is 3.1-3.3 */
+		DOS_SetupWin386DiskSwapSignature();
+
 		/* DOS_INFOBLOCK_SEG contains the entire List of Lists, though the INT 21h call returns seg:offset with offset nonzero */
 		/* NTS: DOS_GetMemory() allocation sizes are in PARAGRAPHS (16-byte units) not bytes */
 		/* NTS: DOS_INFOBLOCK_SEG must be 0x32 paragraphs. SDA_SEG must be located at INFOBLOCK_SEG+0x32, so that the current PSP
@@ -5787,6 +5801,11 @@ public:
 				minimum_mcb_free = minimum_mcb_segment;
 			else
 				minimum_mcb_free = IS_PC98_ARCH ? 0x800 : 0x700;
+
+			/* IBM DOS 3.10 loads programs at about segment 0x980. Windows/386 2.01 has a bug where, if it is loaded
+			 * much lower, the memory test at startup overwrites the code that it needs later to exit to DOS. */
+			if (DOS_IsWin386Version() && MEM_ConventionalPages() >= 0x40/*256KB*/ && minimum_mcb_free < 0xA00)
+				minimum_mcb_free = 0xA00;
 		}
 		else if (minimum_mcb_free < minimum_mcb_segment) {
 			minimum_mcb_free = minimum_mcb_segment;

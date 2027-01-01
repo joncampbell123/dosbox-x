@@ -303,6 +303,62 @@ void SetupDBCSTable() {
 
 uint16_t seg_win_startup_info;
 
+/* DOS versions that Windows/386 2.x can run on, same versions as in DOS_PlaceSDA() */
+bool DOS_IsWin386Version(void) {
+	return dos.version.major == 3 && dos.version.minor >= 10 && dos.version.minor < 40;
+}
+
+/* Windows/386 2.x also searches for the "Insert diskette for drive" prompt of IO.SYS, from 0070:0000 up to the DOS
+ * segment, and replaces the byte 6 bytes before it. It is optional for 2.03 but 2.01 fails with error 2000h without it. */
+void DOS_SetupWin386DiskSwapSignature(void) {
+	static const uint8_t sig[5] = { 0x32,0xE4,0xCD,0x16,0x5B };
+
+	if (!DOS_IsWin386Version()) return;
+
+	const PhysPt pt = PhysMake(DOS_GetMemory(1,"Windows/386 disk swap signature"),0);
+	for (unsigned int i=0;i < 16;i++) mem_writeb(pt+i,0);
+	for (unsigned int i=0;i < sizeof(sig);i++) mem_writeb(pt+6+i,sig[i]);
+}
+
+/* Windows/386 2.x (WIN386.386, routine Init_Patch) searches the first 32KB of the DOS segment for code of the
+ * MS-DOS 3.10-3.31 kernel and replaces some bytes of it with a trapping instruction. If any of these sequences is
+ * missing it silently exits with internal error 2000h. Our kernel does not run from guest memory, so the traps never
+ * fire, but the sequences must exist and the bytes that are replaced must belong to us.
+ *
+ * This is data, it is never executed. Only the bytes that are compared are given, everything else is zero. */
+static void DOS_SetupWin386Signatures(void) {
+	static const struct {
+		uint8_t size;		/* bytes to reserve, including all replaced bytes */
+		uint8_t length;		/* bytes that are compared */
+		uint8_t data[20];
+	} sig[] = {
+		/* this one is searched for twice, the second search must find another copy */
+		{ 0x09,  9, { 0x36,0xC5,0x36,0x36,0x05,0xC5,0x74,0x07,0xE8 } },
+		{ 0x09,  9, { 0x36,0xC5,0x36,0x36,0x05,0xC5,0x74,0x07,0xE8 } },
+		/* the byte at +0x0B is checked separately */
+		{ 0x0C, 12, { 0x51,0x06,0x57,0xBA,0x29,0x02,0xE8,0x00,0x00,0x00,0x00,0x59 } },
+		{ 0x07,  7, { 0x51,0xAC,0x3C,0x1A,0x74,0x05,0xE8 } },
+		{ 0x14, 20, { 0x2E,0x8C,0x1E,0x7E,0x05,0x2E,0x89,0x1E,0x7C,0x05,0x8C,0xCB,0x8E,0xDB,0xFE,0x06,0xCF,0x02,0x33,0xC0 } },
+		{ 0x0A, 10, { 0x50,0x36,0xA1,0xEA,0x02,0x26,0x3B,0x45,0x2F,0x58 } },
+		/* bytes at +0x02, +0x33 and +0x3C are replaced */
+		{ 0x40,  9, { 0x06,0x1F,0x8B,0xDF,0x33,0xC0,0x8B,0xD0,0xE8 } },
+	};
+	unsigned int total = 0;
+
+	for (const auto &s : sig) total += s.size;
+
+	const uint16_t seg = DOS_GetMemory((uint16_t)((total + 15u) / 16u),"Windows/386 kernel signatures");
+	PhysPt pt = PhysMake(seg,0);
+
+	if (seg < DOS_INFOBLOCK_SEG || (seg + ((total + 15u) / 16u)) > (DOS_INFOBLOCK_SEG + 0x800u))
+		LOG(LOG_DOSMISC,LOG_WARN)("Windows/386 2.x will not work, kernel signatures are not within 32KB of the DOS segment");
+
+	for (const auto &s : sig) {
+		for (unsigned int i=0;i < s.size;i++) mem_writeb(pt+i,i < s.length ? s.data[i] : 0);
+		pt += s.size;
+	}
+}
+
 void DOS_SetupTables(void) {
 	uint16_t seg;uint16_t i;
 	dos.tables.tempdta=RealMake(DOS_GetMemory(4,"dos.tables.tempdta"),0);
@@ -312,6 +368,9 @@ void DOS_SetupTables(void) {
    
 	/* create SDA */
 	DOS_SDA(DOS_SDA_SEG,DOS_SDA_OFS).Init();
+
+	/* Windows/386 2.x support */
+	if (DOS_IsWin386Version()) DOS_SetupWin386Signatures();
 
 	/* For Tandy emulation, put the string "Tandy" somewhere in the DOS kernel.
 	 * "The Train: Escape to Normandy" apparently detects Tandy hardware by
