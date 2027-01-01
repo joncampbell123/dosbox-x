@@ -1747,9 +1747,9 @@ SUBST: 命令行参数错误.
 [36m常用的默认快捷方式:                                                         [37m
 .
 :SHELL_STARTUP_TEXT2
-- 切换窗口和全屏模式： [31mF11 [37m+ [31mF[37m [37m                                             
-- 打开 [33m配置工具[37m： [31mF11 [37m+ [31mC[37m[37m； [33m按键编辑[37m: [31mF11 [37m+ [31mM[37m  [37m                             
-- 提高或降低模拟速度： [31mF11 [37m+ [31m加号[37m[37m 或 [31mF11 [37m+ [31m减号[37m   [37m                          
+- 切换窗口和全屏模式： [31m{host} [37m+ [31mF[37m [37m                                             
+- 打开 [33m配置工具[37m： [31m{host} [37m+ [31mC[37m[37m； [33m按键编辑[37m: [31m{host} [37m+ [31mM[37m  [37m                             
+- 提高或降低模拟速度： [31m{host} [37m+ [31m加号[37m[37m 或 [31m{host} [37m+ [31m减号[37m   [37m                          
 .
 :SHELL_STARTUP_DOSV
 [32mDOS/V 模式[37m正在运行中。 您亦可以使用[32m中/日/韩 TTF 模式[37m来模拟标准的 DOS 环境。 
@@ -2363,7 +2363,7 @@ You could also complete various tasks through the [33mdrop-down menus[37m.
 [32mExample[37m: Try select [33mTrueType font[37m or [33mOpenGL perfect[37m output option.
 .
 :SHELL_STARTUP_TEXT2_PC98
-To launch the [33mConfiguration Tool[37m, use [31mhost+C[37m. Host key is [32mF11[37m.    
+To launch the [33mConfiguration Tool[37m, use [31mhost+C[37m. Host key is [32m{host}[37m.    
 To activate the [33mMapper Editor[37m for key assignments, use [31mhost+M[37m.    
 To switch between windowed and full-screen mode, use [31mhost+F[37m.      
 To adjust the emulated CPU speed, use [31mhost+Plus[37m and [31mhost+Minus[37m.   
@@ -3844,11 +3844,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3890,8 +3892,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)

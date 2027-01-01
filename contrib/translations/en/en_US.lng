@@ -2705,10 +2705,10 @@ You could also complete various tasks through the ←[33mdrop-down menus←[37m.
 ←[32mExample←[37m: Try select ←[33mTrueType font←[37m or ←[33mOpenGL perfect←[37m output option.
 .
 :SHELL_STARTUP_TEXT2_PC98
-To launch the ←[33mConfiguration Tool←[37m, use ←[31mhost+C←[37m. Host key is ←[32mF12←[37m.    
-To activate the ←[33mMapper Editor←[37m for key assignments, use ←[31mhost+M←[37m.    
-To switch between windowed and full-screen mode, use ←[31mhost+F←[37m.      
-To adjust the emulated CPU speed, use ←[31mhost+Plus←[37m and ←[31mhost+Minus←[37m.   
+To launch the ←[33mConfiguration Tool←[37m, use ←[31mhost+C←[37m. Host key is ←[32m{host}←[37m.
+To activate the ←[33mMapper Editor←[37m for key assignments, use ←[31mhost+M←[37m.
+To switch between windowed and full-screen mode, use ←[31mhost+F←[37m.
+To adjust the emulated CPU speed, use ←[31mhost+Plus←[37m and ←[31mhost+Minus←[37m.
 .
 :SHELL_STARTUP_INFO_PC98
 ←[36mDOSBox-X is now running in ←[32mJapanese NEC PC-98←[36m emulation mode.←[37m     
@@ -2732,9 +2732,9 @@ You can also complete various tasks in DOSBox-X through the ←[33mdrop-down men
 ←[36mUseful default shortcuts:                                                   ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- switch between windowed and full-screen mode with key combination ←[31mF12 ←[37m+ ←[31mF←[37m ←[37m
-- launch ←[33mConfiguration Tool←[37m using ←[31mF12 ←[37m+ ←[31mC←[37m←[37m, and ←[33mMapper Editor←[37m using ←[31mF12 ←[37m+ ←[31mM←[37m  ←[37m
-- increase or decrease the emulation speed with ←[31mF12 ←[37m+ ←[31mPlus←[37m←[37m or ←[31mF12 ←[37m+ ←[31mMinus←[37m   ←[37m
+- switch between windowed and full-screen mode with key combination ←[31m{host} ←[37m+ ←[31mF←[37m
+- launch ←[33mConfiguration Tool←[37m using ←[31m{host} ←[37m+ ←[31mC←[37m, and ←[33mMapper Editor←[37m using ←[31m{host} ←[37m+ ←[31mM←[37m
+- increase or decrease the emulation speed with ←[31m{host} ←[37m+ ←[31mPlus←[37m or ←[31m{host} ←[37m+ ←[31mMinus←[37m
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V mode←[37m is now active. Try also ←[32mTTF CJK mode←[37m for a general DOS emulation.

@@ -4613,6 +4613,23 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
 - How: count the calls for each vector, log the first 8, and say in the eighth line that further
   calls are not logged. The counter must not wrap around.
 
+**Log files of gigabytes in PC-98 mode** (b58200dc0, `pc98_default_stop_handler()` in
+`src/ints/bios.cpp`).
+- Why: INT 06h has its own handler on PC-98 (STOP key), which writes a line at every call too. A
+  game that runs into nowhere wrote 900 MB in 30 seconds.
+- How: log the first 8 calls, and say in the eighth line that further calls are not logged.
+
+**Loading PROTMAN.DOS with DEVICE ends DOSBox-X** (0335934d4, GitHub issue #6784,
+`src/builtin/device_com.cpp`).
+- Why: "Corrupt MCB chain". The protocol manager of Windows for Workgroups 3.1 moves itself to the
+  end of conventional memory and cuts a block for that from the first MCB. While MS-DOS processes
+  CONFIG.SYS, that one covers all of the memory. In DOSBox-X it is a small one.
+- How: while DEVICE.COM calls the interrupt routine of the driver for the initialization, let the
+  word at offset -2 of the List of Lists (INT 21h AH=52h) name the last MCB in conventional memory.
+  To find it, follow the chain until the block with 'Z', or until the next one would be at or after
+  the end of conventional memory (INT 12h). Put the old value back afterwards.
+- Test: the files of the issue: `device C:\protman.dos /i:C:\`, then MEM.
+
 ### 2. CPU emulation
 
 **CMPXCHG sets only ZF** (921206306, `core_normal/prefix_0f.h`, `core_normal/prefix_66_0f.h`,
@@ -4848,6 +4865,85 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   same results as before, and Windows 3.1, 95, 98 and 2000 start.
 - Only the code of master was compared, it was not tried there.
 
+**FPU: 32-bit Visual Studio builds crash with FSINCOS and FPTAN** (8998e88e4,
+`src/fpu/fpu_x86_assembly.h`, issue #6980).
+- Why: the `__asm` macros for Visual Studio change EBX. The compiler saves EBX for the caller, but
+  in a function that has a variable with an alignment of 16 (`FPU_Reg_80`) it also keeps the stack
+  pointer of the caller in EBX, and the function ends with `mov esp,ebx`, `pop ebx`, `ret`. In the
+  Win32 programs of 2026.12.01 these are `FPU_FSINCOS()` and `FPU_FPTAN()`. EBX is the offset of an
+  FPU register there (0 to 70h), so DOSBox-X crashes at the return. Wolfenstein 3D uses FSINCOS 900
+  times at startup. The dynamic core runs FPU instructions on the host as long as the guest masks
+  all exceptions, but the game does not (control word 1372h), and since 2026.12.01 that core calls
+  `FPU_FSINCOS()` then, too. Builds for x64 and ARM and builds with GCC or Clang are not affected.
+  Which functions are hit can change with the compiler and with every new variable.
+- How: use EDX instead of EBX in all macros of the Visual Studio half of the file. None of them
+  uses EDX yet, and an `__asm` block may change EAX, ECX and EDX. Add a comment that EBX must not
+  be used.
+- Test: a Win32 Release build, SDL1 and SDL2. Start Wolfenstein 3D with `fpu=true`: the title
+  screen has to appear. In the disassembly no function may have both `mov ebx,esp` at its start and
+  another change of EBX. Until then, `fpu=false` avoids the crash.
+
+**core=simple hangs at startup in 32-bit builds** (e02ae528e, `src/cpu/core_simple.cpp`).
+- Why: after a reset a 386 starts with a CS base of FFFF0000h and IP FFF0h. `CPU_Core_Simple_Run()`
+  adds that to `MemBase` and compares the host pointer with the end of the emulated memory, to
+  leave such addresses to the normal core. In a 32-bit program the sum wraps around to 10h bytes
+  below `MemBase`, so the check passes and the core executes what is there. The Win32 program of
+  2026.12.01 hangs at startup with `core=simple`. The 64-bit builds are not affected. A 32-bit
+  MinGW build of main-ai started, but the comparison is wrong there, too.
+- How: compare guest addresses instead of host pointers. The limit is the size of the memory minus
+  the safety margin of 16384, the address is the base of CS plus EIP, both in 64 bits so that
+  nothing wraps around. Do it at both places, before the loop and in the loop, and there before
+  the host pointer is computed.
+- Test: a Win32 Release build with `core=simple` has to start and run DOS commands. On Linux the
+  results of 19 CPU test programs did not change with this.
+
+**Visual Studio builds: the dynamic core loses the x87 and MMX registers** (8073e4b15,
+`dh_fpu_copy_to_common()` and `dh_fpu_copy_from_common()` in `src/cpu/core_dyn_x86.cpp`).
+- Why: dynamic_x86 has the x87 registers in the host's FPU and copies them when it changes to the
+  normal core and back. Without `HAS_LONG_DOUBLE` (Visual Studio, 32-bit and 64-bit), a register is
+  either a double in `fpu.regs` or an 80-bit value in `fpu.regs_80`, and `fpu.use80` says which.
+  The copy leaves `use80` as it is. The normal core then calculates with the double of before, and
+  the dynamic core gets an old 80-bit value. A program that adds 2 and 3 does not get 5 if the core
+  changes in between.
+- How: to the common FPU: set `use80` for each register that is copied, unless `HAS_LONG_DOUBLE` is
+  defined. From it: in builds that calculate with doubles (neither `HAS_LONG_DOUBLE` nor
+  `C_FPU_X86`), read each register with `FPU_GetRegister80()` instead of copying the memory.
+- Test: `src/tools/cputest/fpuswtch.asm` of main-ai prints PASSED with core=dynamic_x86 in a Visual
+  Studio build, not "FAIL in step 1".
+
+**Dynamic core: invalid MMX shifts end DOSBox-X** (48f1f5f3a, `src/cpu/core_dyn_x86/decoder.h` and
+`dyn_mmx.h`, `src/cpu/core_normal/prefix_0f_mmx.h`).
+- Why: for 0F 71, 0F 72 and 0F 73 (shifts by a constant), dynamic_x86 gives the ModR/M byte of the
+  program to the host CPU without a check. If it has a memory operand or a /reg value that does not
+  exist, the host raises an illegal instruction exception, and DOSBox-X ends.
+- How: look at the ModR/M byte before code is generated, and leave the invalid ones to the normal
+  core. There, raise #UD for them. Leave 0F D4 (PADDQ, SSE2) to the normal core too.
+- Test: `src/tools/cputest`, program MMX of main-ai, cputype=pentium_mmx, core=dynamic_x86.
+
+**Visual Studio builds read the higher port first** (fe5249a08, `IO_ReadDefault()` in
+`src/hardware/iohandler.cpp`, `Tandy_TransferInProgress()` in `src/ints/bios.cpp`).
+- Why: a 16-bit or 32-bit read from 8-bit ports is split into two reads within one expression.
+  C++ leaves their order to the compiler. GCC and Clang read the lower port first, as real
+  hardware does. Visual Studio (x86, x64, ARM64) reads the higher one first. That gives wrong
+  values if one read changes the next, as on the VGA palette ports (3C8h, 3C9h). The Tandy code
+  reads the DMA count from one port twice in the same way, so its two bytes can be swapped.
+- How: read the lower port in a statement of its own, then combine it with the second read. In the
+  Tandy code, do the same with the low byte.
+- Test: `src/tools/cputest`, program IOS of main-ai, in a Visual Studio build: the output has to be
+  the same as on Linux.
+
+**Dynamic cores: code that changes itself across a page boundary** (79f37dc4a,
+`InvalidateRange()` in `src/cpu/core_dyn_x86/cache.h` and `src/cpu/core_dynrec/cache.h`).
+- Why: if a program writes to an instruction further on in the block that is running, the block has
+  to be left. The function finds out by comparing CS:EIP with the block in the page that is
+  written. If the block started in the page before, that is only its second part, and the old
+  instruction runs. The decompressor of Martian Memorandum does this: with a Sound Blaster its
+  music is unpacked wrongly and overwrites other memory, and DOSBox-X ends with "Corrupt MCB
+  chain" when it is closed.
+- How: for the second part of a block that crosses a page (`hash.index` is 0, `crossblock` points
+  to the first part), also report the current block if the first part is `cache.block.running`.
+- Test: `src/tools/cputest/smccross.asm` of main-ai prints FFEFFFEFFFEF, not 1234FFEFFFEF.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
@@ -4879,6 +4975,39 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
 - How: if one of these scalers is selected, set up modes that are low resolution in both
   directions as with `doublescan=false`. Set the mode up again if a change of the scaler changes
   this. Leave 640x200 and modes with 400 real lines alone.
+
+**PCI video cards: the linear framebuffer does not move with the base address register**
+(88e8e9a1a, `src/hardware/pci_bus.cpp`, `VGA_StartUpdateLFB()` in `src/hardware/vga_memory.cpp`).
+- Why: the guest can write another address to base address register 0 of the S3 cards and of the
+  DOSBox Integrated Device, but the framebuffer stays at `S3_LFB_BASE`. Linux with its driver s3fb
+  shows garbage when it has to move the card. On an S3 the register is common with CR59 and CR5A.
+- How: after a write to the register is complete (not after each of its bytes), put the address into
+  `S3_LFB_BASE`, which the VESA BIOS reports, on an S3 also into the bits of `la_window` that the
+  register has, and map the framebuffer again. Hide it while bit 1 of the command register is 0, and
+  while the address is over the main memory or at the end of the 4 GB: guests write all ones to read
+  the size. A reset of the machine puts the register back.
+- Test: `src/tools/lfbmove` of main-ai. Linux with `reserve=0xE0000000,0x4000000` and s3fb.
+
+**machine=svga_dosbox has no linear framebuffer with -fastlaunch** (673bfdf71, `src/ints/bios.cpp`).
+- Why: only the start screen of the BIOS calls `VGA_StartUpdateLFB()` for this card, and
+  `-fastlaunch` leaves before that.
+- How: call it in `FinishSetMode_DOSBoxIG()` in `src/hardware/vga.cpp`, at every mode set.
+- Test: with `-fastlaunch`, set VESA mode 4101h and write to the address the VESA BIOS reports.
+
+**Scalers read past the end of the frame buffer** (b58200dc0, `scalerFrameCacheAlloc()` in
+`src/gui/render_scalers.cpp`).
+- Why: advmame, advinterp, hq2x, hq3x, 2xsai, super2xsai and supereagle look at the pixels around
+  each pixel, up to two lines below it. The buffer ends with the last line, so they read other
+  memory of the host there, which can crash and can show wrong pixels at the lower edge. Found with
+  AddressSanitizer.
+- How: allocate four more lines and clear them.
+- Test: build with `-fsanitize=address` and set several video modes with each scaler and `forced`.
+
+**machine=jega: the list of video modes has no end** (b58200dc0, `ModeList_JEGA` in
+`src/ints/int10_modes.cpp`).
+- Why: the entry with mode FFFFh is missing. The search for a mode that the machine does not have
+  goes on in the memory after the list.
+- How: add the end entry, as in the other lists.
 
 ### 4. Timer, keyboard, clock and ports
 
@@ -5385,11 +5514,44 @@ READ(12) in `src/hardware/ide.cpp`).
   be 08h.
 - Only the code of master was compared, it was not tried there.
 
+**IMGSWAP and the disk swap hotkeys: wrong disk, reads outside of the list** (part of 1fa37b155,
+`src/ints/bios_disk.cpp`).
+- Why: four faults.
+  - `IMGSWAP A: 2` loads the previous disk, not disk 2: with three images it is disk 3. The same for
+    CD-ROM drives. `swapInDrive()` calls `CycleDisks(drive, true, position)`, but the third
+    parameter is `rev`, and the position is the fourth one.
+  - `swapInDrive()` also moves `swapPosition` if the drive is not the one that the floppy list
+    belongs to, for example for a CD. `IMGMOUNT` then shows a wrong swap slot, and the next change
+    skips a disk.
+  - `swapInPrevDisk()` (Host+Shift+O) without a list looks for the last disk with a loop that does
+    not stop at 0, and reads before the start of `diskSwap`. With a full list of 20 disks,
+    `swapInNextDisk()` and `swapInDrive()` read one entry after its end.
+  - An image that cannot be read leaves an empty entry in the list of `IMGMOUNT 0 a.img b.img
+    c.img`. Host+O goes back to the first disk there, so the images after it cannot be reached.
+- How: pass `false` for `rev` and the position as the fourth parameter. In `swapInDrive()`, change
+  `swapPosition` only if the drive is `swapInDisksSpecificDrive`. Compare the position with
+  `MAX_SWAPPABLE_DISKS` before the array is read, and return early if the list is empty. Do not
+  leave empty entries when the list is filled. `main-ai` went further and gave each floppy drive a
+  list of its own; that is not necessary for these fixes.
+- Test: three floppy images in A: and three CDs in D:, each with another file. `IMGSWAP A: 2` and
+  `IMGSWAP D: 2` have to load the second one, and `IMGSWAP D:` must not change the swap slot of
+  drive number 0 in the output of `IMGMOUNT`. Host+Shift+O without any image: no crash (a build with
+  AddressSanitizer shows the read). `IMGMOUNT 0 a.img bad.vhd c.img -fs none` where bad.vhd is not a
+  disk image: Host+O has to reach c.img.
+
 ### 7. DOS, IPX, save states, debugger and build
 
 **DOS: date but no time for a file extended with an FCB** (f4c83497c, `DOS_FCBIncreaseSize()`).
 - Why and how: hours, minutes and seconds are calculated but not used. Pack them into the time, as
   `DOS_FCBWrite()` does.
+
+**LOADFIX with an option overwrites memory of DOSBox-X** (b58200dc0, `LOADFIX::Run()` in
+`src/dos/dos_programs.cpp`).
+- Why: for the test for `-d` and `-f`, a function that converts a string to upper case gets the
+  address of a single character. It goes on until it finds a zero byte, and changes what is on the
+  stack after the character. `loadfix -4 program` is enough.
+- How: convert the one character only, and check that there is one after the dash.
+- Test: `loadfix -4 mem` in a build with `-fsanitize=address`.
 
 **PC-98: DATE and TIME have no effect** (cb58cb338, `DOS_SetSystemDate()`, `DOS_SetSystemTime()`).
 - Why: both have a TODO for PC-98. TIME /H also writes to the tick counter of the IBM PC, which is
@@ -5398,6 +5560,12 @@ READ(12) in `src/hardware/ide.cpp`).
   ES:BX (year, month in the upper and day of the week in the lower half, day, hour, minute,
   second), so read the other half first. `master` has no AH=01h in `INT1C_PC98_Handler()`, so add
   it first (daa8c5ea7): keep the difference from the clock of the host, and use it in AH=00h.
+
+**CONFIG -set reads before the start of the text** (b58200dc0, `CONFIG::Run()` in
+`src/misc/programs.cpp`).
+- Why: without a space in the setting, the position of the space is "not found", the largest
+  number. The check for a comma before the space then reads two bytes before the text.
+- How: look for the comma only if there is a space, as the code for `-get` does.
 
 **PC-98: BOOT reports hard disks that do not exist** (e83eaf993, `src/dos/dos_programs.cpp`).
 - Why: bits 8 to 11 of the word at 055Ch are the hard disks. BOOT sets them for floppy drives, and
@@ -5479,6 +5647,60 @@ READ(12) in `src/hardware/ide.cpp`).
   `core=dynamic_rec`.
 - How: for this target add `-fno-pie` for the compiler and `-no-pie` for the linker, if a test
   program links with them. Do not do it if the user's flags ask for PIE. Offer `--enable-pie`.
+
+**BOOT: the guest starts with IOPL 3 and NT set** (28a7c0906, `src/gui/sdlmain.cpp`).
+- Why: when a program ends, `DOS_Terminate()` returns with the flags 7202h, on purpose (Strike
+  Commander). BOOT sets the registers for the guest, but not the flags, so they stay if a program
+  has run before, such as the start banner. A real BIOS boots with IOPL 0 and NT clear; the list
+  of registers of a real PC-98 in `src/dos/dos_programs.cpp` has FL: 0246. Illusion City (PC-98)
+  crashes: its disk cache takes flags that an INT 21h has left in its memory for an entry of a
+  table, and overwrites its own code.
+- How: where the guest is started ("DOS kernel shutdown, booting a guest OS"), first evaluate the
+  lazy flags, then clear IOPL, NT, TF and DF and set IF.
+- Test: boot disk 1 of Illusion City with the start banner on. It has to reach the question about
+  the mouse. Without the fix it stops after "Mouse driver installed", and the log has "Illegal
+  Unhandled Interrupt Called 5". Until then, `startbanner=false` avoids the crash.
+
+**BOOT: memory is not cleared, and `-zeromem` crashes** (9613f1eb5, `src/gui/sdlmain.cpp`,
+`src/dos/dos_programs.cpp`).
+- Why: the power-on test of a real BIOS clears the memory. BOOT leaves what the DOS kernel and the
+  shell had there. The disk cache of Illusion City (PC-98) expects zeros in its table of cached
+  sectors, finds false entries for drive 2 and returns wrong data. The game then says "this medium
+  cannot be handled". `BOOT -zeromem` is no way out: it clears the memory while the DOS kernel is
+  still running, and the shutdown of the kernel ends DOSBox-X with "Corrupt MCB chain".
+- How: clear the memory where the guest is started, after the shutdown of the DOS kernel and before
+  the boot sector is copied into memory. Only do it if there is a boot sector to copy. Start at 501h
+  (PC-98: 600h), and end at the memory size of the BIOS (40:13h), at most A0000h, so that the
+  Extended BIOS Data Area stays. Report the range to `MEM_CodeWritten()` if the branch has it.
+  Remove the clearing from BOOT itself, but keep accepting `-zeromem`.
+- Test: Illusion City with disk 1 in drive 1 and disk 2 in drive 2, third entry of the main menu
+  ("from the starting point"). The story has to begin. This also needs the previous entry (IOPL and
+  NT). Boot any floppy image with `-zeromem`: no crash. Boot hard disk images and CDs as before.
+
+**EXEC: EXEPACK overlays must not be unpacked** (23a239063, `src/dos/dos_execute.cpp`, issue #6989).
+- Why: since 7fefba717 `DOS_Execute()` unpacks EXEPACK files in normal builds. It also does that
+  for an overlay (INT 21h AX=4B03h). There the caller takes the entry point from the EXE header,
+  which is the EXEPACK code, and that is gone. Test Drive (1987) hangs at the choice of the graphics
+  card. The size of the memory block is also unknown for an overlay (FFFFh), so the limit check
+  does not work.
+- How: for an overlay, treat `exepack=unpack` as `a20off` if the load address is below 64 KB, else
+  as `none`. The EXEPACK code needs the A20 gate off there ("Packed file is corrupt").
+- Test: start TDH.EXE and press 2. The game has to start at the first key press, and the menu must
+  not come back. Until then, `exepack=a20off` in the [dos] section avoids the hang.
+
+**IDE: two drives with the same serial number, `-ide` ignored** (75cb7fe09, `src/hardware/ide.cpp`,
+`src/dos/dos_programs.cpp`).
+- Why: all IDE hard disks report the serial number "8086", all CD-ROM drives "123456789". Windows
+  2000 tells drives of the same model apart by it only: the second hard disk and the second CD-ROM
+  drive get no driver and no drive letter. Also, IMGMOUNT with a drive number ignores `-ide`:
+  `imgmount 3 disk.img -t hdd -fs none -ide 2m` attaches the disk as primary slave, and a CD-ROM
+  drive mounted there later is missing.
+- How: add the place (channel, master or slave) to the serial number. Leave it as it is for a hard
+  disk as primary master and a CD-ROM drive as secondary master, or installed guests see new drives
+  there. In IMGMOUNT, let the drive number decide the place only if `-ide` is not given or is
+  `auto`.
+- Test: Windows 2000 with two hard disks and two CD-ROM drives has to show all four. IMGMOUNT
+  prints the place of each drive to the log: it has to be the one after `-ide`.
 
 ### 8. Fixes without an AI line in the commit
 

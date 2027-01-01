@@ -1751,9 +1751,9 @@ A ←[33legördülő menükben←[37m a DOSBOX-X jónéhány funkciója elvégez
 ←[32mPélda←[37m: ←[33mTrueType betűtípus←[37m vagy ←[33mOpenGL megjelenítő←[37m kiválasztása.             
 .
 :SHELL_STARTUP_TEXT2_PC98
--←[31mF11←[37m+←[31mF←[37m←[37m ablakos/teljes képernyő közötti váltás.                              
--←[31mF11←[37m+←[31mC←[37m←[37m ←[33mKonfigurációs eszköz←[37m, ←[31mF11←[37m+←[31mM←[37m←[37m ←[33mBillentyűzet beállítása←[37m.                 
--←[31mF11←[37m+←[31m+←[37m←[37m vagy ←[31mF11←[37m+←[31m-←[37m←[37m növeli/csökkenti az emuláció sebességét.                  
+-←[31m{host}←[37m+←[31mF←[37m←[37m ablakos/teljes képernyő közötti váltás.                              
+-←[31m{host}←[37m+←[31mC←[37m←[37m ←[33mKonfigurációs eszköz←[37m, ←[31m{host}←[37m+←[31mM←[37m←[37m ←[33mBillentyűzet beállítása←[37m.                 
+-←[31m{host}←[37m+←[31m+←[37m←[37m vagy ←[31m{host}←[37m+←[31m-←[37m←[37m növeli/csökkenti az emuláció sebességét.                  
 .
 :SHELL_STARTUP_INFO_PC98
 ←[36mDOSBox-X most ←[32mJapán NEC PC-98←[36m emulációs módban működik.←[37m     
@@ -1777,9 +1777,9 @@ A ←[33mlegördülő menükben←[37m a DOSBOX-X jónéhány funkciója elvége
 ←[36mHasznos billentyűzetkombinációk:                                            ←[37m
 .
 :SHELL_STARTUP_TEXT2
--←[31mF11←[37m+←[31mF←[37m←[37m ablakos/teljes képernyő közötti váltás.                              
--←[31mF11←[37m+←[31mC←[37m←[37m ←[33mKonfigurációs eszköz←[37m, ←[31mF11←[37m+←[31mM←[37m←[37m ←[33mBillentyűzet beállítása←[37m.                 
--←[31mF11←[37m+←[31m+←[37m←[37m vagy ←[31mF11←[37m+←[31m-←[37m←[37m növeli/csökkenti az emuláció sebességét.                  
+-←[31m{host}←[37m+←[31mF←[37m←[37m ablakos/teljes képernyő közötti váltás.                              
+-←[31m{host}←[37m+←[31mC←[37m←[37m ←[33mKonfigurációs eszköz←[37m, ←[31m{host}←[37m+←[31mM←[37m←[37m ←[33mBillentyűzet beállítása←[37m.                 
+-←[31m{host}←[37m+←[31m+←[37m←[37m vagy ←[31m{host}←[37m+←[31m-←[37m←[37m növeli/csökkenti az emuláció sebességét.                  
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V mód←[37m aktív. A ←[32mTTF CJK mód←[37m szintén elérhető mint általános DOS emuláció.
@@ -3863,11 +3863,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3909,8 +3911,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)
