@@ -5702,6 +5702,24 @@ READ(12) in `src/hardware/ide.cpp`).
 - Test: Windows 2000 with two hard disks and two CD-ROM drives has to show all four. IMGMOUNT
   prints the place of each drive to the log: it has to be the one after `-ide`.
 
+**GitHub builds: no Windows installers, "Install libslirp" fails** (475177b7d,
+`.github/workflows/mingw64.yml`, `.github/workflows/windows-installers.yml`).
+- Why: both MinGW64 jobs build libslirp from the current recipe of MSYS2. The recipe downloads
+  `libslirp-v4.9.9.tar.bz2` from gitlab.freedesktop.org and checks its SHA-256. Since the evening
+  (UTC) of 2026-12-31 the server compresses this archive with bzip2; before, it was gzip in spite
+  of the name. The files inside are the same and match the tag `v4.9.9`, but the checksum does
+  not, and `makepkg` stops. Without this job the installer job is skipped.
+- How: in the step "Install libslirp" of both files, do not clone `MINGW-packages`. Download the
+  source package `mingw-w64-libslirp-4.9.9-1.src.tar.zst` from the folder `mingw/sources` of
+  repo.msys2.org instead, and unpack it with `bsdtar`. It contains the folder
+  `mingw-w64-libslirp` with the same recipe and the original archive, which `makepkg` then uses
+  without a download. The rest of the step stays as it is. Check the SHA-256 of the package
+  before unpacking: `e4a23ee529c01318c769085f5a440f9ea436c629459f15bca8cfec06f9a03fb9`. Do not
+  turn off the checks of `makepkg`. `mingw64.yml` has CRLF line ends.
+- Not needed any more when MSYS2 has corrected the checksum or has a newer libslirp.
+- Test: "Install libslirp" has to pass in both workflows, and the job "Build_Windows_Installer"
+  has to run.
+
 ### 8. Fixes without an AI line in the commit
 
 These commits are not marked as AI-written, and `master` does not have them. They may not need a
