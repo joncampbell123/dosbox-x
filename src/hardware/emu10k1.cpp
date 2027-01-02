@@ -646,7 +646,7 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 				 * samples, CIS 3Ch gives 3Ch with 8 bit). Stereo pairs are not measured; taken per voice
 				 * like mono (as frames, Creative's DOS driver's stereo voices click) */
 				const bool w8 = (chreg[chn][VR_CCCA] & CCCA_8BITSELECT) != 0;
-				e.lead = (std::min)(v >> 25u,(w8 ? 64u : 32u) - 3u);
+				e.lead = (std::min<uint32_t>)(v >> 25u,(w8 ? 64u : 32u) - 3u);
 			}
 			e.pos = (chreg[chn][VR_CCCA] - e.lead) & 0xFFFFFFu;
 		}

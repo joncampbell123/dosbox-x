@@ -669,7 +669,7 @@ bool fatFile::Seek(uint32_t *pos, uint32_t type) {
 	}
 //	LOG_MSG("Seek to %d with type %d (absolute value %d)", *pos, type, seekto);
 
-	seekto = std::max(seekto, 0);
+	seekto = std::max<int32_t>(seekto, 0);
 	seekpos = (uint32_t)seekto;
 	currentSector = myDrive->getAbsoluteSectFromBytePos(firstCluster, seekpos, &file_ccm);
 	if (currentSector == 0) {
@@ -2602,10 +2602,10 @@ void fatDrive::fatDriveInit(const char *sysFilename, uint32_t bytesector, uint32
 # define MAX(a,b) ((a) > (b) ? (a) : (b))
 #else
 # ifndef MIN
-#  define MIN(a,b) std::min(a,b)
+#  define MIN(a,b) ((a) < (b) ? (a) : (b))
 # endif
 # ifndef MAX
-#  define MAX(a,b) std::max(a,b)
+#  define MAX(a,b) ((a) > (b) ? (a) : (b))
 # endif
 #endif
 

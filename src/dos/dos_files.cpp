@@ -2174,10 +2174,10 @@ bool DOS_Canonicalize(char const * const name,char * const big) {
 # define MAX(a,b) ((a) > (b) ? (a) : (b))
 #else
 # ifndef MIN
-#  define MIN(a,b) std::min(a,b)
+#  define MIN(a,b) ((a) < (b) ? (a) : (b))
 # endif
 # ifndef MAX
-#  define MAX(a,b) std::max(a,b)
+#  define MAX(a,b) ((a) > (b) ? (a) : (b))
 # endif
 #endif
 
