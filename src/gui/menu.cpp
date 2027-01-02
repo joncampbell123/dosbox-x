@@ -217,6 +217,9 @@ static const char *def_menu_main_wheelarrow[] =
 {
     "wheel_updown",
     "wheel_leftright",
+#if defined(C_SDL2)
+    "wheel_fourway",
+#endif
     "wheel_pageupdown",
     "wheel_ctrlupdown",
     "wheel_ctrlleftright",
