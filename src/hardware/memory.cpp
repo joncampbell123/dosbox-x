@@ -352,6 +352,17 @@ private:
 };
 
 class ROMPageHandler : public RAMPageHandler {
+    /* Some programs write to ROM in a loop (Speedsys does, millions of times,
+     * while it shows its results). One line per write makes them crawl and
+     * buries the log, so only the first writes are reported. */
+    static void LogRomWrite(PhysPt addr,uint32_t val) {
+        static unsigned int reported = 0;
+        if (reported < 32u) {
+            LOG(LOG_CPU,LOG_ERROR)("Write %x to rom at lin=%x phys=%llx",(int)val,(int)addr,(unsigned long long)PAGING_GetPhysicalAddress64(addr));
+            if (++reported == 32u)
+                LOG(LOG_CPU,LOG_ERROR)("Further writes to rom are not reported");
+        }
+    }
 public:
     ROMPageHandler() {
         flags=PFLAG_READABLE|PFLAG_HASROM;
@@ -360,19 +371,19 @@ public:
         if (IS_PC98_ARCH && (addr & ~0x7FFF) == 0xE0000u)
             { /* Many PC-98 games and programs will zero 0xE0000-0xE7FFF whether or not the 4th bitplane is mapped */ }
         else
-            LOG(LOG_CPU,LOG_ERROR)("Write %x to rom at lin=%x phys=%llx",(int)val,(int)addr,(unsigned long long)PAGING_GetPhysicalAddress64(addr));
+            LogRomWrite(addr,(uint32_t)val);
     }
     void writew(PhysPt addr,uint16_t val) override {
         if (IS_PC98_ARCH && (addr & ~0x7FFF) == 0xE0000u)
             { /* Many PC-98 games and programs will zero 0xE0000-0xE7FFF whether or not the 4th bitplane is mapped */ }
         else
-            LOG(LOG_CPU,LOG_ERROR)("Write %x to rom at lin=%x phys=%llx",(int)val,(int)addr,(unsigned long long)PAGING_GetPhysicalAddress64(addr));
+            LogRomWrite(addr,(uint32_t)val);
     }
     void writed(PhysPt addr,uint32_t val) override {
         if (IS_PC98_ARCH && (addr & ~0x7FFF) == 0xE0000u)
             { /* Many PC-98 games and programs will zero 0xE0000-0xE7FFF whether or not the 4th bitplane is mapped */ }
         else
-            LOG(LOG_CPU,LOG_ERROR)("Write %x to rom at lin=%x phys=%llx",(int)val,(int)addr,(unsigned long long)PAGING_GetPhysicalAddress64(addr));
+            LogRomWrite(addr,(uint32_t)val);
     }
 };
 
