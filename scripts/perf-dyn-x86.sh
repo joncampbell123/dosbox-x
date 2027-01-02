@@ -1,13 +1,13 @@
 #!/bin/bash
-# Profile DOSBox-X's dynamic x86 core with Linux perf, with the translated
-# blocks named by guest CS:EIP (see src/cpu/core_dyn_x86/perf_jit.h).
+# Profile DOSBox-X's dynamic cores (dynamic_x86, dynamic_rec) with Linux perf,
+# with the translated blocks named by guest CS:EIP (see src/cpu/perf_jit.h).
 #
 # usage: scripts/perf-dyn-x86.sh <output dir> <dosbox-x binary> [dosbox-x arguments...]
 #
 # Example (a CPU bound run: fixed cycles above what the host can do, so that
 # every run executes the same guest work and only host time changes):
 #   scripts/perf-dyn-x86.sh /tmp/prof src/dosbox-x -conf doom.conf -time-limit 250
-#   with [cpu] core=dynamic_x86, cycles=fixed 2000000 and the program run
+#   with [cpu] core=dynamic_x86 (or dynamic_rec), cycles=fixed 2000000 and the program run
 #   from [autoexec], followed by "exit".
 #
 # Needs perf access: kernel.perf_event_paranoid at 2 or lower
@@ -46,7 +46,8 @@ perf inject --jit -i "$out/perf.data" -o "$out/perf.jit.data"
 perf report -i "$out/perf.jit.data" --stdio --no-children --sort dso,sym \
 	--percent-limit 0.2 > "$out/report.txt" 2>/dev/null
 perf report -i "$out/perf.jit.data" --stdio --no-children --sort sym \
-	--symbol-filter=dynx86 --percent-limit 0.1 > "$out/report-blocks.txt" 2>/dev/null
+	--percent-limit 0.1 2>/dev/null | awk '/^#/ || / dyn(x86|rec) [0-9A-F]+:/' \
+	> "$out/report-blocks.txt"
 
 # share per area: translated blocks, stubs, the dosbox-x binary, the rest
 perf report -i "$out/perf.jit.data" --stdio --no-children --sort dso,sym \
@@ -55,8 +56,8 @@ perf report -i "$out/perf.jit.data" --stdio --no-children --sort dso,sym \
 	{
 		p = $1; sub("%", "", p)
 		line = $0
-		if (line ~ /dynx86 runcode\+link stubs/) stub += p
-		else if (line ~ /dynx86 /) block += p
+		if (line ~ /dyn(x86|rec) runcode\+link stubs/) stub += p
+		else if (line ~ /dyn(x86|rec) [0-9A-F]+:/) block += p
 		else if ($2 ~ /dosbox-x/) host += p
 		else other += p
 	}

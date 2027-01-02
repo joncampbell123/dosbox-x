@@ -48,6 +48,7 @@ using namespace std;
 #include "agent/agent_bridge.h"
 #endif
 #include "cross.h" //snprintf
+#include "fpu.h"
 #include "fpu_state.h"
 #include "logging.h"
 #include "bios.h"
@@ -177,8 +178,8 @@ void DEBUG_PrintRTC();
 static void DrawCode(void);
 static void DrawInput(void);
 static void DEBUG_RaiseTimerIrq(void);
-static void SaveMemory(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num);
-static void SaveMemoryBin(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num);
+static void SaveMemory(const char *filename, uint16_t seg, uint64_t ofs1, uint32_t num);
+static void SaveMemoryBin(const char *filename, uint16_t seg, uint64_t ofs1, uint32_t num);
 static void LogDEVS(void);
 static void LogMCBS(void);
 static void LogGDT(void);
@@ -200,6 +201,7 @@ extern int debuggerrun;
 int debugrunmode=0;
 bool runnormal=false;
 bool inhibit_int_breakpoint=false;
+static bool debug_cleanup=false; /* see DEBUG_CleanupBegin */
 
 void DEBUG_DrawInput(void) {
     DrawInput();
@@ -289,7 +291,10 @@ enum {
 };
 
 char* AnalyzeInstruction(char* inst, bool saveSelector);
-uint32_t GetHexValue(char* const str, char* &hex,bool *parsed=NULL,int exprge=EXPR_BASE);
+uint64_t GetHexValue(char* const str, char* &hex,bool *parsed=NULL,int exprge=EXPR_BASE);
+void DEBUG_BeginPagedContent(void);
+void DEBUG_EndPagedContent(void);
+void DEBUG_DrawRegisterLayout(void);
 void SkipSpace(char*& hex);
 
 #if 0
@@ -316,8 +321,8 @@ typedef struct MEMFinder {
 	uint8_t size = 1;
 	uint16_t iterations = 0;
 	uint16_t seg = 0;
-	uint32_t ofs = 0;
-	uint32_t baseLinear = 0;
+	uint64_t ofs = 0;
+	uint64_t baseLinear = 0;
 	uint32_t range = 0;
 	uint32_t value = 0;
 	uint32_t matches = 0;
@@ -396,10 +401,10 @@ struct SCodeViewData {
 	int     cursorPos;
 	uint16_t  firstInstSize;
 	uint16_t  useCS;
-	uint32_t  useEIPlast, useEIPmid;
-	uint32_t  useEIP;
+	uint64_t  useEIPlast, useEIPmid;
+	uint64_t  useEIP;
 	uint16_t  cursorSeg;
-	uint32_t  cursorOfs;
+	uint64_t  cursorOfs;
 	bool    ovrMode;
 	char    inputStr[MAXCMDLEN+1];
 	char    suspInputStr[MAXCMDLEN+1];
@@ -407,7 +412,7 @@ struct SCodeViewData {
 } codeViewData;
 
 static uint16_t  dataSeg;
-static uint32_t  dataOfs;
+static uint64_t  dataOfs;
 static bool    showExtend = true;
 static bool    showPrintable = true;
 
@@ -425,6 +430,15 @@ static list<string>::iterator histBuffPos = histBuff.end();
 /* Helpers */
 /***********/
 
+#if !C_FPU_X86 && !defined(HAS_LONG_DOUBLE)
+/* near enough to show it: the lowest bits of the significand are lost, and what a double cannot hold becomes 0 or infinity */
+static double F80AsDouble(const FPU_Reg_80 &reg) {
+	if (reg.f.exponent == 0x7FFFu) return (reg.f.mantissa << 1u) ? NAN : (reg.f.sign ? -HUGE_VAL : HUGE_VAL);
+	const double v = ldexp((double)reg.f.mantissa, (int)reg.f.exponent - FPU_Reg_80_exponent_bias - 63);
+	return reg.f.sign ? -v : v;
+}
+#endif
+
 /* dest here must be a string with a minimum length of 11. */
 static char* F80ToString(int regIndex, char* dest) {
 #if C_FPU_X86
@@ -432,7 +446,7 @@ static char* F80ToString(int regIndex, char* dest) {
 #elif defined(HAS_LONG_DOUBLE)
 	snprintf(dest, 11, "%08.2Lf", fpu.regs_80[regIndex].v);
 #else
-	snprintf(dest, 11, "%08.2f", fpu.regs[regIndex].v);
+	snprintf(dest, 11, "%08.2f", fpu.use80[regIndex] ? F80AsDouble(fpu.regs_80[regIndex]) : fpu.regs[regIndex].v);
 #endif
 	
 	return dest;
@@ -448,11 +462,15 @@ static bool F80TestUpdate(int regIndex) {
 #elif defined(HAS_LONG_DOUBLE)
 	return fpu.regs_80[regIndex].v != oldfpu.regs_80[regIndex].v; /* I'm certain that strict float equality can be used here. */
 #else
-	return fpu.regs[regIndex].v != oldfpu.regs[regIndex].v;
+	if (fpu.use80[regIndex] != oldfpu.use80[regIndex]) return true;
+	if (fpu.use80[regIndex]) return fpu.regs_80[regIndex].raw.l != oldfpu.regs_80[regIndex].raw.l || fpu.regs_80[regIndex].raw.h != oldfpu.regs_80[regIndex].raw.h;
+	return fpu.regs[regIndex].raw != oldfpu.regs[regIndex].raw;
 #endif
 }
 
 static const uint64_t mem_no_address = (~0ULL);
+
+#include "debug_long.h"
 
 uint64_t LinMakeProt(uint16_t selector, uint32_t offset)
 {
@@ -471,6 +489,12 @@ uint64_t LinMakeProt(uint16_t selector, uint32_t offset)
 
 static bool Is16BitSegment(const uint16_t seg)
 {
+	if (LongMode()) {
+		bool l,big;
+		uint32_t base;
+		LongSegment(seg,l,big,base);
+		return !big;
+	}
 	if (cpu.pmode && !(reg_flags & FLAG_VM)) {
 		if (seg == SegValue(cs))
 			return !cpu.code.big;
@@ -482,8 +506,11 @@ static bool Is16BitSegment(const uint16_t seg)
 	return true;
 }
 
-uint64_t GetAddress(uint16_t seg, uint32_t offset)
+uint64_t GetAddress(uint16_t seg, uint64_t offset64)
 {
+	if (LongMode()) return LongAddress(seg,offset64);
+
+	uint32_t offset = (uint32_t)offset64;
 	/* In 16-bit modes, segment offsets wrap to 16 bits. This also normalizes
 	 * values that came from signed arithmetic (for example, -1 -> 0xFFFF). */
 	if (Is16BitSegment(seg))
@@ -520,6 +547,7 @@ bool GetDescriptorInfo(char* selname, char* out1, char* out2)
 		sel = GetHexValue(selname,selname);
 		if (*selname==0) selname=empty_sel;
 	}
+	if (LongMode()) return LongSelectorInfo(selname,(uint16_t)sel,out1,out2);
 	if (cpu.gdt.GetDescriptor(sel,desc)) {
 		switch (desc.Type()) {
 			case DESC_TASK_GATE:
@@ -647,8 +675,8 @@ class CBreakpoint
 public:
 
 	CBreakpoint(void);
-	void					SetAddress		(uint16_t seg, uint32_t off)	{ location = (PhysPt)GetAddress(seg,off); type = BKPNT_PHYSICAL; segment = seg; offset = off; };
-	void					SetAddress		(PhysPt adr)				{ location = adr; type = BKPNT_PHYSICAL; };
+	void					SetAddress		(uint16_t seg, uint64_t off)	{ location = GetAddress(seg,off); if (!LongMode()) location = (PhysPt)location; type = BKPNT_PHYSICAL; segment = seg; offset = off; };
+	void					SetAddress		(uint64_t adr)				{ location = adr; type = BKPNT_PHYSICAL; };
 	void					SetInt			(uint8_t _intNr, uint16_t ah, uint16_t al)	{ intNr = _intNr; ahValue = ah; alValue = al; type = BKPNT_INTERRUPT; };
 	void					SetOnce			(bool _once)				{ once = _once; };
 	void					SetType			(EBreakpoint _type)			{ type = _type; };
@@ -660,9 +688,9 @@ public:
 
 	EBreakpoint				GetType			(void)						{ return type; };
 	bool					GetOnce			(void)						{ return once; };
-	PhysPt					GetLocation		(void)						{ return location; };
+	uint64_t				GetLocation		(void)						{ return location; };
 	uint16_t					GetSegment		(void)						{ return segment; };
-	uint32_t					GetOffset		(void)						{ return offset; };
+	uint64_t					GetOffset		(void)						{ return offset; };
 	uint8_t					GetIntNr		(void)						{ return intNr; };
 	uint16_t					GetValue		(void)						{ return ahValue; };
 	uint16_t					GetOther		(void)						{ return alValue; };
@@ -671,18 +699,18 @@ public:
 	bool					WatchedAddress		(uint64_t& address) const;
 
 	// statics
-	static CBreakpoint*		AddBreakpoint		(uint16_t seg, uint32_t off, bool once);
+	static CBreakpoint*		AddBreakpoint		(uint16_t seg, uint64_t off, bool once);
 	static CBreakpoint*		AddIntBreakpoint	(uint8_t intNum, uint16_t ah, uint16_t al, bool once);
-	static CBreakpoint*		AddMemBreakpoint	(uint16_t seg, uint32_t off);
+	static CBreakpoint*		AddMemBreakpoint	(uint16_t seg, uint64_t off);
 	static void				DeactivateBreakpoints();
 	static void				ActivateBreakpoints	();
-	static void				ActivateBreakpointsExceptAt(PhysPt adr);
-	static bool				CheckBreakpoint		(uint16_t seg, uint32_t off);
+	static void				ActivateBreakpointsExceptAt(uint64_t adr);
+	static bool				CheckBreakpoint		(uint16_t seg, uint64_t off);
 	static bool				CheckIntBreakpoint	(PhysPt adr, uint8_t intNr, uint16_t ahValue, uint16_t alValue);
-	static CBreakpoint*		FindPhysBreakpoint	(uint16_t seg, uint32_t off, bool once);
-	static CBreakpoint*		FindOtherActiveBreakpoint(PhysPt adr, CBreakpoint* skip);
-	static bool				IsBreakpoint		(uint16_t seg, uint32_t off);
-	static bool				DeleteBreakpoint	(uint16_t seg, uint32_t off);
+	static CBreakpoint*		FindPhysBreakpoint	(uint16_t seg, uint64_t off, bool once);
+	static CBreakpoint*		FindOtherActiveBreakpoint(uint64_t adr, CBreakpoint* skip);
+	static bool				IsBreakpoint		(uint16_t seg, uint64_t off);
+	static bool				DeleteBreakpoint	(uint16_t seg, uint64_t off);
 	static bool				DeleteBreakpoint		(CBreakpoint* breakpoint);
 	static bool				DeleteByIndex		(uint16_t index);
 	static void				DeleteAll			(void);
@@ -694,12 +722,12 @@ public:
 private:
 	EBreakpoint	type;
 	// Physical
-	PhysPt		location;
+	uint64_t	location;
 #if !C_HEAVY_DEBUG
 	uint8_t		oldData;
 #endif
 	uint16_t		segment;
-	uint32_t		offset;
+	uint64_t		offset;
 	// Int
 	uint8_t		intNr;
 	uint16_t		ahValue;
@@ -727,8 +755,18 @@ segment(0),offset(0),intNr(0),ahValue(0),alValue(0),active(false),once(false),ha
 // Is the 0xCC at this address the INT3 prefix of a callback instruction (see callback.h)?
 // The CPU cores check for a breakpoint there before they run the callback, so the
 // breakpoint needs no 0xCC of its own.
-static bool IsCallbackInt3Prefix(PhysPt location) {
-	return CALLBACK_Int3Prefix && CALLBACK_Int3PrefixFollows((LinearPt)location + 1u);
+static uint8_t ReadCode(uint64_t location) {
+	uint8_t val = 0;
+	if (!LongMode()) return mem_readb((PhysPt)location);
+	DEBUG_ReadByte(location,&val);
+	return val;
+}
+static void WriteCode(uint64_t location,uint8_t val) {
+	if (LongMode()) DebugWrite(location,val,1);
+	else mem_writeb((PhysPt)location,val);
+}
+static bool IsCallbackInt3Prefix(uint64_t location) {
+	return !LongMode() && CALLBACK_Int3Prefix && CALLBACK_Int3PrefixFollows((LinearPt)location + 1u);
 }
 #endif
 
@@ -738,12 +776,12 @@ void CBreakpoint::Activate(bool _active)
 	if (GetType() == BKPNT_PHYSICAL) {
 		if (_active) {
 			// Set 0xCC and save old value
-			uint8_t data = mem_readb(location);
+			uint8_t data = ReadCode(location);
 			if (data == 0xCC && IsCallbackInt3Prefix(location)) {
 				oldData = 0xCC;
 			} else if (data != 0xCC) {
 				oldData = data;
-				mem_writeb(location,0xCC);
+				WriteCode(location,0xCC);
 			} else if (!active) {
 				// Another activate breakpoint is already here.
 				// Find it, and copy its oldData value
@@ -757,7 +795,7 @@ void CBreakpoint::Activate(bool _active)
 					oldData = bp->oldData;
 			};
 		} else {
-			if (mem_readb(location) == 0xCC) {
+			if (ReadCode(location) == 0xCC) {
 				if (oldData == 0xCC && !IsCallbackInt3Prefix(location))
 					DEBUG_ShowMsg("DEBUG: Internal error while deactivating breakpoint.\n");
 
@@ -766,7 +804,7 @@ void CBreakpoint::Activate(bool _active)
 
 				// If so, remove 0xCC and set old value
 				if (!otherActive)
-					mem_writeb(location, oldData);
+					WriteCode(location, oldData);
 			};
 		}
 	}
@@ -778,7 +816,7 @@ void CBreakpoint::Activate(bool _active)
 std::list<CBreakpoint*> CBreakpoint::BPoints;
 CBreakpoint* CBreakpoint::lastTriggered = nullptr;
 
-CBreakpoint* CBreakpoint::AddBreakpoint(uint16_t seg, uint32_t off, bool once)
+CBreakpoint* CBreakpoint::AddBreakpoint(uint16_t seg, uint64_t off, bool once)
 {
 	CBreakpoint* bp = new CBreakpoint();
 	bp->SetAddress		(seg,off);
@@ -796,7 +834,7 @@ CBreakpoint* CBreakpoint::AddIntBreakpoint(uint8_t intNum, uint16_t ah, uint16_t
 	return bp;
 }
 
-CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint32_t off)
+CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint64_t off)
 {
 	CBreakpoint* bp = new CBreakpoint();
 	bp->SetAddress		(seg,off);
@@ -809,7 +847,7 @@ CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint32_t off)
 /* The address this row reads, or false when it has none in the current CPU mode and tables. */
 bool CBreakpoint::WatchedAddress(uint64_t& address) const
 {
-	if (type == BKPNT_MEMORY_PROT) {
+	if (type == BKPNT_MEMORY_PROT && !LongMode()) {
 		// The selector is resolved through the GDT, which only pmode has.
 		if (!cpu.pmode) return false;
 		Descriptor desc;
@@ -827,7 +865,7 @@ void CBreakpoint::SetValueFromMemory(void)
 	uint64_t address;
 	if (!WatchedAddress(address)) return;
 	uint8_t value = 0;
-	if (!mem_readb_checked((PhysPt)address,&value)) SetValue(value);
+	if (!DEBUG_ReadByte(address,&value)) SetValue(value);
 }
 
 void CBreakpoint::ActivateBreakpoints()
@@ -846,7 +884,7 @@ void CBreakpoint::DeactivateBreakpoints()
 		(*i)->Activate(false);
 }
 
-void CBreakpoint::ActivateBreakpointsExceptAt(PhysPt adr)
+void CBreakpoint::ActivateBreakpointsExceptAt(uint64_t adr)
 {
 	// activate all breakpoints, except those at adr
 	std::list<CBreakpoint*>::iterator i;
@@ -859,7 +897,7 @@ void CBreakpoint::ActivateBreakpointsExceptAt(PhysPt adr)
 	}
 }
 
-bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
+bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint64_t off)
 // Checks if breakpoint is valid and should stop execution
 {
 	// Quick exit if there are no breakpoints
@@ -896,7 +934,7 @@ bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
 				uint64_t address;
 				if (!bp->WatchedAddress(address)) continue;
 				uint8_t value=0;
-				if (mem_readb_checked((PhysPt)address,&value)) continue;
+				if (DEBUG_ReadByte(address,&value)) continue;
 				if (!bp->HasValue()) {
 					// The address answers now, so this check sets the byte the row compares against.
 					bp->SetValue(value);
@@ -905,10 +943,10 @@ bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
 				if (bp->GetValue() != value) {
 					// Yup, memory value changed
                     if (bp->GetType()==BKPNT_MEMORY_FREEZE){
-                        mem_writeb_checked((PhysPt)address,bp->GetValue());
+                        DebugWrite(address,bp->GetValue(),1);
                         return false;
                     }
-					DEBUG_ShowMsg("DEBUG: Memory breakpoint %s: %04X:%04X - %02X -> %02X\n",(bp->GetType()==BKPNT_MEMORY_PROT)?"(Prot)":"",bp->GetSegment(),bp->GetOffset(),bp->GetValue(),value);
+					DEBUG_ShowMsg("DEBUG: Memory breakpoint %s: %04X:%04llX - %02X -> %02X\n",(bp->GetType()==BKPNT_MEMORY_PROT)?"(Prot)":"",bp->GetSegment(),(unsigned long long)bp->GetOffset(),bp->GetValue(),value);
 					bp->SetValue(value);
 					lastTriggered = bp;
 					return true;
@@ -982,11 +1020,11 @@ bool CBreakpoint::DeleteByIndex(uint16_t index)
 	return false;
 }
 
-CBreakpoint* CBreakpoint::FindPhysBreakpoint(uint16_t seg, uint32_t off, bool once)
+CBreakpoint* CBreakpoint::FindPhysBreakpoint(uint16_t seg, uint64_t off, bool once)
 {
 	if (BPoints.empty()) return nullptr;
 #if !C_HEAVY_DEBUG
-	PhysPt adr = GetAddress(seg, off);
+	uint64_t adr = GetAddress(seg, off);
 #endif
 	// Search for matching breakpoint
 	std::list<CBreakpoint*>::iterator i;
@@ -1015,7 +1053,7 @@ bool CBreakpoint::HasIntBreakpoints(void)
 	return false;
 }
 
-CBreakpoint* CBreakpoint::FindOtherActiveBreakpoint(PhysPt adr, CBreakpoint* skip)
+CBreakpoint* CBreakpoint::FindOtherActiveBreakpoint(uint64_t adr, CBreakpoint* skip)
 {
 	std::list<CBreakpoint*>::iterator i;
 	for (i = BPoints.begin(); i != BPoints.end(); ++i) {
@@ -1027,12 +1065,12 @@ CBreakpoint* CBreakpoint::FindOtherActiveBreakpoint(PhysPt adr, CBreakpoint* ski
 }
 
 // is there a permanent breakpoint at address ?
-bool CBreakpoint::IsBreakpoint(uint16_t seg, uint32_t off)
+bool CBreakpoint::IsBreakpoint(uint16_t seg, uint64_t off)
 {
 	return FindPhysBreakpoint(seg, off, false) != nullptr;
 }
 
-bool CBreakpoint::DeleteBreakpoint(uint16_t seg, uint32_t off)
+bool CBreakpoint::DeleteBreakpoint(uint16_t seg, uint64_t off)
 {
 	CBreakpoint* bp = FindPhysBreakpoint(seg, off, false);
 #if defined(C_DOSBOX_AGENT)
@@ -1090,19 +1128,19 @@ void CBreakpoint::ShowList(void)
 	for(i=BPoints.begin(); i != BPoints.end(); ++i) {
 		CBreakpoint* bp = (*i);
 		if (bp->GetType()==BKPNT_PHYSICAL) {
-			DEBUG_ShowMsg("%02X. BP %04X:%04X\n",nr,bp->GetSegment(),bp->GetOffset());
+			DEBUG_ShowMsg("%02X. BP %04X:%04llX\n",nr,bp->GetSegment(),(unsigned long long)bp->GetOffset());
 		} else if (bp->GetType()==BKPNT_INTERRUPT) {
 			if (bp->GetValue()==BPINT_ALL) DEBUG_ShowMsg("%02X. BPINT %02X\n",nr,bp->GetIntNr());
 			else if (bp->GetOther()==BPINT_ALL) DEBUG_ShowMsg("%02X. BPINT %02X AH=%02X\n",nr,bp->GetIntNr(),bp->GetValue());
 			else DEBUG_ShowMsg("%02X. BPINT %02X AH=%02X AL=%02X\n",nr,bp->GetIntNr(),bp->GetValue(),bp->GetOther());
 		} else if (bp->GetType()==BKPNT_MEMORY) {
-			DEBUG_ShowMsg("%02X. BPMEM %04X:%04X (%s)\n",nr,bp->GetSegment(),bp->GetOffset(),MemValueText(bp));
+			DEBUG_ShowMsg("%02X. BPMEM %04X:%04llX (%s)\n",nr,bp->GetSegment(),(unsigned long long)bp->GetOffset(),MemValueText(bp));
 		} else if (bp->GetType()==BKPNT_MEMORY_PROT) {
-			DEBUG_ShowMsg("%02X. BPPM %04X:%08X (%s)\n",nr,bp->GetSegment(),bp->GetOffset(),MemValueText(bp));
+			DEBUG_ShowMsg("%02X. BPPM %04X:%08llX (%s)\n",nr,bp->GetSegment(),(unsigned long long)bp->GetOffset(),MemValueText(bp));
 		} else if (bp->GetType()==BKPNT_MEMORY_LINEAR ) {
-			DEBUG_ShowMsg("%02X. BPLM %08X (%s)\n",nr,bp->GetOffset(),MemValueText(bp));
+			DEBUG_ShowMsg("%02X. BPLM %08llX (%s)\n",nr,(unsigned long long)bp->GetOffset(),MemValueText(bp));
         } else if (bp->GetType()==BKPNT_MEMORY_FREEZE ) {
-	        DEBUG_ShowMsg("%02X. FM %08X (%s)\n",nr,bp->GetOffset(),MemValueText(bp));
+	        DEBUG_ShowMsg("%02X. FM %08llX (%s)\n",nr,(unsigned long long)bp->GetOffset(),MemValueText(bp));
 		}
 		nr++;
 	}
@@ -1110,9 +1148,10 @@ void CBreakpoint::ShowList(void)
 
 bool DEBUG_Breakpoint(void)
 {
+	if (debug_cleanup) return false;
 	if (inhibit_int_breakpoint) return false; /* or else stepping over INT 21h when BPINT 21h does nothing */
 	/* First get the physical address and check for a set Breakpoint */
-	if (!CBreakpoint::CheckBreakpoint(SegValue(cs),reg_eip)) return false;
+	if (!CBreakpoint::CheckBreakpoint(SegValue(cs),DebugIP())) return false;
 	// Found. Breakpoint is valid
 //	PhysPt where=(PhysPt)GetAddress(SegValue(cs),reg_eip);
 	CBreakpoint::DeactivateBreakpoints();	// Deactivate all breakpoints
@@ -1121,9 +1160,10 @@ bool DEBUG_Breakpoint(void)
 
 bool DEBUG_IntBreakpoint(uint8_t intNum)
 {
+	if (debug_cleanup) return false;
 	if (inhibit_int_breakpoint) return false; /* or else stepping over INT 21h when BPINT 21h does nothing */
 	/* First get the physical address and check for a set Breakpoint */
-	PhysPt where=(PhysPt)GetAddress(SegValue(cs),reg_eip);
+	PhysPt where=(PhysPt)DebugLinearIP(); // not used
 	if (!CBreakpoint::CheckIntBreakpoint(where,intNum,reg_ah,reg_al)) return false;
 	// Found. Breakpoint is valid
 	CBreakpoint::DeactivateBreakpoints();	// Deactivate all breakpoints
@@ -1133,14 +1173,24 @@ bool DEBUG_IntBreakpoint(uint8_t intNum)
 static bool StepOver()
 {
 	exitLoop = false;
-	PhysPt start=(PhysPt)GetAddress(SegValue(cs),reg_eip);
+	const uint64_t start = GetAddress(SegValue(cs),DebugIP());
 	char dline[200];Bitu size;
-	size=DasmI386(dline, start, reg_eip, cpu.code.big);
+	size=Disassemble(dline, SegValue(cs), start, DebugIP(), cpu.code.big);
+	const uint64_t after = DebugLimit(DebugIP()+size);
 
-	if (strstr(dline,"call") || strstr(dline,"int") || strstr(dline,"loop") || strstr(dline,"rep")) {
+	bool over = false;
+	if (DasmIs8080()) {	/* CALL, Ccc, RST and CALLN */
+		uint8_t op = 0;
+		if (!mem_readb_checked((PhysPt)start,&op))
+			over = (op & 0xC7) == 0xC4 || (op & 0xCF) == 0xCD || (op & 0xC7) == 0xC7;
+		if (strncmp(dline,"retem",5) == 0) over = false;
+	}
+	else over = strstr(dline,"call") || strstr(dline,"int") || strstr(dline,"loop") || strstr(dline,"rep");
+
+	if (over) {
 		// Don't add a temporary breakpoint if there's already one here
-		if (!CBreakpoint::FindPhysBreakpoint(SegValue(cs), (uint32_t)(reg_eip+size), true))
-			CBreakpoint::AddBreakpoint(SegValue(cs),(uint32_t)(reg_eip+size), true);
+		if (!CBreakpoint::FindPhysBreakpoint(SegValue(cs), after, true))
+			CBreakpoint::AddBreakpoint(SegValue(cs), after, true);
 		debugging=false;
 
         logBuffSuppressConsole = false;
@@ -1317,40 +1367,55 @@ static void DrawData(void) {
 		return;
 
 	uint8_t ch;
-	uint32_t add = dataOfs;
+	uint64_t add = dataOfs;
 	uint64_t address;
 	int w,h,y;
 
 	/* Data win */	
 	getmaxyx(dbg.win_data,h,w);
 
+	/* addresses of 64 bits: 16 digits, and no segment */
+	const bool wide = LongMode64() || (LongMode() && dbg.data_view != DBGBlock::DATV_SEGMENTED);
+	const int hexcol = wide ? 17 : 14,textcol = wide ? (w > 80 ? 65 : 64) : 63;
+	static bool was_wide = false;
+	if (was_wide != wide) {
+		was_wide = wide;
+		wattrset (dbg.win_data,0);
+		werase (dbg.win_data);
+	}
+
 	if ((paging.enabled || cpu.pmode) && dbg.data_view != DBGBlock::DATV_PHYSICAL) h--;
 
 	for (y=0;y<h;y++) {
 		// Address
-		if (dbg.data_view == DBGBlock::DATV_SEGMENTED) {
+		add = DebugLimit(add);
+		if (wide) {
 			wattrset (dbg.win_data,0);
-			mvwprintw (dbg.win_data,y,0,"%04X:%08X ",dataSeg,add);
+			mvwprintw (dbg.win_data,y,0,"%016llX ",(unsigned long long)add);
+		}
+		else if (dbg.data_view == DBGBlock::DATV_SEGMENTED) {
+			wattrset (dbg.win_data,0);
+			mvwprintw (dbg.win_data,y,0,"%04X:%08X ",dataSeg,(unsigned int)add);
 		}
 		else {
 			wattrset (dbg.win_data,0);
-			mvwprintw (dbg.win_data,y,0,"     %08X ",add);
+			mvwprintw (dbg.win_data,y,0,"     %08X ",(unsigned int)add);
 		}
 
 		if (dbg.data_view == DBGBlock::DATV_PHYSICAL) {
 			for (int x=0; x<16; x++) {
 				ch = physdev_readb(add);
 				wattrset (dbg.win_data,0);
-				mvwprintw (dbg.win_data,y,14+3*x,"%02X",ch);
+				mvwprintw (dbg.win_data,y,hexcol+3*x,"%02X",ch);
 				if(showPrintable) {
 					if (ch<32 || !isprint(ch)) ch='.';
-					mvwaddch(dbg.win_data, y, 63 + x, ch);
+					mvwaddch(dbg.win_data, y, textcol + x, ch);
 				} else {
 #ifdef __PDCURSES__
-					mvwaddrawch(dbg.win_data, y, 63 + x, ch);
+					mvwaddrawch(dbg.win_data, y, textcol + x, ch);
 #else
 					if(ch < 32) ch = '.';
-					mvwaddch(dbg.win_data, y, 63 + x, ch);
+					mvwaddch(dbg.win_data, y, textcol + x, ch);
 #endif
 				}
 
@@ -1362,27 +1427,27 @@ static void DrawData(void) {
 				if (dbg.data_view == DBGBlock::DATV_SEGMENTED)
 					address = GetAddress(dataSeg,add);
 				else
-					address = add;
+					address = DebugLimit(add);
 
 				if (address != mem_no_address) {
-					if (!mem_readb_checked((PhysPt)address,&ch)) {
+					if (!DEBUG_ReadByte(address,&ch)) {
 						wattrset (dbg.win_data,0);
-						mvwprintw (dbg.win_data,y,14+3*x,"%02X",ch);
+						mvwprintw (dbg.win_data,y,hexcol+3*x,"%02X",ch);
 						if(showPrintable) {
 							if (ch<32 || !isprint(ch)) ch='.';
-							mvwprintw (dbg.win_data,y,63+x,"%c",ch);
-						} else mvwaddch(dbg.win_data,y,63+x,ch);
+							mvwprintw (dbg.win_data,y,textcol+x,"%c",ch);
+						} else mvwaddch(dbg.win_data,y,textcol+x,ch);
 					}
 					else {
 						wattrset (dbg.win_data, COLOR_PAIR(PAIR_BYELLOW_BLACK));
-						mvwprintw (dbg.win_data,y,14+3*x,"pf");
-						mvwprintw (dbg.win_data,y,63+x,".");
+						mvwprintw (dbg.win_data,y,hexcol+3*x,"pf");
+						mvwprintw (dbg.win_data,y,textcol+x,".");
 					}
 				}
 				else {
 					wattrset (dbg.win_data, COLOR_PAIR(PAIR_BYELLOW_BLACK));
-					mvwprintw (dbg.win_data,y,14+3*x,"na");
-					mvwprintw (dbg.win_data,y,63+x,".");
+					mvwprintw (dbg.win_data,y,hexcol+3*x,"na");
+					mvwprintw (dbg.win_data,y,textcol+x,".");
 				}
 
 				add++;
@@ -1393,6 +1458,16 @@ static void DrawData(void) {
 	if ((paging.enabled || cpu.pmode) && dbg.data_view != DBGBlock::DATV_PHYSICAL) {
 		/* one line was set aside for this information */
 		wattrset (dbg.win_data,0);
+		if (LongMode()) {
+			uint64_t phys;
+			address = dbg.data_view == DBGBlock::DATV_SEGMENTED ? GetAddress(dataSeg,dataOfs) : dataOfs;
+			if (address == mem_no_address) mvwprintw (dbg.win_data,y,0," LIN=XXXXXXXXXXXXXXXX PHY=XXXXXXXXXX ");
+			else if (!LongToPhysical(address,phys)) mvwprintw (dbg.win_data,y,0," LIN=%016llX PHY=XXXXXXXXXX ",(unsigned long long)address);
+			else mvwprintw (dbg.win_data,y,0," LIN=%016llX PHY=%010llX ",(unsigned long long)address,(unsigned long long)phys);
+			wclrtoeol(dbg.win_data);
+			wrefresh(dbg.win_data);
+			return;
+		}
 		if (dbg.data_view == DBGBlock::DATV_SEGMENTED) {
 			address = GetAddress(dataSeg,dataOfs);
 			if (address != mem_no_address)
@@ -1447,15 +1522,29 @@ void DrawRegistersUpdateOld(void) {
 	oldflags = reg_flags;
 
 	oldcpucpl=cpu.cpl;
+
+	if (LongMode()) oldlong = cpu_long;
 }
 
-extern bool do_pse;
 
 bool CPU_IsHLTed(void);
 
 static void DrawRegisters(void) {
 	if (dbg.win_main == NULL || dbg.win_reg == NULL)
 		return;
+
+	static bool was_long = false;
+	if (LongMode()) {
+		was_long = true;
+		DrawRegistersLong();
+		return;
+	}
+	if (was_long) {
+		was_long = false;
+		wattrset(dbg.win_reg,0);
+		werase(dbg.win_reg);
+		DEBUG_DrawRegisterLayout();
+	}
 
 	/* Main Registers */
 	SetColor(reg_eax!=oldregs.eax);mvwprintw (dbg.win_reg,0,4,"%08X",reg_eax);
@@ -1525,7 +1614,9 @@ static void DrawRegisters(void) {
 		else if (cpu.code.big) mvwprintw(dbg.win_reg,0,76,"Pr32");
 		else mvwprintw(dbg.win_reg,0,76,"Pr16");
 		if (paging.enabled) {
-			if (do_pse)
+			if (do_pae)
+				mvwprintw(dbg.win_reg,2,60,"PAGEPAE");
+			else if (do_pse)
 				mvwprintw(dbg.win_reg,2,60,"PAGEPSE");
 			else
 				mvwprintw(dbg.win_reg,2,60,"PAGE");
@@ -1534,7 +1625,7 @@ static void DrawRegisters(void) {
 			mvwprintw(dbg.win_reg,2,60,"NOPG");
 		}
 	} else {
-		mvwprintw(dbg.win_reg,0,76,"Real");
+		mvwprintw(dbg.win_reg,0,76,DasmIs8080() ? "8080" : "Real");
 		mvwprintw(dbg.win_reg,2,62,"NOPG");
 	}
 
@@ -1613,7 +1704,9 @@ static void DrawCode(void) {
 	if (dbg.win_main == NULL || dbg.win_code == NULL)
 		return;
 
-	uint32_t disEIP = codeViewData.useEIP;
+	uint64_t disEIP = codeViewData.useEIP;
+	const bool wide = LongMode64(); /* addresses of 16 digits: no segment, and less bytes */
+	const Bitu maxbytes = wide ? 8 : 10;
 	char dline[200];Bitu size;
 	static char line20[21] = "                    ";
     int w,h;
@@ -1624,7 +1717,7 @@ static void DrawCode(void) {
 
 		bool saveSel = false;
 		if (has_colors()) {
-			if ((codeViewData.useCS==SegValue(cs)) && (disEIP == reg_eip)) {
+			if ((codeViewData.useCS==SegValue(cs)) && (disEIP == DebugIP())) {
 				if (codeViewData.cursorPos==-1) {
 					codeViewData.cursorPos = i; // Set Cursor
 				}
@@ -1665,24 +1758,27 @@ static void DrawCode(void) {
         if (start != mem_no_address) {
             Descriptor desc;
 
-            if (cpu.gdt.GetDescriptor(codeViewData.useCS, desc))
-                drawsize=size=DasmI386(dline, (PhysPt)start, disEIP, desc.saved.seg.big);
+            if (LongMode())
+                drawsize=size=Disassemble(dline, codeViewData.useCS, start, disEIP, false);
+            else if (cpu.gdt.GetDescriptor(codeViewData.useCS, desc))
+                drawsize=size=DasmI386(dline, (PhysPt)start, (uint32_t)disEIP, desc.saved.seg.big);
             else
-                drawsize=size=DasmI386(dline, (PhysPt)start, disEIP, cpu.code.big);
+                drawsize=size=DasmI386(dline, (PhysPt)start, (uint32_t)disEIP, cpu.code.big);
         }
         else {
             drawsize=size=1;
             dline[0]=0;
         }
 		AnnotateDirectBranch(dline, sizeof(dline));
-		mvwprintw(dbg.win_code,i,0,"%04X:%08X ",codeViewData.useCS,disEIP);
+		if (wide) mvwprintw(dbg.win_code,i,0,"%016llX ",(unsigned long long)disEIP);
+		else mvwprintw(dbg.win_code,i,0,"%04X:%08X ",codeViewData.useCS,(unsigned int)disEIP);
 
-		if (drawsize>10) { toolarge = true; drawsize = 9; }
+		if (drawsize>maxbytes) { toolarge = true; drawsize = maxbytes-1; }
  
         if (start != mem_no_address) {
             for (Bitu c=0;c<drawsize;c++) {
                 uint8_t value;
-                if (!mem_readb_checked((PhysPt)(start+c),&value)) {
+                if (!DEBUG_ReadByte(start+c,&value)) {
                     wattrset (dbg.win_code,0);
                     wprintw(dbg.win_code,"%02X",value);
                 }
@@ -1701,7 +1797,9 @@ static void DrawCode(void) {
         wattrset (dbg.win_code,0);
         if (toolarge) { waddstr(dbg.win_code,".."); drawsize++; }
 		// Spacepad up to 20 characters
-		if(drawsize && (drawsize < 11)) {
+		if (wide) {
+			for (Bitu c=drawsize*2u;c < 17;c++) waddch(dbg.win_code,' ');
+		} else if(drawsize && (drawsize < 11)) {
 			line20[20 - drawsize*2] = 0;
 			waddstr(dbg.win_code,line20);
 			line20[20 - drawsize*2] = ' ';
@@ -1709,6 +1807,7 @@ static void DrawCode(void) {
 
 		char empty_res[] = { 0 };
 		char* res = empty_res;
+		bool continue_line = true; /* false: the line is full */
         wattrset (dbg.win_code,0);
         if (showExtend) res = AnalyzeInstruction(dline, saveSel);
 		// Spacepad it up to 28 characters
@@ -1721,16 +1820,24 @@ static void DrawCode(void) {
 		waddstr(dbg.win_code,dline);
 		// Spacepad it up to 20 characters
 		size_t res_len = strlen(res);
-		if(res_len && (res_len < 21)) {
+		if (wide) { /* what there is room for */
+			const int cy = getcury(dbg.win_code),cx = getcurx(dbg.win_code);
+			if (cy == i && cx + 1 < w) {
+				waddch(dbg.win_code,' ');
+				waddnstr(dbg.win_code,res,w - cx - 1);
+				if (getcury(dbg.win_code) != i || cx + 1 + (int)res_len >= w) continue_line = false;
+			}
+			else continue_line = false;
+		} else if(res_len && (res_len < 21)) {
 			waddstr(dbg.win_code,res);
 			line20[20-res_len] = 0;
 			waddstr(dbg.win_code,line20);
 			line20[20-res_len] = ' ';
 		} else 	waddstr(dbg.win_code,line20);
 
-        wclrtoeol(dbg.win_code);
+        if (continue_line) wclrtoeol(dbg.win_code);
 
-        disEIP+=(uint32_t)size;
+        disEIP = DebugLimit(disEIP+size);
 
 		if (i==0) codeViewData.firstInstSize = (uint16_t)size;
 		if (i==4) codeViewData.useEIPmid	 = disEIP;
@@ -1743,7 +1850,7 @@ static void DrawCode(void) {
 
 void getcodetext(std::string &text) {
 	text = "";
-	uint32_t disEIP = reg_eip;
+	uint64_t disEIP = DebugIP();
 	char dline[200],tmp[200];Bitu size;
 	static char line15[16] = "               ";
 
@@ -1752,18 +1859,18 @@ void getcodetext(std::string &text) {
         bool no_bytes = false;
 		Bitu drawsize;
         if (start != mem_no_address)
-            drawsize=size=DasmI386(dline, (PhysPt)start, disEIP, cpu.code.big);
+            drawsize=size=Disassemble(dline, SegValue(cs), start, disEIP, cpu.code.big);
         else {
             drawsize=size=1;
             dline[0]=0;
         }
-		sprintf(tmp,"%04X:%08X ",SegValue(cs),disEIP);
+		sprintf(tmp,LongMode64() ? "%04X:%016llX " : "%04X:%08llX ",SegValue(cs),(unsigned long long)disEIP);
         text += tmp;
 		if (drawsize>10) drawsize = 9;
         if (start != mem_no_address) {
             for (Bitu c=0;c<drawsize;c++) {
                 uint8_t value;
-                if (!mem_readb_checked((PhysPt)(start+c),&value)) {
+                if (!DEBUG_ReadByte(start+c,&value)) {
                     sprintf(tmp,"%02X",value);
                     text += tmp;
                 } else {
@@ -1803,20 +1910,21 @@ void getcodetext(std::string &text) {
 			line15[15-res_len] = ' ';
 		} else
             text += line15;
-        disEIP+=(uint32_t)size;
+        disEIP = DebugLimit(disEIP+size);
 	}
 }
 
 static void SetCodeWinStart()
 {
-	if ((SegValue(cs)==codeViewData.useCS) && (reg_eip>=codeViewData.useEIP) && (reg_eip<=codeViewData.useEIPlast)) {
+	const uint64_t ip = DebugIP();
+	if ((SegValue(cs)==codeViewData.useCS) && (ip>=codeViewData.useEIP) && (ip<=codeViewData.useEIPlast)) {
 		// in valid window - scroll ?
-		if (reg_eip>=codeViewData.useEIPmid) codeViewData.useEIP += codeViewData.firstInstSize;
+		if (ip>=codeViewData.useEIPmid) codeViewData.useEIP += codeViewData.firstInstSize;
 
 	} else {
 		// totally out of range.
 		codeViewData.useCS	= SegValue(cs);
-		codeViewData.useEIP	= reg_eip;
+		codeViewData.useEIP	= ip;
 	}
 	codeViewData.cursorPos = -1;	// Recalc Cursor position
 }
@@ -1835,9 +1943,9 @@ void SkipSpace(char*& hex) {
 
 extern uint32_t cpu_sep_eip;
 
-uint32_t GetHexValue(char* const str, char* &hex,bool *parsed,int exprge)
+uint64_t GetHexValue(char* const str, char* &hex,bool *parsed,int exprge)
 {
-    uint32_t regval = 0;
+    uint64_t regval = 0;
     hex = str;
     while (*hex == ' ') hex++;
 
@@ -1892,7 +2000,8 @@ uint32_t GetHexValue(char* const str, char* &hex,bool *parsed,int exprge)
         // The user can enclose a value in double quotations to enter hex values that
         // would collide with a flag name (AC, AF, CF, and DF).
         if (!quoted) {
-                 if (something == "EFLAGS") { regval = (uint32_t)reg_flags; }
+                 if (LongMode() && LongValue(something,regval)) { }
+            else if (something == "EFLAGS") { regval = (uint32_t)reg_flags; }
             else if (something == "FLAGS") { regval = (uint32_t)reg_flags; }
             else if (something == "IOPL") { regval = (reg_flags & FLAG_IOPL) >> 12u; }
             else if (something == "CR0") { regval = (uint32_t)cpu.cr0; }
@@ -1950,11 +2059,11 @@ uint32_t GetHexValue(char* const str, char* &hex,bool *parsed,int exprge)
             else if (something == "DTAOFF") { regval = (!dos_kernel_disabled) ? (dos.dta() & 0xFFFFu) : 0; }
             else if (something == "PSPSEG") { regval = (!dos_kernel_disabled) ?  dos.psp()            : 0; }
             else if (CDebugVar* variable = CDebugVar::FindVar(something)) { regval = variable->GetAdr(); }
-            else if (hexnumber) { regval = (uint32_t)strtoul(something.c_str(),NULL,16/*hexadecimal*/); }
+            else if (hexnumber) { regval = DebugLimit(strtoull(something.c_str(),NULL,16/*hexadecimal*/)); }
             else { if (parsed) *parsed = 0; return 0; }
         }
         /* quoted */
-        else if (hexnumber) { regval = (uint32_t)strtoul(something.c_str(),NULL,16/*hexadecimal*/); }
+        else if (hexnumber) { regval = DebugLimit(strtoull(something.c_str(),NULL,16/*hexadecimal*/)); }
         else { if (parsed) *parsed = 0; return 0; }
     }
 
@@ -1981,14 +2090,14 @@ uint32_t GetHexValue(char* const str, char* &hex,bool *parsed,int exprge)
         else if (*hex == '/') {
             if (exprge >= EXPR_MULDIV) break; /* if order of operations says we're handling something higher precedence, stop now */
             hex++;
-            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_MULDIV); /* whoah now, check for zero! */
+            uint64_t r = GetHexValue(hex, hex, parsed, EXPR_MULDIV); /* whoah now, check for zero! */
             if (r != 0) regval /= r;
             else regval = 0;
         }
         else if (*hex == '%') {
             if (exprge >= EXPR_MULDIV) break; /* if order of operations says we're handling something higher precedence, stop now */
             hex++;
-            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_MULDIV); /* whoah now, check for zero! */
+            uint64_t r = GetHexValue(hex, hex, parsed, EXPR_MULDIV); /* whoah now, check for zero! */
             if (r != 0) regval %= r;
             else regval = 0;
         }
@@ -2010,21 +2119,22 @@ uint32_t GetHexValue(char* const str, char* &hex,bool *parsed,int exprge)
         else if (hex[0] == '<' && hex[1] == '<') {
             if (exprge >= EXPR_BITSHIFT) break; /* if order of operations says we're handling something higher precedence, stop now */
             hex += 2;
-            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_BITSHIFT);
-            if (r < 32) regval <<= r;
+            uint64_t r = GetHexValue(hex, hex, parsed, EXPR_BITSHIFT);
+            if (r < (LongMode() ? 64u : 32u)) regval <<= r;
             else regval = 0;
         }
         else if (hex[0] == '>' && hex[1] == '>') {
             if (exprge >= EXPR_BITSHIFT) break; /* if order of operations says we're handling something higher precedence, stop now */
             hex += 2;
-            uint32_t r = GetHexValue(hex, hex, parsed, EXPR_BITSHIFT);
-            if (r < 32) regval >>= r;
+            uint64_t r = GetHexValue(hex, hex, parsed, EXPR_BITSHIFT);
+            if (r < (LongMode() ? 64u : 32u)) regval >>= r;
             else regval = 0;
         }
         else {
             hex = beforespace; // Rewind to avoid consuming trailing spaces
             break; // No valid char
         }
+        regval = DebugLimit(regval);
     }
 
     return regval;
@@ -2037,20 +2147,26 @@ bool ChangeRegister(char* const str)
     while (*hex) {
     	while (*hex==' ') hex++;
 
+    	if (LongMode()) {
+    		if (*hex == 0) break;
+    		if (!ChangeLongRegister(hex)) return false;
+    		continue;
+    	}
+
     	if (strstr(hex,"EFLAGS")==hex) { hex+=6; CPU_SetFlags(GetHexValue(hex,hex),FMASK_ALL); } else
     	if (strstr(hex,"FLAGS")==hex) { hex+=5; CPU_SetFlags(GetHexValue(hex,hex),FMASK_ALL & 0xFFFFu); } else
 
         //             "IOPL"
 
-    	if (strncmp(hex,"EAX",3) == 0) { hex+=3; reg_eax = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"EBX",3) == 0) { hex+=3; reg_ebx = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"ECX",3) == 0) { hex+=3; reg_ecx = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"EDX",3) == 0) { hex+=3; reg_edx = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"ESI",3) == 0) { hex+=3; reg_esi = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"EDI",3) == 0) { hex+=3; reg_edi = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"EBP",3) == 0) { hex+=3; reg_ebp = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"ESP",3) == 0) { hex+=3; reg_esp = GetHexValue(hex,hex); } else
-    	if (strncmp(hex,"EIP",3) == 0) { hex+=3; reg_eip = GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EAX",3) == 0) { hex+=3; reg_eax = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EBX",3) == 0) { hex+=3; reg_ebx = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"ECX",3) == 0) { hex+=3; reg_ecx = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EDX",3) == 0) { hex+=3; reg_edx = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"ESI",3) == 0) { hex+=3; reg_esi = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EDI",3) == 0) { hex+=3; reg_edi = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EBP",3) == 0) { hex+=3; reg_ebp = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"ESP",3) == 0) { hex+=3; reg_esp = (uint32_t)GetHexValue(hex,hex); } else
+    	if (strncmp(hex,"EIP",3) == 0) { hex+=3; reg_eip = (uint32_t)GetHexValue(hex,hex); } else
 
     	if (strncmp(hex,"AX",2) == 0) { hex+=2; reg_ax = (uint16_t)GetHexValue(hex,hex); } else
     	if (strncmp(hex,"BX",2) == 0) { hex+=2; reg_bx = (uint16_t)GetHexValue(hex,hex); } else
@@ -2135,9 +2251,9 @@ void DEBUG_PrintMMX(int which,char format) {
 void DEBUG_PrintSSE(int which,char format) {
     char tmp[1024],*w=tmp;
 
-    if (which < 0 || which > 7) return;
+    if (which < 0 || which >= (int)DebugXMMCount()) return;
 
-    XMM_Reg &xmm = fpu.xmmreg[which];
+    const XMM_Reg xmm = DebugXMM((unsigned int)which);
 
     w += sprintf(w,"xmm%d(%c): H->L ",which,format); /* let the user know we're printing from little endian order highest to lowest */
     if (format == 'B') {
@@ -2225,9 +2341,10 @@ void VGA_DumpFontRamBIN(const char *filename);
 void VGA_DumpFontRamBMP(const char *filename);
 int32_t DEBUG_Run(int32_t amount,bool quickexit);
 
-static bool ParseMemoryDumpArguments(char *&found, uint16_t &seg, uint32_t &ofs, uint32_t &num) {
+static bool ParseMemoryDumpArguments(char *&found, uint16_t &seg, uint64_t &ofs, uint32_t &num) {
 	bool parsed = false;
-	uint32_t segment = GetHexValue(found,found,&parsed);
+	const uint64_t base = LongSegmentBase(found);
+	uint64_t segment = GetHexValue(found,found,&parsed);
 	if (!parsed || segment > 0xffffu) return false;
 	seg = (uint16_t)segment;
 
@@ -2235,11 +2352,11 @@ static bool ParseMemoryDumpArguments(char *&found, uint16_t &seg, uint32_t &ofs,
 	if (*found != ':') return false;
 	found++;
 
-	ofs = GetHexValue(found,found,&parsed);
+	ofs = base + GetHexValue(found,found,&parsed);
 	if (!parsed || *found != ' ') return false;
 	SkipSpace(found);
 
-	num = GetHexValue(found,found,&parsed);
+	num = (uint32_t)GetHexValue(found,found,&parsed);
 	if (!parsed || (*found != '\0' && *found != ' ')) return false;
 	SkipSpace(found);
 	return true;
@@ -2412,7 +2529,8 @@ bool ParseCommand(char* str) {
 
 	if (command == "MEMDUMP") { // Dump memory to file
 		uint16_t seg;
-		uint32_t ofs, num;
+		uint64_t ofs;
+		uint32_t num;
 		if (!ParseMemoryDumpArguments(found,seg,ofs,num)) {
 			DEBUG_ShowMsg("DEBUG: Invalid memory dump arguments. Usage: MEMDUMP seg:off len [filename].\n");
 			return true;
@@ -2423,7 +2541,8 @@ bool ParseCommand(char* str) {
 
 	if (command == "MEMDUMPBIN") { // Dump memory to file binary
 		uint16_t seg;
-		uint32_t ofs, num;
+		uint64_t ofs;
+		uint32_t num;
 		if (!ParseMemoryDumpArguments(found,seg,ofs,num)) {
 			DEBUG_ShowMsg("DEBUG: Invalid memory dump arguments. Usage: MEMDUMPBIN seg:off len [filename].\n");
 			return true;
@@ -2435,8 +2554,9 @@ bool ParseCommand(char* str) {
     if (command == "MEMFIND") { // Start a memory search instance with seg:ofs range
 		uint32_t valfind;
 		uint8_t valfind8;
-		uint16_t valfind16;
-		uint32_t valfind32;
+		uint16_t valfind16 = 0;
+		uint32_t valfind32 = 0;
+		uint64_t wide;
 		uint32_t listedvalues = 0;
 		if (found[0] == '!'){
 			if (MEMFINDInstance != NULL){
@@ -2455,28 +2575,28 @@ bool ParseCommand(char* str) {
 			if (MEMFINDInstance != NULL){
 				DEBUG_BeginPagedContent();
 				uint32_t j = 0;
-				for (uint32_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i+=MEMFINDInstance->size){
+				for (uint64_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i+=MEMFINDInstance->size){
 							switch (MEMFINDInstance->size){
 								case 1:
-									mem_readb_checked((PhysPt)(i),&valfind8);
+									DEBUG_ReadByte(i,&valfind8);
 									valfind = valfind8;
 									break;
 								case 2:
-									mem_readw_checked((PhysPt)(i),&valfind16);
+									if (!DebugRead(i,wide,2)) valfind16 = (uint16_t)wide;
 									valfind = valfind16;
 									break;
 								case 4:
-									mem_readd_checked((PhysPt)(i),&valfind32);
+									if (!DebugRead(i,wide,4)) valfind32 = (uint32_t)wide;
 									valfind = valfind32;
 									break;
 								default:
-									mem_readb_checked((PhysPt)(i),&valfind8);
+									DEBUG_ReadByte(i,&valfind8);
 									valfind = valfind8;
 									break;
 							}
 							if (MEMFINDInstance->tableTruth[j] == true){
 								listedvalues++;
-								DEBUG_ShowMsg("DEBUG: [MEMFIND] Address: %04X:%06X (lin %08X) Current Value: %0*X\n",MEMFINDInstance->seg,(MEMFINDInstance->ofs + (i - MEMFINDInstance->baseLinear)),i,MEMFINDInstance->size*2,valfind);
+								DEBUG_ShowMsg("DEBUG: [MEMFIND] Address: %04X:%06llX (lin %08llX) Current Value: %0*X\n",MEMFINDInstance->seg,(unsigned long long)(MEMFINDInstance->ofs + (i - MEMFINDInstance->baseLinear)),(unsigned long long)i,MEMFINDInstance->size*2,valfind);
 							}
 							j+=MEMFINDInstance->size;
 						}
@@ -2487,9 +2607,10 @@ bool ParseCommand(char* str) {
 			}
 			return true;
 		}
+		const uint64_t segbase = LongSegmentBase(found);
 		uint16_t seg = (uint16_t)GetHexValue(found,found); found++;
-		uint32_t ofs = GetHexValue(found,found); found++;
-		uint32_t num = GetHexValue(found,found); found++;
+		uint64_t ofs = segbase + GetHexValue(found,found); found++;
+		uint32_t num = (uint32_t)GetHexValue(found,found); found++;
 		if ((MEMFINDInstance == NULL) && (num > 0)){
 			uint64_t base = GetAddress(seg,ofs);
 			if (base == mem_no_address){
@@ -2497,13 +2618,13 @@ bool ParseCommand(char* str) {
 				return true;
 			}
 			uint64_t memBytes = (uint64_t)MEM_TotalPages() << 12;
-			if ((base + (uint64_t)num) > memBytes){
+			if ((LongMode() ? 0 : base) + (uint64_t)num > memBytes){
 				DEBUG_ShowMsg("DEBUG: Range exceeds configured memory (%lX bytes), cancelling.",(unsigned long)memBytes);
 				return true;
 			}
 			DEBUG_ShowMsg("DEBUG: Created memory search instance.");
 			MEMFINDInstance = new MEMFinder;
-			MEMFINDInstance->baseLinear = (uint32_t)base;
+			MEMFINDInstance->baseLinear = base;
 		} else if ((MEMFINDInstance == NULL) && (num == 0)){
 			DEBUG_ShowMsg("DEBUG: --MEMFIND-- Start memory search instance.");
 			DEBUG_ShowMsg("DEBUG: Use MEMS to proceed through search instance.");
@@ -2533,13 +2654,13 @@ bool ParseCommand(char* str) {
 				MEMFINDInstance->size = 1;
 				break;
 		}
-		DEBUG_ShowMsg("DEBUG: RAM search from %04X:%04X (lin %08X) with range: %06X\n",seg,ofs,MEMFINDInstance->baseLinear,num);
+		DEBUG_ShowMsg("DEBUG: RAM search from %04X:%04llX (lin %08llX) with range: %06X\n",seg,(unsigned long long)ofs,(unsigned long long)MEMFINDInstance->baseLinear,num);
 		MEMFINDInstance->range = num;
 		MEMFINDInstance->ofs = ofs;
 		MEMFINDInstance->seg = seg;
 		MEMFINDInstance->tableTruth.resize(num,true);
-		for (uint32_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i++){
-			mem_readb_checked((PhysPt)(i),&valfind8);
+		for (uint64_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i++){
+			DEBUG_ReadByte(i,&valfind8);
 			MEMFINDInstance->tableValue.push_back(valfind8);
 		}
 		return true;
@@ -2549,8 +2670,9 @@ bool ParseCommand(char* str) {
 		bool parsed;
 		uint32_t valfind;
 		uint8_t valfind8;
-		uint16_t valfind16;
-		uint32_t valfind32;
+		uint16_t valfind16 = 0;
+		uint32_t valfind32 = 0;
+		uint64_t wide;
 		uint32_t value;
 		uint32_t matches = 0;
 		char opTypeStr[26];
@@ -2615,31 +2737,31 @@ bool ParseCommand(char* str) {
 			MEMFINDInstance->usePreviousValue = false;
 		}
 		uint32_t y = 0;	//This index is seperated from the for loop, as the for loop can start from any index while this particular index starts at 0
-		for (uint32_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i+=MEMFINDInstance->size){
+		for (uint64_t i = MEMFINDInstance->baseLinear; i < MEMFINDInstance->baseLinear + MEMFINDInstance->range; i+=MEMFINDInstance->size){
 			switch (MEMFINDInstance->size){
 				case 1:
-					mem_readb_checked((PhysPt)(i),&valfind8);
+					DEBUG_ReadByte(i,&valfind8);
 					valfind = valfind8;
 					if (MEMFINDInstance->usePreviousValue == true){
 						memcpy(&value, &MEMFINDInstance->tableValue[y], 1);
 					}
 					break;
 				case 2:
-					mem_readw_checked((PhysPt)(i),&valfind16);
+					if (!DebugRead(i,wide,2)) valfind16 = (uint16_t)wide;
 					valfind = valfind16;
 					if (MEMFINDInstance->usePreviousValue == true){
 						memcpy(&value, &MEMFINDInstance->tableValue[y], 2);
 					}
 					break;
 				case 4:
-					mem_readd_checked((PhysPt)(i),&valfind32);
+					if (!DebugRead(i,wide,4)) valfind32 = (uint32_t)wide;
 					valfind = valfind32;
 					if (MEMFINDInstance->usePreviousValue == true){
 						memcpy(&value, &MEMFINDInstance->tableValue[y], 4);
 					}
 					break;
 				default:
-					mem_readb_checked((PhysPt)(i),&valfind8);
+					DEBUG_ReadByte(i,&valfind8);
 					valfind = valfind8;
 					if (MEMFINDInstance->usePreviousValue == true){
 						memcpy(&value, &MEMFINDInstance->tableValue[y], 1);
@@ -2718,7 +2840,7 @@ bool ParseCommand(char* str) {
 
 	if (command == "IV") { // Insert variable
 		uint16_t seg = (uint16_t)GetHexValue(found,found); found++;
-		uint32_t ofs = GetHexValue(found,found); found++;
+		uint64_t ofs = GetHexValue(found,found); found++;
 		char name[16];
 		for (int i=0; i<16; i++) {
 			if (found[i] && (found[i]!=' ')) name[i] = found[i];
@@ -2727,7 +2849,11 @@ bool ParseCommand(char* str) {
 		name[15] = 0;
 
 		if(!name[0]) return false;
-		DEBUG_ShowMsg("DEBUG: Created debug var %s at %04X:%04X\n",name,seg,ofs);
+		if (GetAddress(seg,ofs) > 0xFFFFFFFFull && LongMode()) {
+			DEBUG_ShowMsg("DEBUG: Variables can only be in the first 4 GB\n");
+			return true;
+		}
+		DEBUG_ShowMsg("DEBUG: Created debug var %s at %04X:%04X\n",name,seg,(unsigned int)ofs);
 		CDebugVar::InsertVariable(name,(PhysPt)GetAddress(seg,ofs));
 		return true;
 	}
@@ -2765,12 +2891,12 @@ bool ParseCommand(char* str) {
         DEBUG_ShowMsg("EV of '%s' is:",found);
 
         while (*found) {
-            uint32_t value = GetHexValue(found,found,&parsed); SkipSpace(found);
+            uint64_t value = GetHexValue(found,found,&parsed); SkipSpace(found);
             if (!parsed) {
                 DEBUG_ShowMsg("GetHexValue parse error at %s",found);
                 break;
             }
-            sprintf(tmp,"%lx",(unsigned long)value);
+            sprintf(tmp,"%llx",(unsigned long long)value);
             if (!cpptmp.empty()) cpptmp += " ";
             cpptmp += tmp;
         }
@@ -2790,21 +2916,22 @@ bool ParseCommand(char* str) {
 	}
 
 	if (command == "SM") { // Set memory with following values
+		const uint64_t segbase = LongSegmentBase(found);
 		uint16_t seg = (uint16_t)GetHexValue(found,found);
 		if (*found == ':') { // allow seg:off syntax
 			found++;
 			SkipSpace(found);
 		}
-		uint32_t ofs = GetHexValue(found,found); SkipSpace(found);
+		uint64_t ofs = segbase + GetHexValue(found,found); SkipSpace(found);
 		uint16_t count = 0;
 		bool parsed;
 
 		while (*found) {
 			char prefix = 'B';
-			uint32_t value;
+			uint64_t value;
 
-			/* allow d: w: b: prefixes */
-			if ((*found == 'B' || *found == 'W' || *found == 'D') && found[1] == ':') {
+			/* allow q: d: w: b: prefixes */
+			if ((*found == 'B' || *found == 'W' || *found == 'D' || *found == 'Q') && found[1] == ':') {
 				prefix = *found; found += 2;
 				value = GetHexValue(found,found,&parsed);
 			}
@@ -2818,16 +2945,20 @@ bool ParseCommand(char* str) {
 				break;
 			}
 
-			if (prefix == 'D') {
-				mem_writed_checked((PhysPt)GetAddress(seg,ofs+count),value);
+			if (prefix == 'Q') {
+				DebugWrite(GetAddress(seg,ofs+count),value,8);
+				count += 8;
+			}
+			else if (prefix == 'D') {
+				DebugWrite(GetAddress(seg,ofs+count),value,4);
 				count += 4;
 			}
 			else if (prefix == 'W') {
-				mem_writew_checked((PhysPt)GetAddress(seg,ofs+count),value);
+				DebugWrite(GetAddress(seg,ofs+count),value,2);
 				count += 2;
 			}
 			else if (prefix == 'B') {
-				mem_writeb_checked((PhysPt)GetAddress(seg,ofs+count),value);
+				DebugWrite(GetAddress(seg,ofs+count),value,1);
 				count++;
 			}
 		}
@@ -2839,16 +2970,16 @@ bool ParseCommand(char* str) {
 	}
 
 	if (command == "SMV") { // Set memory with following values (virtual linear address)
-		uint32_t ofs = GetHexValue(found,found); SkipSpace(found);
+		uint64_t ofs = GetHexValue(found,found); SkipSpace(found);
 		uint16_t count = 0;
 		bool parsed;
 
 		while (*found) {
 			char prefix = 'B';
-			uint32_t value;
+			uint64_t value;
 
-			/* allow d: w: b: prefixes */
-			if ((*found == 'B' || *found == 'W' || *found == 'D') && found[1] == ':') {
+			/* allow q: d: w: b: prefixes */
+			if ((*found == 'B' || *found == 'W' || *found == 'D' || *found == 'Q') && found[1] == ':') {
 				prefix = *found; found += 2;
 				value = GetHexValue(found,found,&parsed);
 			}
@@ -2862,16 +2993,20 @@ bool ParseCommand(char* str) {
 				break;
 			}
 
-			if (prefix == 'D') {
-				mem_writed_checked((PhysPt)(ofs+count),value);
+			if (prefix == 'Q') {
+				DebugWrite(DebugLimit(ofs+count),value,8);
+				count += 8;
+			}
+			else if (prefix == 'D') {
+				DebugWrite(DebugLimit(ofs+count),value,4);
 				count += 4;
 			}
 			else if (prefix == 'W') {
-				mem_writew_checked((PhysPt)(ofs+count),value);
+				DebugWrite(DebugLimit(ofs+count),value,2);
 				count += 2;
 			}
 			else if (prefix == 'B') {
-				mem_writeb_checked((PhysPt)(ofs+count),value);
+				DebugWrite(DebugLimit(ofs+count),value,1);
 				count++;
 			}
 		}
@@ -2883,16 +3018,16 @@ bool ParseCommand(char* str) {
 	}
 
 	if (command == "SMP") { // Set memory with following values (physical address)
-		uint32_t ofs = GetHexValue(found,found); SkipSpace(found);
+		uint64_t ofs = GetHexValue(found,found); SkipSpace(found);
 		uint16_t count = 0;
 		bool parsed;
 
 		while (*found) {
 			char prefix = 'B';
-			uint32_t value;
+			uint64_t value;
 
-			/* allow d: w: b: prefixes */
-			if ((*found == 'B' || *found == 'W' || *found == 'D') && found[1] == ':') {
+			/* allow q: d: w: b: prefixes */
+			if ((*found == 'B' || *found == 'W' || *found == 'D' || *found == 'Q') && found[1] == ':') {
 				prefix = *found; found += 2;
 				value = GetHexValue(found,found,&parsed);
 			}
@@ -2906,16 +3041,21 @@ bool ParseCommand(char* str) {
 				break;
 			}
 
-			if (prefix == 'D') {
-				physdev_writed((PhysPt)(ofs+count),value);
+			if (prefix == 'Q') {
+				physdev_writed(DebugLimit(ofs+count),(uint32_t)value);
+				physdev_writed(DebugLimit(ofs+count+4u),(uint32_t)(value >> 32u));
+				count += 8;
+			}
+			else if (prefix == 'D') {
+				physdev_writed(DebugLimit(ofs+count),(uint32_t)value);
 				count += 4;
 			}
 			else if (prefix == 'W') {
-				physdev_writew((PhysPt)(ofs+count),value);
+				physdev_writew(DebugLimit(ofs+count),(uint16_t)value);
 				count += 2;
 			}
 			else if (prefix == 'B') {
-				physdev_writeb((PhysPt)(ofs+count),value);
+				physdev_writeb(DebugLimit(ofs+count),(uint8_t)value);
 				count++;
 			}
 		}
@@ -2943,44 +3083,47 @@ bool ParseCommand(char* str) {
 	}
 
 	if (command == "BP") { // Add new breakpoint
+		const uint64_t segbase = LongSegmentBase(found);
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
-		uint32_t ofs = GetHexValue(found,found);
+		uint64_t ofs = segbase + GetHexValue(found,found);
 		CBreakpoint::AddBreakpoint(seg,ofs,false);
-		DEBUG_ShowMsg("DEBUG: Set breakpoint at %04X:%04X\n",seg,ofs);
+		DEBUG_ShowMsg("DEBUG: Set breakpoint at %04X:%04llX\n",seg,(unsigned long long)ofs);
 		return true;
 	}
 
 #if C_HEAVY_DEBUG
 
 	if (command == "BPM") { // Add new breakpoint
+		const uint64_t segbase = LongSegmentBase(found);
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
-		uint32_t ofs = GetHexValue(found,found);
+		uint64_t ofs = segbase + GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
 		if (bp) bp->SetValueFromMemory();
-		DEBUG_ShowMsg("DEBUG: Set memory breakpoint at %04X:%04X\n",seg,ofs);
+		DEBUG_ShowMsg("DEBUG: Set memory breakpoint at %04X:%04llX\n",seg,(unsigned long long)ofs);
 		return true;
 	}
 
 	if (command == "BPPM") { // Add new breakpoint
+		const uint64_t segbase = LongSegmentBase(found);
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
-		uint32_t ofs = GetHexValue(found,found);
+		uint64_t ofs = segbase + GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
 		if (bp)	{
 			bp->SetType(BKPNT_MEMORY_PROT);
 			bp->SetValueFromMemory();
-			DEBUG_ShowMsg("DEBUG: Set prot-mode memory breakpoint at %04X:%08X\n",seg,ofs);
+			DEBUG_ShowMsg("DEBUG: Set prot-mode memory breakpoint at %04X:%08llX\n",seg,(unsigned long long)ofs);
 		}
 		return true;
 	}
 
 	if (command == "BPLM") { // Add new breakpoint
-		uint32_t ofs = GetHexValue(found,found);
+		uint64_t ofs = GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(0,ofs);
 		if (bp) {
 			bp->SetType(BKPNT_MEMORY_LINEAR);
 			bp->SetValueFromMemory();
 		}
-		DEBUG_ShowMsg("DEBUG: Set linear memory breakpoint at %08X\n",ofs);
+		DEBUG_ShowMsg("DEBUG: Set linear memory breakpoint at %08llX\n",(unsigned long long)ofs);
 		return true;
 	}
 
@@ -3017,14 +3160,15 @@ bool ParseCommand(char* str) {
 	}
     
     if (command == "FM") { // Freeze memory value at address
+		const uint64_t segbase = LongSegmentBase(found);
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
-		uint32_t ofs = GetHexValue(found,found);
+		uint64_t ofs = segbase + GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
 		if (bp) {
 			bp->SetType(BKPNT_MEMORY_FREEZE);
 			bp->SetValueFromMemory();
 		}
-		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %s\n",seg,ofs,bp ? MemValueText(bp) : "??");
+		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04llX with value: %s\n",seg,(unsigned long long)ofs,bp ? MemValueText(bp) : "??");
 		return true;
 	}
 
@@ -3107,7 +3251,11 @@ bool ParseCommand(char* str) {
 		int32_t ret = DEBUG_Run(1,true);
 		mustCompleteInstruction = false;
 		DEBUG_RunSteppedCallback(ret);
-		DEBUG_ShowMsg("DEBUG: STEPIN CS:IP=%04X:%04X AX=%04X BX=%04X CX=%04X DX=%04X\n",
+		if (LongMode())
+			DEBUG_ShowMsg("DEBUG: STEPIN CS:RIP=%04X:%016llX RAX=%016llX RBX=%016llX RCX=%016llX RDX=%016llX\n",SegValue(cs),
+				(unsigned long long)cpu_long.rip,(unsigned long long)cpu_long.reg[0],(unsigned long long)cpu_long.reg[3],
+				(unsigned long long)cpu_long.reg[1],(unsigned long long)cpu_long.reg[2]);
+		else DEBUG_ShowMsg("DEBUG: STEPIN CS:IP=%04X:%04X AX=%04X BX=%04X CX=%04X DX=%04X\n",
 			SegValue(cs),reg_eip,reg_ax,reg_bx,reg_cx,reg_dx);
 		/* Keep the interactive display truthful after an external step. The
 		 * F10/F11 key handlers refresh it, but an EXEC STEPIN bypasses them and
@@ -3175,7 +3323,15 @@ bool ParseCommand(char* str) {
 			DEBUG_ShowMsg("DEBUG: %s failed: %s (the log says why)\n", command.c_str(), target.c_str());
 			return false;
 		}
+		bool SaveState_LoadsAfterReset(void);
+		if (load && SaveState_LoadsAfterReset()) {
+			DEBUG_ShowMsg("DEBUG: RUN resets the machine, DOSBox-X's own DOS then loads %s\n", target.c_str());
+			return true;
+		}
 		DEBUG_ShowMsg("DEBUG: %s %s\n", load ? "Loaded" : "Saved", target.c_str());
+		bool SaveState_SavedNested(void);
+		if (!load && SaveState_SavedNested())
+			DEBUG_ShowMsg("DEBUG: The stop is in the middle of a DOS or BIOS call that DOSBox-X runs: load this state only in the same call\n");
 		if (load) {
 			/* the machine was replaced: show the loaded one, as the F10/F11 keys would */
 			DrawRegistersUpdateOld();
@@ -3321,9 +3477,10 @@ bool ParseCommand(char* str) {
     }
 
 	if (command == "C") { // Set code overview
+		const uint64_t segbase = LongSegmentBase(found);
 		uint16_t codeSeg = (uint16_t)GetHexValue(found,found); found++;
-		uint32_t codeOfs = GetHexValue(found,found);
-		DEBUG_ShowMsg("DEBUG: Set code overview to %04X:%04X\n",codeSeg,codeOfs);
+		uint64_t codeOfs = segbase + GetHexValue(found,found);
+		DEBUG_ShowMsg("DEBUG: Set code overview to %04X:%04llX\n",codeSeg,(unsigned long long)codeOfs);
 		codeViewData.useCS	= codeSeg;
 		codeViewData.useEIP = codeOfs;
 		codeViewData.cursorPos = 0;
@@ -3331,14 +3488,15 @@ bool ParseCommand(char* str) {
 	}
 
 	if (command == "D") { // Set data overview
+		const uint64_t segbase = LongSegmentBase(found);
 		dataSeg = (uint16_t)GetHexValue(found,found); SkipSpace(found);
 		if (*found == ':') { // allow seg:off syntax
 			found++;
 			SkipSpace(found);
 		}
-		dataOfs = GetHexValue(found,found); SkipSpace(found);
+		dataOfs = segbase + GetHexValue(found,found); SkipSpace(found);
 		dbg.set_data_view(DBGBlock::DATV_SEGMENTED);
-		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04X\n",dataSeg,dataOfs);
+		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04llX\n",dataSeg,(unsigned long long)dataOfs);
 		return true;
 	}
 
@@ -3346,7 +3504,7 @@ bool ParseCommand(char* str) {
 		dataSeg = 0;
 		dataOfs = GetHexValue(found,found); SkipSpace(found);
 		dbg.set_data_view(DBGBlock::DATV_VIRTUAL);
-		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04X\n",dataSeg,dataOfs);
+		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04llX\n",dataSeg,(unsigned long long)dataOfs);
 		return true;
 	}
 
@@ -3354,7 +3512,7 @@ bool ParseCommand(char* str) {
 		dataSeg = 0;
 		dataOfs = GetHexValue(found,found); SkipSpace(found);
 		dbg.set_data_view(DBGBlock::DATV_PHYSICAL);
-		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04X\n",dataSeg,dataOfs);
+		DEBUG_ShowMsg("DEBUG: Set data overview to %04X:%04llX\n",dataSeg,(unsigned long long)dataOfs);
 		return true;
 	}
 
@@ -3393,7 +3551,7 @@ bool ParseCommand(char* str) {
 		cpuLogCounter = (int)GetHexValue(found,found);
 
 		debugging = false;
-		CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+		CBreakpoint::ActivateBreakpointsExceptAt(DebugLinearIP());
 		DOSBOX_SetNormalLoop();	
 		return true;
 	}
@@ -3411,8 +3569,8 @@ bool ParseCommand(char* str) {
 	if (command == "INT") { // start int.
 		uint8_t intNr = (uint8_t)GetHexValue(found,found);
 		DEBUG_ShowMsg("DEBUG: Starting INT %02X\n",intNr);
-		CBreakpoint::AddBreakpoint(SegValue(cs),reg_eip, true);
-		CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip-1);
+		CBreakpoint::AddBreakpoint(SegValue(cs),DebugIP(), true);
+		CBreakpoint::ActivateBreakpointsExceptAt(DebugLinearIP()-1u);
 		debugging = false;
 		DrawCode();
         mainMenu.get_item("debugger_rundebug").check(false).refresh_item(mainMenu);
@@ -3641,19 +3799,19 @@ bool ParseCommand(char* str) {
 
 	if (subcommand.empty()) {
             if (format == 'a') format = 'S'; // =S is default (TODO: Wouldn't it be nice if XMM regs remembered the last datatype used with them so we can use that?)
-            if (which >= 0 && which <= 7) {
+            if (which >= 0 && which < (int)DebugXMMCount()) {
                 DEBUG_PrintSSE(which,format);
             }
             else {
                 DEBUG_ShowMsg("SSE register contents:");
-                for (which=0;which < 8;which++)
+                for (which=0;which < (int)DebugXMMCount();which++)
                     DEBUG_PrintSSE(which,format);
             }
 
             return true;
         }
         else if (subcommand == "SET") { /* remember this function capitalizes the entire string */
-            if (which < 0 || which > 7) return false; // regindex is REQUIRED here
+            if (which < 0 || which >= (int)DebugXMMCount()) return false; // regindex is REQUIRED here
             // MMX [=B|=W|=D|=Q] <regindex> SET [val,val,...]
             //
             // if you don't want to change a particular part of the MMX register, set val to nothing or ""
@@ -3680,8 +3838,8 @@ bool ParseCommand(char* str) {
                 else if (found[0] == 'X' && found[1] == 'M' && found[2] == 'M' && isxdigit(found[3])) { // i.e. "XMM3", allow using other XMM registers as a value
                     found += 3;
                     int idx = strtol(found,&found,16);
-                    if (idx >= 0 && idx <= 7) {
-                        param[pi] = fpu.xmmreg[idx];
+                    if (idx >= 0 && idx < (int)DebugXMMCount()) {
+                        param[pi] = DebugXMM((unsigned int)idx);
                         paramexist[pi] = true;
                         paramfset[pi] = false;
                         pi++;
@@ -3714,12 +3872,12 @@ bool ParseCommand(char* str) {
                     pi++;
                 }
                 else {
-                    // FIXME: GetHexValue has a 32-bit datatype limit and therefore is unsuitable for 64-bit constants
+                    // FIXME: GetHexValue has a 32-bit datatype limit outside of long mode and therefore is unsuitable for 64-bit constants
                     bool parsed = false;
-                    uint32_t r = GetHexValue(found,found,&parsed);
+                    uint64_t r = GetHexValue(found,found,&parsed);
                     if (!parsed) return false;
-                    param[pi].u32[0] = (uint64_t)r;
-                    param[pi].u32[1] = 0;
+                    param[pi].u32[0] = (uint32_t)r;
+                    param[pi].u32[1] = (uint32_t)(r >> 32u);
                     param[pi].u32[2] = 0;
                     param[pi].u32[3] = 0;
                     paramexist[pi] = true;
@@ -3754,46 +3912,49 @@ bool ParseCommand(char* str) {
 
             while (pi < param_max) paramexist[pi++] = false;
 
+            XMM_Reg target = DebugXMM((unsigned int)which);
+
             if (format == 'B') {
                 for (unsigned int i=0;i < 16;i++) {
-                    if (paramexist[i]) fpu.xmmreg[which].u8[15-i] = param[i].u8[0];
+                    if (paramexist[i]) target.u8[15-i] = param[i].u8[0];
                 }
             }
             else if (format == 'W') {
                 for (unsigned int i=0;i < 8;i++) {
-                    if (paramexist[i]) fpu.xmmreg[which].u16[7-i] = param[i].u16[0];
+                    if (paramexist[i]) target.u16[7-i] = param[i].u16[0];
                 }
             }
             else if (format == 'S') {
                 for (unsigned int i=0;i < 4;i++) {
                     if (paramexist[i]) {
                         if (paramfset[i]) param[i].f32[0].v = (float)paramf[i]; /* which becomes u32[] */
-                        fpu.xmmreg[which].u32[3-i] = param[i].u32[0];
+                        target.u32[3-i] = param[i].u32[0];
                     }
                 }
             }
             else if (format == 'D') {
                 for (unsigned int i=0;i < 4;i++) {
-                    if (paramexist[i]) fpu.xmmreg[which].u32[3-i] = param[i].u32[0];
+                    if (paramexist[i]) target.u32[3-i] = param[i].u32[0];
                 }
             }
             else if (format == 'F') {
                 for (unsigned int i=0;i < 2;i++) {
                     if (paramexist[i]) {
                         if (paramfset[i]) param[i].f64[0].v = paramf[i]; /* which becomes u64[] */
-                        fpu.xmmreg[which].u64[1-i] = param[i].u64[0];
+                        target.u64[1-i] = param[i].u64[0];
                     }
                 }
             }
             else if (format == 'Q') {
                 for (unsigned int i=0;i < 2;i++) {
-                    if (paramexist[i]) fpu.xmmreg[which].u64[1-i] = param[i].u64[0];
+                    if (paramexist[i]) target.u64[1-i] = param[i].u64[0];
                 }
             }
             else if (format == 'X') {
-                if (paramexist[0]) fpu.xmmreg[which] = param[0];
+                if (paramexist[0]) target = param[0];
             }
 
+            DebugSetXMM((unsigned int)which,target);
             DEBUG_PrintSSE(which,format);
             return true;
         }
@@ -4479,7 +4640,18 @@ bool ParseCommand(char* str) {
 		if (found[0] != 0) {
 			uint8_t intNr = (uint8_t)GetHexValue(found,found);
 			DEBUG_ShowMsg("DEBUG: Set code overview to interrupt handler %X\n",intNr);
-            if (cpu.pmode) {
+            if (LongMode()) {
+                uint16_t sel;
+                uint64_t offset,low;
+                if (LongGate(intNr,sel,offset,low)) {
+                    codeViewData.useCS	= sel;
+                    codeViewData.useEIP = offset;
+                }
+                else {
+                    DEBUG_ShowMsg("INTHAND unable to retrieve vector");
+                }
+            }
+            else if (cpu.pmode) {
                 Descriptor gate;
                 if (cpu.idt.GetDescriptor((Bitu)intNr<<3u,gate)) {
                     codeViewData.useCS	= (uint16_t)gate.GetSelector();
@@ -4629,7 +4801,7 @@ bool ParseCommand(char* str) {
 
 		DEBUG_ShowMsg("MMX [=t] [reg]            - Display MMX register file (t can be B,W,D,Q)\n");
 		DEBUG_ShowMsg("MMX [=t] [reg] SET [val]  - Set MMX register (t can be B,W,D,Q), val is comma-separated\n");
-		DEBUG_ShowMsg("SSE [=t] [reg]            - Display SSE register file (t can be B,W,D,Q,X,S,F)\n");
+		DEBUG_ShowMsg("SSE [=t] [reg]            - Display SSE register file (t can be B,W,D,Q,X,S,F), reg in hex\n");
 		DEBUG_ShowMsg("SSE [=t] [reg] SET [val]  - Set SSE register (t can be B,W,D,Q,X,S,F), val is comma-separated\n");
 		DEBUG_ShowMsg("CPU                       - Display CPU status information.\n");
 		DEBUG_ShowMsg("CPUSTATE                  - Display the full CPU state and check its conversion.\n");
@@ -4649,6 +4821,11 @@ bool ParseCommand(char* str) {
 		DEBUG_ShowMsg("OUT[P|W|D] [port] [data]  - I/O port write byte/word/dword.\n");
 
 		DEBUG_ShowMsg("HELP                      - Help\n");
+		DEBUG_ShowMsg("In 64-bit mode (cputype=opteron, core_i7)--------------------\n");
+		DEBUG_ShowMsg("Registers: RAX to R15 and parts of them (R8D, R8W, R8B), RIP, CR8, FSBASE, GSBASE, KGSBASE.\n");
+		DEBUG_ShowMsg("Addresses have 64 bits. FS:[offset] and GS:[offset] add the 64-bit base of the segment.\n");
+		DEBUG_ShowMsg("SM/SMV/SMP take q: as well as d: and w: before a value. SSE shows XMM0-XMM15 (reg 0-F).\n");
+		DEBUG_ShowMsg("PAGING                    - List what is mapped. With a page: its entries in the page tables.\n");
 		DEBUG_ShowMsg("Keys------------------------------------------------\n");
 		DEBUG_ShowMsg("F3/F6                     - Previous command in history.\n");
 		DEBUG_ShowMsg("F4/F7                     - Next command in history.\n");
@@ -4687,8 +4864,46 @@ bool DEBUG_ExecuteCommand(const char* command)
 	return false;
 }
 
+/* The 8080 mode of the NEC V20 and V30: the operand in memory, or whether a condition is true. A=AL, BC=CX, DE=DX,
+ * HL=BX, SP=BP, all in DS */
+static void Analyze8080(const char *inst, char *result) {
+	static const char *const conds[8] = { "nz", "z", "nc", "c", "po", "pe", "p", "m" };
+	char name[8] = "", args[16] = "";
+
+	result[0] = 0;
+	if (sscanf(inst,"%7s %15s",name,args) < 1) return;
+	const std::string n(name[0] == '*' ? name + 1 : name), a(args);
+
+	if (strchr("jcr",n[0]) != NULL) {
+		for (unsigned int i=0;i < 8;i++) {
+			if (n.compare(1,std::string::npos,conds[i]) != 0) continue;
+			const bool flags[4] = { get_ZF() != 0, get_CF() != 0, get_PF() != 0, get_SF() != 0 };
+			strcpy(result,flags[i >> 1] == ((i & 1) != 0) ? "(jmp)" : "(no jmp)");
+			return;
+		}
+	}
+
+	uint16_t adr;
+	if (n == "sta" || n == "lda" || n == "shld" || n == "lhld") adr = (uint16_t)strtoul(args,NULL,16);
+	else if (n == "stax" || n == "ldax") adr = a == "b" ? reg_cx : (a == "d" ? reg_dx : reg_bx);
+	else if (n == "xthl") adr = reg_bp;
+	else if (a == "m" || a.compare(0,2,"m,") == 0 || (a.length() == 3 && a.compare(1,2,",m") == 0)) adr = reg_bx;
+	else return;
+
+	const PhysPt address = (PhysPt)GetAddress(SegValue(ds),adr);
+	uint8_t lo = 0, hi = 0;
+	if (mem_readb_checked(address,&lo) || mem_readb_checked(address+1u,&hi)) strcpy(result,"[illegal]");
+	else if (DasmLastOperandSize() == 16) sprintf(result,"ds:[%04X]=%02X%02X",adr,hi,lo);
+	else sprintf(result,"ds:[%04X]=%02X",adr,lo);
+}
+
 char* AnalyzeInstruction(char* inst, bool saveSelector) {
 	static char result[256];
+
+	if (DasmIs8080()) {
+		Analyze8080(inst,result);
+		return result;
+	}
 
 	char instu[256];
 
@@ -4697,7 +4912,11 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 
 	result[0] = 0;
 	char* pos = strchr(instu,'[');
-	if (pos) {
+	if (pos && LongMode64()) {
+		const char p = (pos >= instu+3 && *(pos-1) == ':') ? *(pos-3) : 0;
+		AnalyzeLongOperand(pos+1,p == 'F' ? (int)fs : p == 'G' ? (int)gs : (int)ds,result);
+	}
+	else if (pos) {
 		char prefix[3];
 		uint16_t seg;
 		// Segment prefix ?
@@ -4718,14 +4937,14 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 		}
 
 		pos++;
-		uint32_t adr = GetHexValue(pos,pos);
+		uint32_t adr = (uint32_t)GetHexValue(pos,pos);
 		while (*pos!=']') {
 			if (*pos=='+') {
 				pos++;
-				adr += GetHexValue(pos,pos);
+				adr += (uint32_t)GetHexValue(pos,pos);
 			} else if (*pos=='-') {
 				pos++;
-				adr -= GetHexValue(pos,pos);
+				adr -= (uint32_t)GetHexValue(pos,pos);
 			} else
 				pos++;
 		}
@@ -4743,27 +4962,27 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 			if (cpu.pmode) outmask[6] = '8';
 			switch (DasmLastOperandSize()) {
 			case 8: {
-				uint8_t val = 0;
-				illegal = mem_readb_checked(address,&val);
+				uint64_t val = 0;
+				illegal = DebugRead(address,val,1);
 				if (!illegal) {
 					outmask[12] = '2';
-					sprintf(result,outmask,prefix,adr,val);
+					sprintf(result,outmask,prefix,adr,(unsigned int)val);
 				}
 			} break;
 			case 16: {
-				uint16_t val = 0;
-				illegal = mem_readw_checked(address,&val);
+				uint64_t val = 0;
+				illegal = DebugRead(address,val,2);
 				if (!illegal) {
 					outmask[12] = '4';
-					sprintf(result,outmask,prefix,adr,val);
+					sprintf(result,outmask,prefix,adr,(unsigned int)val);
 				}
 			} break;
 			case 32: {
-				uint32_t val = 0;
-				illegal = mem_readd_checked(address,&val);
+				uint64_t val = 0;
+				illegal = DebugRead(address,val,4);
 				if (!illegal) {
 					outmask[12] = '8';
-					sprintf(result,outmask,prefix,adr,val);
+					sprintf(result,outmask,prefix,adr,(unsigned int)val);
 				}
 			} break;
 			default:
@@ -4822,7 +5041,11 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 							jmp = get_CF()?true:false; // JC
 						}
 					}	break;
-		case 'E' :	{	jmp = get_ZF()?true:false; // JE
+		case 'E' :	{	if (instu[2] == 'C') {
+							jmp = reg_ecx == 0; // JECXZ
+						} else {
+							jmp = get_ZF()?true:false; // JE
+						}
 					}	break;
 		case 'G' :	{	if (instu[2] == 'E') {
 							jmp = (get_SF()?true:false)==(get_OF()?true:false); // JGE
@@ -4859,8 +5082,10 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 		case 'P' :	{	if (instu[2] == 'O') {
 							jmp = get_PF()?false:true; // JPO
 						} else {
-							jmp = get_SF()?true:false; // JP / JPE
+							jmp = get_PF()?true:false; // JP / JPE
 						}
+					}	break;
+		case 'R' :	{	jmp = cpu_long.reg[1] == 0; // JRCXZ
 					}	break;
 		case 'S' :	{	jmp = get_SF()?true:false; // JS
 					}	break;
@@ -4887,12 +5112,12 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 // data window
 void win_data_ui_down(int count) {
     if (count > 0)
-        dataOfs += (unsigned)count * 16;
+        dataOfs = DebugLimit(dataOfs + (unsigned)count * 16);
 }
 
 void win_data_ui_up(int count) {
     if (count > 0)
-        dataOfs -= (unsigned)count * 16;
+        dataOfs = DebugLimit(dataOfs - (unsigned)count * 16);
 }
 
 // code window
@@ -4904,7 +5129,7 @@ void win_code_ui_down(int count) {
 
         while (count-- > 0) {
             if (codeViewData.cursorPos < (y-1)) codeViewData.cursorPos++;
-            else codeViewData.useEIP += codeViewData.firstInstSize;
+            else codeViewData.useEIP = DebugLimit(codeViewData.useEIP + codeViewData.firstInstSize);
         }
     }
 }
@@ -4921,17 +5146,17 @@ void win_code_ui_up(int count) {
             if (codeViewData.cursorPos>0)
                 codeViewData.cursorPos--;
             else {
-                uint32_t newEIP = codeViewData.useEIP - 1;
+                uint64_t newEIP = DebugLimit(codeViewData.useEIP - 1);
                 if(codeViewData.useEIP) {
                     Bitu bytes = 0;
                     char dline[200];
                     for (; bytes < 10; bytes++) {
-                        PhysPt start = (PhysPt)GetAddress(codeViewData.useCS,newEIP);
-                        Bitu size = DasmI386(dline, start, newEIP, cpu.code.big);
-                        if(codeViewData.useEIP == newEIP+size) break;
-                        newEIP--;
+                        const uint64_t start = GetAddress(codeViewData.useCS,newEIP);
+                        Bitu size = Disassemble(dline, codeViewData.useCS, start, newEIP, cpu.code.big);
+                        if(codeViewData.useEIP == DebugLimit(newEIP+size)) break;
+                        newEIP = DebugLimit(newEIP-1);
                     }
-                    if (bytes>=10) newEIP = codeViewData.useEIP - 1;
+                    if (bytes>=10) newEIP = DebugLimit(codeViewData.useEIP - 1);
                 }
                 codeViewData.useEIP = newEIP;
             }
@@ -4962,6 +5187,7 @@ int32_t DEBUG_Run(int32_t amount,bool quickexit) {
 	CPU_CycleLeft += CPU_Cycles - amount;
 	CPU_Cycles = amount;
 	int32_t ret = (int32_t)(*cpudecoder)();
+	if (LongMode()) skipFirstInstruction = false; /* with core=kvm the CPU ran it, which does not look at this */
 	if (quickexit) SetCodeWinStart();
 	else {
 		// ensure all breakpoints are activated
@@ -5182,27 +5408,32 @@ uint32_t DEBUG_CheckKeys(void) {
 			switch(ncurses_aware_toupper(key)) {
 			case 'D' : // ALT - D: DS:SI
 				dataSeg = SegValue(ds);
-				if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_esi;
+				if (LongMode()) dataOfs = cpu_long.reg[6];
+				else if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_esi;
 				else dataOfs = reg_si;
 				break;
 			case 'E' : //ALT - E: es:di
 				dataSeg = SegValue(es);
-				if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_edi;
+				if (LongMode()) dataOfs = cpu_long.reg[7];
+				else if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_edi;
 				else dataOfs = reg_di;
 				break;
 			case 'X': //ALT - X: ds:dx
 				dataSeg = SegValue(ds);
-				if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_edx;
+				if (LongMode()) dataOfs = cpu_long.reg[2];
+				else if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_edx;
 				else dataOfs = reg_dx;
 				break;
 			case 'B' : //ALT -B: es:bx
 				dataSeg = SegValue(es);
-				if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_ebx;
+				if (LongMode()) dataOfs = cpu_long.reg[3];
+				else if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_ebx;
 				else dataOfs = reg_bx;
 				break;
 			case 'S': //ALT - S: ss:sp
 				dataSeg = SegValue(ss);
-				if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_esp;
+				if (LongMode()) dataOfs = cpu_long.reg[4];
+				else if (cpu.pmode && !(reg_flags & FLAG_VM)) dataOfs = reg_esp;
 				else dataOfs = reg_sp;
 				break;
 			default:
@@ -5391,7 +5622,7 @@ uint32_t DEBUG_CheckKeys(void) {
 				}
 				else {
 					CBreakpoint::AddBreakpoint(codeViewData.cursorSeg, codeViewData.cursorOfs, false);
-					DEBUG_ShowMsg("DEBUG: Set breakpoint at %04X:%04X\n",codeViewData.cursorSeg,codeViewData.cursorOfs);
+					DEBUG_ShowMsg("DEBUG: Set breakpoint at %04X:%04llX\n",codeViewData.cursorSeg,(unsigned long long)codeViewData.cursorOfs);
 				}
 				break;
 		case KEY_F(10):	// Step over inst
@@ -5621,7 +5852,7 @@ Bitu DEBUG_Loop(void) {
         GFX_Events();
         // Interrupt started ? - then skip it
         uint16_t oldCS	= SegValue(cs);
-        uint32_t oldEIP	= reg_eip;
+        uint64_t oldEIP	= DebugIP();
         /* Headless, a stopped machine stays stopped. Taking an interrupt that was pending at the
          * stop would resume it behind the agent's back (debugging=false below, with a one-shot
          * breakpoint at the old CS:EIP), so the handler would run outside any trace or step count,
@@ -5638,9 +5869,9 @@ Bitu DEBUG_Loop(void) {
 	}
 #endif
 
-        if ((oldCS!=SegValue(cs)) || (oldEIP!=reg_eip)) {
+        if ((oldCS!=SegValue(cs)) || (oldEIP!=DebugIP())) {
             CBreakpoint::AddBreakpoint(oldCS,oldEIP,true);
-            CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+            CBreakpoint::ActivateBreakpointsExceptAt(DebugLinearIP());
             debugging=false;
 
             logBuffSuppressConsole = false;
@@ -5660,7 +5891,7 @@ Bitu DEBUG_Loop(void) {
         /* between DEBUG_Enable and DEBUG_Loop CS:EIP can change */
         if (check_rescroll) {
             uint16_t ocs;
-            uint32_t oip;
+            uint64_t oip;
             int ocr;
 
             check_rescroll = false;
@@ -5700,7 +5931,7 @@ void DEBUG_WarnDynamic(void) {
 bool tohide=true;
 static bool hidedebugger=false;
 void DEBUG_Enable_Handler(bool pressed) {
-	if (!pressed || control->opt_display2)
+	if (!pressed || control->opt_display2 || debug_cleanup)
 		return;
 
 	CPU_SyncState();
@@ -5750,7 +5981,7 @@ void DEBUG_Enable_Handler(bool pressed) {
         void DEBUG_DrawScreen(void);
         DEBUG_DrawScreen();
 
-        CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+        CBreakpoint::ActivateBreakpointsExceptAt(DebugLinearIP());
         DOSBOX_SetNormalLoop();	
         GFX_SetTitle(-1,-1,-1,is_paused);
         if (leave) return;
@@ -6141,6 +6372,7 @@ static void LogMCBS(void) {
 }
 
 static void LogGDT(void) {
+	if (LongMode()) { LogLongDescriptors(false); return; }
 	char out1[512];
 	Descriptor desc;
 	Bitu length = cpu.gdt.GetLimit();
@@ -6164,6 +6396,7 @@ static void LogGDT(void) {
 }
 
 static void LogLDT(void) {
+	if (LongMode()) { LogLongDescriptors(true); return; }
 	char out1[512];
 	Descriptor desc;
 	Bitu ldtSelector = cpu.gdt.SLDT();
@@ -6189,6 +6422,7 @@ static void LogLDT(void) {
 }
 
 static void LogIDT(void) {
+	if (LongMode()) { LogLongIDT(); return; }
 	char out1[512];
 	Descriptor desc;
 	Bitu address = 0;
@@ -6206,51 +6440,39 @@ static void LogIDT(void) {
     DEBUG_EndPagedContent();
 }
 
+/* one page; the address of a large page is that of the 4 KB in it */
+static void LogPage(const uint32_t page,const bool all) {
+    uint64_t dir,table;
+    bool large;
+
+    if (!PAGING_GetEntries((LinearPt)page << 12u,dir,table,large)) return;
+    if (!(dir & 1u)) {
+        if (!all) DEBUG_ShowMsg("page %05Xxxx: page table not present, entry %llX",page,(unsigned long long)dir);
+        return;
+    }
+    const uint64_t e = large ? dir : table;
+    if (!(e & 1u) && all) return;
+
+    PageNum phys = page;
+    if (!PAGING_MakePhysPage(phys)) phys = (PageNum)((e & 0xFFFFFFFFFull) >> 12u);
+    DEBUG_ShowMsg("page %05Xxxx -> %04lXxxx  flags [puw] %x:%x::%x:%x::%x:%x [d=%x|a=%x]%s",page,(unsigned long)phys,
+        (unsigned int)(e & 1u),(unsigned int)(dir & 1u),(unsigned int)((e >> 2u) & 1u),(unsigned int)((dir >> 2u) & 1u),
+        (unsigned int)((e >> 1u) & 1u),(unsigned int)((dir >> 1u) & 1u),(unsigned int)((e >> 6u) & 1u),
+        (unsigned int)((e >> 5u) & 1u),large ? " large page" : "");
+}
+
 void LogPages(char* selname) {
+    if (LongMode()) { LogLongPages(selname); return; }
     DEBUG_BeginPagedContent();
 
     if (paging.enabled) {
-	    char out1[512];
-	    Bitu sel = GetHexValue(selname,selname);
-	    if ((sel==0x00) && ((*selname==0) || (*selname=='*'))) {
-		    for (unsigned int i=0; i<0xfffff; i++) {
-			    Bitu table_addr=(paging.base.page<<12u)+(i >> 10u)*(Bitu)4u;
-			    X86PageEntry table;
-			    table.load=phys_readd((PhysPt)table_addr);
-			    if (table.block.p) {
-				    X86PageEntry entry;
-				    PhysPt entry_addr=(table.block.base<<12u)+(i & 0x3ffu)* 4u;
-				    entry.load=phys_readd(entry_addr);
-				    if (entry.block.p) {
-					    sprintf(out1,"page %05Xxxx -> %04Xxxx  flags [uw] %x:%x::%x:%x [d=%x|a=%x]",
-							    i,entry.block.base,entry.block.us,table.block.us,
-							    entry.block.wr,table.block.wr,entry.block.d,entry.block.a);
-					    DEBUG_ShowMsg("%s",out1);
-				    }
-			    }
-		    }
-	    } else {
-		    Bitu table_addr=(paging.base.page<<12u)+(sel >> 10u)*4u;
-		    X86PageEntry table;
-		    table.load=phys_readd((PhysPt)table_addr);
-		    if (table.block.p) {
-			    X86PageEntry entry;
-			    Bitu entry_addr=((Bitu)table.block.base<<12u)+(sel & 0x3ffu)*4u;
-			    entry.load=phys_readd((PhysPt)entry_addr);
-			    sprintf(out1,"page %05lXxxx -> %04lXxxx  flags [puw] %x:%x::%x:%x::%x:%x",
-					    (unsigned long)sel,
-					    (unsigned long)entry.block.base,
-					    entry.block.p,table.block.p,entry.block.us,table.block.us,entry.block.wr,table.block.wr);
-			    DEBUG_ShowMsg("%s",out1);
-		    } else {
-			    sprintf(out1,"pagetable %03X not present, flags [puw] %x::%x::%x",
-					    (int)(sel >> 10),
-					    (int)table.block.p,
-					    (int)table.block.us,
-					    (int)table.block.wr);
-			    DEBUG_ShowMsg("%s",out1);
-		    }
-	    }
+        const Bitu sel = GetHexValue(selname,selname);
+        if ((sel==0x00) && ((*selname==0) || (*selname=='*'))) {
+            for (uint32_t i=0; i<=0xfffff; i++) LogPage(i,true);
+        }
+        else {
+            LogPage((uint32_t)(sel & 0xfffffu),false);
+        }
     }
 
     DEBUG_EndPagedContent();
@@ -6280,8 +6502,10 @@ static void LogFPUInfo(void) {
         DEBUG_ShowMsg(" st(%u): %s val=%.20Lg (0x%04x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
                       fpu.regs_80[adj].v, fpu.regs_80[adj].raw.h, (unsigned long long)fpu.regs_80[adj].raw.l);
 #else
-        DEBUG_ShowMsg(" st(%u): %s use80=%u val=%.16g (0x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
-                       fpu.use80[adj], fpu.regs[adj].v, (unsigned long long)fpu.regs[adj].raw);
+        FPU_Reg_80 reg80;
+        FPU_GetRegister80((int)adj, reg80);
+        DEBUG_ShowMsg(" st(%u): %s use80=%u val=%.17g (0x%04x%016llx)", i, FPU_tag(fpu.regvalid[adj]),
+                       fpu.use80[adj], F80AsDouble(reg80), reg80.raw.h, (unsigned long long)reg80.raw.l);
 #endif
     }
 
@@ -6289,6 +6513,7 @@ static void LogFPUInfo(void) {
 }
 
 static void LogCPUInfo(void) {
+	if (LongMode()) { LogLongCPUInfo(); return; }
 	char out1[512];
 
     DEBUG_BeginPagedContent();
@@ -6330,17 +6555,17 @@ static void LogCPUInfo(void) {
 }
 
 #if C_HEAVY_DEBUG
-static void LogInstruction(uint16_t segValue, uint32_t eipValue,  ofstream& out) {
+static void LogInstruction(uint16_t segValue, uint64_t eipValue,  ofstream& out) {
 	static char empty[23] = { 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,0 };
 
 	if (cpuLogType == 3) { //Log only cs:ip.
-		out << setw(4) << SegValue(cs) << ":" << setw(8) << reg_eip << endl;
+		out << setw(4) << SegValue(cs) << ":" << setw(LongMode64() ? 16 : 8) << eipValue << endl;
 		return;
 	}
 
-	PhysPt start = (PhysPt)GetAddress(segValue,eipValue);
+	const uint64_t start = GetAddress(segValue,eipValue);
 	char dline[200];Bitu size;
-	size = DasmI386(dline, start, reg_eip, cpu.code.big);
+	size = Disassemble(dline, segValue, start, eipValue, cpu.code.big);
 	char* res = empty;
 	if (showExtend && (cpuLogType > 0)) {
 		res = AnalyzeInstruction(dline,false);
@@ -6360,16 +6585,16 @@ static void LogInstruction(uint16_t segValue, uint32_t eipValue,  ofstream& out)
 	// Get register values
 
 	if(cpuLogType == 0) {
-		out << setw(4) << SegValue(cs) << ":" << setw(4) << reg_eip << "  " << dline;
+		out << setw(4) << SegValue(cs) << ":" << setw(LongMode64() ? 16 : 4) << eipValue << "  " << dline;
 	} else if (cpuLogType == 1) {
-		out << setw(4) << SegValue(cs) << ":" << setw(8) << reg_eip << "  " << dline << "  " << res;
+		out << setw(4) << SegValue(cs) << ":" << setw(LongMode64() ? 16 : 8) << eipValue << "  " << dline << "  " << res;
 	} else if (cpuLogType == 2) {
 		char ibytes[200]="";
 		char tstamp[128];
 		char tmpc[200];
 		for (Bitu i=0; i<size; i++) {
 			uint8_t value;
-			if (mem_readb_checked((PhysPt)(start+i),&value)) sprintf(tmpc,"%s","?? ");
+			if (DEBUG_ReadByte(start+i,&value)) sprintf(tmpc,"%s","?? ");
 			else sprintf(tmpc,"%02X ",value);
 			strcat(ibytes,tmpc);
 		}
@@ -6379,10 +6604,14 @@ static void LogInstruction(uint16_t segValue, uint32_t eipValue,  ofstream& out)
 			ibytes[21] = 0;
 		}
 		sprintf(tstamp,"%.6f",(double)PIC_FullIndex());
-		out << tstamp << " " << setw(4) << SegValue(cs) << ":" << setw(8) << reg_eip << "  " << dline << "  " << res << "  " << ibytes;
+		out << tstamp << " " << setw(4) << SegValue(cs) << ":" << setw(LongMode64() ? 16 : 8) << eipValue << "  " << dline << "  " << res << "  " << ibytes;
 	}
 
-	out << " EAX:" << setw(8) << reg_eax << " EBX:" << setw(8) << reg_ebx
+	if (LongMode()) {
+		LongLogRegisters(out,cpu_long.reg);
+		out << " DS:"  << setw(4) << SegValue(ds)<< " ES:"  << setw(4) << SegValue(es);
+	}
+	else out << " EAX:" << setw(8) << reg_eax << " EBX:" << setw(8) << reg_ebx
 		<< " ECX:" << setw(8) << reg_ecx << " EDX:" << setw(8) << reg_edx
 		<< " ESI:" << setw(8) << reg_esi << " EDI:" << setw(8) << reg_edi
 		<< " EBP:" << setw(8) << reg_ebp << " ESP:" << setw(8) << reg_esp
@@ -6473,11 +6702,11 @@ void DEBUG_CheckExecuteBreakpoint(uint16_t seg, uint32_t off)
 		// this one explicitly before preserving the other breakpoint state.
 		CBreakpoint* const entry_breakpoint = CBreakpoint::AddBreakpoint(seg,off,true);
 		entry_breakpoint->Activate(true);
-        CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+        CBreakpoint::ActivateBreakpointsExceptAt(DebugLinearIP());
 		agent_entry_breakpoint_sequence.fetch_add(1, std::memory_order_relaxed);
 #  else
         CBreakpoint::AddBreakpoint(seg, off, true);
-        CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs) + reg_eip);
+        CBreakpoint::ActivateBreakpointsExceptAt(DebugLinearIP());
 #  endif
         debugger_break_on_exec = false;
     }
@@ -6486,14 +6715,43 @@ void DEBUG_CheckExecuteBreakpoint(uint16_t seg, uint32_t off)
 #if 0
 	if (pDebugcom && pDebugcom->IsActive()) {
 		CBreakpoint::AddBreakpoint(seg,off,true);
-		CBreakpoint::ActivateBreakpointsExceptAt(SegPhys(cs)+reg_eip);
+		CBreakpoint::ActivateBreakpointsExceptAt(DebugLinearIP());
 		pDebugcom = 0;
 	};
 #endif
 }
 
+/* DOSBox-X quits or restarts by an exception, and the code that cleans up can call the guest's BIOS or DOS:
+ * closing a file that was written to reads the date and time with INT 21h. With the machine stopped in the
+ * debugger that call would never return. Until DEBUG_CleanupEnd() the machine runs, and nothing stops it. */
+static bool debug_cleanup_loop = false,debug_cleanup_debugging = false;
+
+void DEBUG_CleanupBegin(void) {
+	if (debug_cleanup) return;
+	debug_cleanup = true;
+	exitLoop = false;
+	debug_cleanup_loop = DOSBOX_GetLoop() == DEBUG_Loop;
+	if (debug_cleanup_loop) DOSBOX_SetNormalLoop();
+	debug_cleanup_debugging = debugging;
+	debugging = false; /* or else PIC_RunQueue() does not let the CPU run */
+#if !C_HEAVY_DEBUG
+	CBreakpoint::DeactivateBreakpoints(); /* they are INT 3 instructions in guest memory */
+#endif
+}
+
+void DEBUG_CleanupEnd(void) {
+	if (!debug_cleanup) return;
+	debug_cleanup = false;
+	if (debug_cleanup_loop) DOSBOX_SetLoop(&DEBUG_Loop);
+	debugging = debug_cleanup_debugging;
+#if !C_HEAVY_DEBUG
+	if (!debugging || debug_running) CBreakpoint::ActivateBreakpoints();
+#endif
+}
+
 Bitu DEBUG_EnableDebugger(void)
 {
+	if (debug_cleanup) return 0;
 	exitLoop = true;
 	CPU_SyncState();
 
@@ -6703,7 +6961,7 @@ bool CDebugVar::LoadVars(char* name)
 	return true;
 }
 
-static void SaveMemory(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num) {
+static void SaveMemory(const char *filename, uint16_t seg, uint64_t ofs1, uint32_t num) {
 	auto address = GetAddress(seg, ofs1);
 	std::ofstream file(filename);
 	if (!file.is_open()) {
@@ -6718,7 +6976,7 @@ static void SaveMemory(const char *filename, uint16_t seg, uint32_t ofs1, uint32
 		    << std::setw(4) << seg << ':' << std::setw(4) << ofs1 << "   ";
 		for (uint32_t x = 0; x < row_size; ++x) {
 			uint8_t value = 0;
-			if (mem_readb_checked(address++,&value)) {
+			if (DEBUG_ReadByte(address++,&value)) {
 				row << "?? ";
 			} else {
 				row << std::setw(2) << static_cast<unsigned int>(value) << ' ';
@@ -6736,7 +6994,7 @@ static void SaveMemory(const char *filename, uint16_t seg, uint32_t ofs1, uint32
 	DEBUG_ShowMsg("DEBUG: Memory dump success.\n");
 }
 
-static void SaveMemoryBin(const char *filename, uint16_t seg, uint32_t ofs1, uint32_t num) {
+static void SaveMemoryBin(const char *filename, uint16_t seg, uint64_t ofs1, uint32_t num) {
 	auto address = GetAddress(seg, ofs1);
 	std::ofstream file(filename, std::ios::binary);
 	if (!file.is_open()) {
@@ -6746,7 +7004,7 @@ static void SaveMemoryBin(const char *filename, uint16_t seg, uint32_t ofs1, uin
 
 	for (uint32_t x = 0; x < num; ++x) {
 		uint8_t value = 0;
-		mem_readb_checked(address++, &value);
+		DEBUG_ReadByte(address++, &value);
 		file.write((const char*)&value, sizeof(value));
 		if (!file) {
 			DEBUG_ShowMsg("DEBUG: Memory binary dump failed.\n");
@@ -6767,7 +7025,15 @@ static void OutputVecTable(char* filename) {
 	}
 
     for(unsigned int i = 0; i < 256; i++) {
-        if(cpu.pmode) {
+        if(LongMode()) {
+            uint16_t sel;
+            uint64_t offset,low;
+            if(LongGate((uint8_t)i, sel, offset, low))
+                fprintf(f, "INT %02X:  %04X:%016llX\n", i, sel, (unsigned long long)offset);
+            else
+                DEBUG_ShowMsg("INTVEC unable to retrieve vector");
+        }
+        else if(cpu.pmode) {
             Descriptor gate;
             if(cpu.idt.GetDescriptor((Bitu)i << 3u, gate)) {
                 fprintf(f, "INT %02X:  %04X:%04X\n", i, (int)gate.GetSelector(), (int)gate.GetOffset());
@@ -6864,6 +7130,9 @@ struct TLogInst {
 	uint32_t flags;
 	char dline[31];
 	char res[23];
+	bool l64;		/* in long mode: rip and reg in place of eip, eax... */
+	uint64_t rip;
+	uint64_t reg[16];
 };
 
 TLogInst logInst[LOGCPUMAX];
@@ -6877,9 +7146,9 @@ void DEBUG_HeavyLogInstruction(void) {
 
 	static char empty[23] = { 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,0 };
 
-	PhysPt start = (PhysPt)GetAddress(SegValue(cs),reg_eip);
+	const uint64_t start = GetAddress(SegValue(cs),DebugIP());
 	char dline[200];
-	DasmI386(dline, start, reg_eip, cpu.code.big);
+	Disassemble(dline, SegValue(cs), start, DebugIP(), cpu.code.big);
 	char* res = empty;
 	if (showExtend) {
 		res = AnalyzeInstruction(dline,false);
@@ -6899,7 +7168,12 @@ void DEBUG_HeavyLogInstruction(void) {
 	strcpy(inst.dline,dline);
 	inst.s_cs = SegValue(cs);
 	inst.eip  = reg_eip;
-	strcpy(inst.res,res);
+	snprintf(inst.res,sizeof(inst.res),"%s",res);
+	inst.l64  = LongMode();
+	if (inst.l64) {
+		inst.rip = cpu_long.rip;
+		memcpy(inst.reg,cpu_long.reg,sizeof(inst.reg));
+	}
 	inst.eax  = reg_eax;
 	inst.ebx  = reg_ebx;
 	inst.ecx  = reg_ecx;
@@ -7002,7 +7276,12 @@ void DEBUG_HeavyWriteLogInstruction(void) {
 	do {
 		// Write Instructions
 		TLogInst & inst = logInst[startLog];
-		out << setw(4) << inst.s_cs << ":" << setw(8) << inst.eip << "  "
+		if (inst.l64) {
+			out << setw(4) << inst.s_cs << ":" << setw(16) << inst.rip << "  " << inst.dline << "  " << inst.res;
+			LongLogRegisters(out,inst.reg);
+			out << " DS:"  << setw(4) << inst.s_ds;
+		}
+		else out << setw(4) << inst.s_cs << ":" << setw(8) << inst.eip << "  "
 		    << inst.dline << "  " << inst.res << " EAX:" << setw(8)<< inst.eax
 		    << " EBX:" << setw(8) << inst.ebx << " ECX:" << setw(8) << inst.ecx
 		    << " EDX:" << setw(8) << inst.edx << " ESI:" << setw(8) << inst.esi
@@ -7045,6 +7324,7 @@ bool DEBUG_NeedsEmulatedCore(void) {
 
 #if C_HEAVY_DEBUG
 bool DEBUG_HeavyIsBreakpoint(void) {
+	if (debug_cleanup) return false;
 #if defined(C_DOSBOX_AGENT)
 	const bool agent_trace_was_active = agent_trace_active;
     if (agent_trace_active) {
@@ -7058,7 +7338,7 @@ bool DEBUG_HeavyIsBreakpoint(void) {
 #endif
 	if (cpuLog) {
 		if (cpuLogCounter>0) {
-			LogInstruction(SegValue(cs),reg_eip,cpuLogFile);
+			LogInstruction(SegValue(cs),DebugIP(),cpuLogFile);
 			cpuLogCounter--;
 		}
 		if (cpuLogCounter<=0) {
@@ -7078,8 +7358,8 @@ bool DEBUG_HeavyIsBreakpoint(void) {
        ) DEBUG_HeavyLogInstruction();
 	if (zeroProtect) {
 		static Bitu zero_count = 0;
-		uint32_t value = 0;
-		if (!mem_readd_checked(SegPhys(cs)+reg_eip,&value)) {
+		uint64_t value = 0;
+		if (!DebugRead(DebugLinearIP(),value,4)) {
 			if (value == 0) zero_count++;
 			else zero_count = 0;
 		}
@@ -7090,7 +7370,7 @@ bool DEBUG_HeavyIsBreakpoint(void) {
 		skipFirstInstruction = false;
 		return false;
 	}
-	if (!CBreakpoint::BPoints.empty() && CBreakpoint::CheckBreakpoint(SegValue(cs),reg_eip)) {
+	if (!CBreakpoint::BPoints.empty() && CBreakpoint::CheckBreakpoint(SegValue(cs),DebugIP())) {
 		return true;
 	}
 	return false;

@@ -74,8 +74,8 @@ static void PC98_ScrollDelay(const bool set_speed,const unsigned int times=1) {
     if (rounds <= 1 || CPU_CycleMax <= 0) return;
 
     const double ms = ((double)rounds * 2.0 * (double)times) / (double)CPU_CycleMax;
-    const double start = PIC_FullIndex();
-    while ((PIC_FullIndex() - start) < ms) CALLBACK_Idle();
+    const double endtime = PIC_FullIndex() + ms;
+    while (CALLBACK_IdleUntil(endtime));
 }
 extern bool CheckHat(uint8_t code);
 extern bool isDBCSCP();
@@ -108,6 +108,7 @@ public:
 	bool ReadFromControlChannel(PhysPt bufptr,uint16_t size,uint16_t * retcode) override { (void)bufptr; (void)size; (void)retcode; return false; }
 	bool WriteToControlChannel(PhysPt bufptr,uint16_t size,uint16_t * retcode) override { (void)bufptr; (void)size; (void)retcode; return false; }
     bool ANSI_SYS_installed();
+	bool PeekKey(uint8_t &chr);
 	void ClearKeyMap() {
 		key_map.clear();
 	}
@@ -1033,9 +1034,8 @@ private:
 				IO_Write(0x73,div>>8);
 				// enable speaker
 				IO_Write(0x35,IO_Read(0x35) & ~0x08);
-				double start,dur = BeepDuration();
-				start = PIC_FullIndex();
-				while ((PIC_FullIndex() - start) < dur) CALLBACK_Idle();
+				const double endtime = PIC_FullIndex() + BeepDuration();
+				while (CALLBACK_IdleUntil(endtime));
 				IO_Write(0x35,IO_Read(0x35) |  0x08);
 			}
 			else { /* Let INT 10h do it for us */
@@ -1243,12 +1243,26 @@ public:
 // Section 4-8.
 //
 // The PDF documents ANSI codes defined on PC-98, which may or may not be a complete listing.
+DOS_ConWait dos_con_wait = {};
+
 bool device_CON::Read(uint8_t * data,uint16_t * size) {
+	struct Wait {
+		const DOS_ConWait before = dos_con_wait; /* a program's interrupt handler can call DOS too */
+		void Set(bool active, bool polls) { dos_con_wait = { active, polls, SegValue(ss), reg_sp, data, count }; }
+		const uint8_t * const data;
+		const uint16_t &count;
+		Wait(const uint8_t *d,const uint16_t &c) : data(d), count(c) {}
+		~Wait() { dos_con_wait = before; }
+	};
 	uint16_t oldax=reg_ax;
 	uint16_t count=0;
+	Wait wait(data,count);
 	auto defattr=DefaultANSIAttr();
 	INT10_SetCurMode();
-	if ((readcache) && (*size)) {
+	if (DOS_ResumeConRead(data,*size,count)) {
+		/* the rest of a line, after a save state was loaded */
+	}
+	else if ((readcache) && (*size)) {
 		data[count++]=readcache;
 		if (dos.echo) {
 #if defined(USE_TTF)
@@ -1279,6 +1293,7 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
             // timeslice to host system.
             while (true) {
                 reg_ah=int16_poll_function;
+                wait.Set(true,true);
                 if (IS_PC98_ARCH)
                     INT16_Handler_Wrap();
                 else
@@ -1293,6 +1308,7 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
         }
 
 		reg_ah=int16_read_function;
+		wait.Set(true,false);
 
         /* FIXME: PC-98 emulation should eventually use CONIO emulation that
          *        better emulates the actual platform. The purpose of this
@@ -1302,6 +1318,8 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
             INT16_Handler_Wrap();
         else
             CALLBACK_RunRealInt(0x16);
+
+		wait.Set(false,false);
 
         /* hack for DOSKEY emulation */
         last_int16_code = reg_ax;
@@ -2219,6 +2237,47 @@ bool device_CON::Close() {
 }
 
 extern bool dos_con_use_int16_to_detect_input;
+
+/* The next character that Read() would return, without taking it. False if there is none. */
+bool device_CON::PeekKey(uint8_t &chr) {
+	const uint16_t saved_ax = reg_ax;
+	bool avail = false;
+
+	if (IS_PC98_ARCH) GetInformation(); /* turns keys without a character into the string they type */
+
+	if (readcache) {
+		chr = readcache;
+		return true;
+	}
+	if (dev_con_pos < dev_con_max) {
+		chr = (uint8_t)dev_con_readbuf[dev_con_pos];
+		return true;
+	}
+
+	reg_ah = (IS_EGAVGA_ARCH)?0x11:0x1;
+	if (IS_PC98_ARCH)
+		INT16_Handler_Wrap();
+	else
+		CALLBACK_RunRealInt(0x16);
+
+	if (!GETFLAG(ZF)) {
+		avail = true;
+		if (reg_ax == 0) chr = 0x03; /* CTRL+BREAK */
+		else if (reg_al == 0 || (reg_al == 0xE0 && reg_ah != 0 && reg_ah != 0xF0 && reg_ah != 0xF1)) {
+			chr = 0; /* extended key, the scan code follows */
+			for (const auto &key : key_map)
+				if (reg_al == 0 && key.src == reg_ah << 8) { chr = (uint8_t)key.dst; break; }
+		}
+		else {
+			chr = reg_al;
+			for (const auto &key : key_map)
+				if (key.src == chr) chr = (uint8_t)key.dst;
+		}
+	}
+
+	reg_ax = saved_ax;
+	return avail;
+}
 
 uint16_t device_CON::GetInformation(void) {
     static constexpr auto deviceWord = DeviceInfoFlags::Device | DeviceInfoFlags::Special | DeviceInfoFlags::StdIn |

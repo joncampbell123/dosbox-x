@@ -1,12 +1,33 @@
-===========
-|Changelog|
-===========
+xBRZ 1.9-dosbox-x [2026-12-20]
+------------------------------
+xBRZ 1.9 customized: retargeted back to DOSBox-X C++14 compiler requirements
+
+
+xBRZ 1.9 [2026-01-24]
+---------------------
+Reuse input kernels without reinterpret cast
+Round fractional color values
+Adjusted steep direction threshold
+Faster xBRZ tools
+
+
+xBRZ 1.8 [2019-11-28]
+---------------------
+Consider ARGB outside area as transparent
+Fixed ARGB scaling issue on image borders
+
+
+xBRZ 1.7 [2019-07-04]
+---------------------
+Fixed asymmetric color distance
+New parameter: "Center direction bias"
+
 
 xBRZ 1.6 [2018-02-27]
 ---------------------
 Added bilinear scaling
-Updated license info
 Option to skip color buffer creation
+Updated license info
 
 
 xBRZ 1.5 [2017-08-07]

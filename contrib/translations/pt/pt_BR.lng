@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:Portuguese (Brazil)
 :DOSBOX-X:CODEPAGE:860
-:DOSBOX-X:VERSION:2026.12.01
+:DOSBOX-X:VERSION:2027.01.01
 :DOSBOX-X:REMARK:
 :AUTOEXEC_CONFIGFILE_HELP
 As linhas nesta seção serão sempre executadas ao se iniciar o DOSBox-X.
@@ -1761,7 +1761,7 @@ Você também pode realizar várias tarefas através da [33mbarra de menu[37m.
 [32mEx[37m: Teste a opção [33mFonte TrueType[37m ou [33mOpenGL pixel perfeito[37m         
 .
 :SHELL_STARTUP_TEXT2_PC98
-Abra a [33m"Ferramenta de configuração"[37m com [31mhost+C[37m. A tecla HOST é [32mF11[37m
+Abra a [33m"Ferramenta de configuração"[37m com [31mhost+C[37m. A tecla HOST é [32m{host}[37m
 Ative o [33m"Editor de mapeamento"[37m para atribuir teclas, com [31mhost+M[37m.  
 Para alternar entre tela cheia ou modo janela, use [31mhost+F[37m.        
 Para ajustar a velocidade da CPU, use [31mhost+Mais[37m ou [31mhost+Menos[37m.    
@@ -1788,9 +1788,9 @@ Você também pode realizar várias tarefas através da [33mbarra de menu[37m.
 [36mAlguns atalhos úteis já predeterminados:                                    [37m
 .
 :SHELL_STARTUP_TEXT2
-- alterne entre modo janela e tela cheia com a combinação [31mF11[37m+[31mF[37m          [37m   
-- use a [33mFerramenta de configuração[37m [31mF11[37m+[31mC[37m[37m, e [33mEditor de mapeamento[37m com [31mF11[37m+[31mM[37m  [37m
-- aumente ou diminua a velocidade da emulação com [31mF11[37m+[31mMais[37m[37m ou [31mF11[37m+[31mMenos[37m     [37m
+- alterne entre modo janela e tela cheia com a combinação [31m{host}[37m+[31mF[37m          [37m   
+- use a [33mFerramenta de configuração[37m [31m{host}[37m+[31mC[37m[37m, e [33mEditor de mapeamento[37m com [31m{host}[37m+[31mM[37m  [37m
+- aumente ou diminua a velocidade da emulação com [31m{host}[37m+[31mMais[37m[37m ou [31m{host}[37m+[31mMenos[37m     [37m
 .
 :SHELL_STARTUP_DOSV
 [32mModo DOS/V[37m ativado. Teste também [32mTTF modo CJK [37m para emulação DOS convencional.
@@ -3895,11 +3895,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3941,8 +3943,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)

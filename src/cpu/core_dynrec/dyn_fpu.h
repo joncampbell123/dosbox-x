@@ -99,7 +99,7 @@ static void dyn_eatree() {
 
 
 static void dyn_fpu_esc0(){
-	dyn_get_modrm(); 
+	dyn_fpu_get_modrm(0);
 	if (decode.modrm.mod == 3) { 
 		dyn_fpu_top();
 		switch (decode.modrm.reg){
@@ -133,7 +133,8 @@ static void dyn_fpu_esc0(){
 		}
 	} else { 
 		dyn_fill_ea(FC_ADDR);
-		gen_call_function_R(FPU_FLD_F32_EA,FC_ADDR); 
+		dyn_fpu_ea_limit_check(0);
+		{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_F32_EA_V,FC_OP1); } 
 		gen_mov_word_to_reg(FC_OP1,(void*)(&FPUSW),true);
 		gen_shr_imm(FC_OP1,11); /* stack top is 3-bit value starting at bit 11 */
 		gen_and_imm(FC_OP1,7);
@@ -143,7 +144,7 @@ static void dyn_fpu_esc0(){
 
 
 static void dyn_fpu_esc1(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(1);
 	if (decode.modrm.mod == 3) {
 		switch (decode.modrm.reg){
 		case 0x00: /* FLD STi */
@@ -286,36 +287,43 @@ static void dyn_fpu_esc1(){
 	} else {
 		switch(decode.modrm.reg){
 		case 0x00: /* FLD float*/
-			dyn_fill_ea(FC_OP1);
-			gen_call_function_R(FPU_FLD_F32,FC_OP1);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(1);
+			{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_F32_V,FC_OP1); }
 			break;
 		case 0x01: /* UNKNOWN */
 			LOG(LOG_FPU,LOG_WARN)("ESC EA 1:Unhandled group %d subfunction %d",(unsigned int)decode.modrm.reg,(unsigned int)decode.modrm.rm);
 			break;
 		case 0x02: /* FST float*/
 			dyn_fill_ea(FC_ADDR);
-			gen_call_function_R(FPU_FST_F32,FC_ADDR);
+			dyn_fpu_ea_limit_check(1);
+			{ gen_call_function_R(dyn_pf(FPU_FST_F32),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x03: /* FSTP float*/
 			dyn_fill_ea(FC_ADDR);
-			gen_call_function_R(FPU_FST_F32,FC_ADDR);
+			dyn_fpu_ea_limit_check(1);
+			{ gen_call_function_R(dyn_pf(FPU_FST_F32),FC_ADDR); dyn_check_pagefault(); }
 			gen_call_function_raw(FPU_FPOP);
 			break;
 		case 0x04: /* FLDENV */
 			dyn_fill_ea(FC_ADDR);
-			gen_call_function_RI(FPU_FLDENV, FC_ADDR, !decode.big_op);
+			dyn_fpu_ea_limit_check(1);
+			{ gen_call_function_RI(dyn_pf(FPU_FLDENV), FC_ADDR, !decode.big_op); dyn_check_pagefault(); }
 			break;
 		case 0x05: /* FLDCW */
 			dyn_fill_ea(FC_ADDR);
-			gen_call_function_R(FPU_FLDCW,FC_ADDR);
+			dyn_fpu_ea_limit_check(1);
+			{ gen_call_function_R(dyn_pf(FPU_FLDCW),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x06: /* FSTENV */
 			dyn_fill_ea(FC_ADDR);
-			gen_call_function_RI(FPU_FSTENV, FC_ADDR, !decode.big_op);
+			dyn_fpu_ea_limit_check(1);
+			{ gen_call_function_RI(dyn_pf(FPU_FSTENV), FC_ADDR, !decode.big_op); dyn_check_pagefault(); }
 			break;
 		case 0x07:  /* FNSTCW*/
 			dyn_fill_ea(FC_ADDR);
-			gen_call_function_R(FPU_FNSTCW,FC_ADDR);
+			dyn_fpu_ea_limit_check(1);
+			{ gen_call_function_R(dyn_pf(FPU_FNSTCW),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		default:
 			LOG(LOG_FPU,LOG_WARN)("ESC EA 1:Unhandled group %d subfunction %d",(unsigned int)decode.modrm.reg,(unsigned int)decode.modrm.rm);
@@ -325,7 +333,7 @@ static void dyn_fpu_esc1(){
 }
 
 static void dyn_fpu_esc2(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(2);
 	if (decode.modrm.mod == 3) {
 		switch(decode.modrm.reg){
 		case 0x00: /* FCMOVB STi */
@@ -369,7 +377,8 @@ static void dyn_fpu_esc2(){
 		}
 	} else {
 		dyn_fill_ea(FC_ADDR);
-		gen_call_function_R(FPU_FLD_I32_EA,FC_ADDR); 
+		dyn_fpu_ea_limit_check(2);
+		{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_I32_EA_V,FC_OP1); } 
 		gen_mov_word_to_reg(FC_OP1,(void*)(&FPUSW),true);
 		gen_shr_imm(FC_OP1,11); /* stack top is 3-bit value starting at bit 11 */
 		gen_and_imm(FC_OP1,7);
@@ -378,7 +387,7 @@ static void dyn_fpu_esc2(){
 }
 
 static void dyn_fpu_esc3(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(3);
 	if (decode.modrm.mod == 3) {
 		switch (decode.modrm.reg) {
 		case 0x00: /* FCMOVNB STi */
@@ -432,36 +441,42 @@ static void dyn_fpu_esc3(){
 	} else {
 		switch(decode.modrm.reg){
 		case 0x00:	/* FILD */
-			dyn_fill_ea(FC_OP1); 
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(3);
 			gen_mov_word_to_reg(FC_OP2,(void*)(&FPUSW),true);
 			gen_shr_imm(FC_OP2,11); /* stack top is 3-bit value starting at bit 11 */
 			gen_and_imm(FC_OP2,7);
-			gen_call_function_R(FPU_FLD_I32,FC_OP1);
+			{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_I32_V,FC_OP1); }
 			break;
 		case 0x01:	/* FISTTP */
-			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
-				dyn_fill_ea(FC_ADDR);
-				gen_call_function_R(FPU_FISTTP_I32,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			if (CPU_HasFISTTP()) {
+				dyn_fpu_ea_limit_check(3);
+				{ gen_call_function_R(dyn_pf(FPU_FISTTP_I32),FC_ADDR); dyn_check_pagefault(); }
 			} else {
 				FPU_LOG_WARN(3,true,decode.modrm.reg,decode.modrm.rm);
 			}
 			break;
 		case 0x02:	/* FIST */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_I32,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(3);
+			{ gen_call_function_R(dyn_pf(FPU_FST_I32),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x03:	/* FISTP */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_I32,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(3);
+			{ gen_call_function_R(dyn_pf(FPU_FST_I32),FC_ADDR); dyn_check_pagefault(); }
 			gen_call_function_raw(FPU_FPOP);
 			break;
 		case 0x05:	/* FLD 80 Bits Real */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FLD_F80,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(3);
+			{ gen_call_function_R(dyn_pf(FPU_FLD_F80),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x07:	/* FSTP 80 Bits Real */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_F80,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(3);
+			{ gen_call_function_R(dyn_pf(FPU_FST_F80),FC_ADDR); dyn_check_pagefault(); }
 			gen_call_function_raw(FPU_FPOP);
 			break;
 		default:
@@ -471,7 +486,7 @@ static void dyn_fpu_esc3(){
 }
 
 static void dyn_fpu_esc4(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(4);
 	if (decode.modrm.mod == 3) {
 		switch(decode.modrm.reg){
 		case 0x00:	/* FADD STi,ST*/
@@ -512,7 +527,8 @@ static void dyn_fpu_esc4(){
 		}
 	} else { 
 		dyn_fill_ea(FC_ADDR);
-		gen_call_function_R(FPU_FLD_F64_EA,FC_ADDR); 
+		dyn_fpu_ea_limit_check(4);
+		{ gen_call_function_R(dyn_pf(FPU_FLD_F64_EA),FC_ADDR); dyn_check_pagefault(); } 
 		gen_mov_word_to_reg(FC_OP1,(void*)(&FPUSW),true);
 		gen_shr_imm(FC_OP1,11); /* stack top is 3-bit value starting at bit 11 */
 		gen_and_imm(FC_OP1,7);
@@ -521,7 +537,7 @@ static void dyn_fpu_esc4(){
 }
 
 static void dyn_fpu_esc5(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(5);
 	if (decode.modrm.mod == 3) {
 		dyn_fpu_top();
 		switch(decode.modrm.reg){
@@ -552,38 +568,45 @@ static void dyn_fpu_esc5(){
 	} else {
 		switch(decode.modrm.reg){
 		case 0x00:  /* FLD double real*/
-			dyn_fill_ea(FC_OP1); 
-			gen_call_function_R(FPU_FLD_F64,FC_OP1);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(5);
+			{ gen_call_function_R(dyn_pf(FPU_FLD_F64),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x01:  /* FISTTP longint*/
-			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
-				dyn_fill_ea(FC_ADDR);
-				gen_call_function_R(FPU_FISTTP_I64,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			if (CPU_HasFISTTP()) {
+				dyn_fpu_ea_limit_check(5);
+				{ gen_call_function_R(dyn_pf(FPU_FISTTP_I64),FC_ADDR); dyn_check_pagefault(); }
 			} else {
 				FPU_LOG_WARN(5,true,decode.modrm.reg,decode.modrm.rm);
 			}
 			break;
 		case 0x02:   /* FST double real*/
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_F64,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(5);
+			{ gen_call_function_R(dyn_pf(FPU_FST_F64),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x03:	/* FSTP double real*/
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_F64,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(5);
+			{ gen_call_function_R(dyn_pf(FPU_FST_F64),FC_ADDR); dyn_check_pagefault(); }
 			gen_call_function_raw(FPU_FPOP);
 			break;
 		case 0x04:	/* FRSTOR */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_RI(FPU_FRSTOR, FC_ADDR, !decode.big_op);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(5);
+			{ gen_call_function_RI(dyn_pf(FPU_FRSTOR), FC_ADDR, !decode.big_op); dyn_check_pagefault(); }
 			break;
 		case 0x06:	/* FSAVE */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_RI(FPU_FSAVE, FC_ADDR, !decode.big_op);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(5);
+			{ gen_call_function_RI(dyn_pf(FPU_FSAVE), FC_ADDR, !decode.big_op); dyn_check_pagefault(); }
 			break;
 		case 0x07:   /*FNSTSW */
-			dyn_fill_ea(FC_OP1); 
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(5);
 			gen_mov_word_to_reg(FC_OP2,(void*)(&fpu.sw),false);
-			gen_call_function_RR(mem_writew,FC_OP1,FC_OP2);
+			gen_call_function_RR(mem_writew,FC_ADDR,FC_OP2);
 			break;
 		default:
 			LOG(LOG_FPU,LOG_WARN)("ESC 5 EA:Unhandled group %d subfunction %d",(unsigned int)decode.modrm.reg,(unsigned int)decode.modrm.rm);
@@ -592,7 +615,7 @@ static void dyn_fpu_esc5(){
 }
 
 static void dyn_fpu_esc6(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(6);
 	if (decode.modrm.mod == 3) {
 		switch(decode.modrm.reg){
 		case 0x00:	/*FADDP STi,ST*/
@@ -644,7 +667,8 @@ static void dyn_fpu_esc6(){
 		gen_call_function_raw(FPU_FPOP);		
 	} else {
 		dyn_fill_ea(FC_ADDR);
-		gen_call_function_R(FPU_FLD_I16_EA,FC_ADDR); 
+		dyn_fpu_ea_limit_check(6);
+		{ dyn_read_word(FC_ADDR,FC_OP1,false); gen_call_function_R(FPU_FLD_I16_EA_V,FC_OP1); } 
 		gen_mov_word_to_reg(FC_OP1,(void*)(&FPUSW),true);
 		gen_shr_imm(FC_OP1,11); /* stack top is 3-bit value starting at bit 11 */
 		gen_and_imm(FC_OP1,7);
@@ -653,7 +677,7 @@ static void dyn_fpu_esc6(){
 }
 
 static void dyn_fpu_esc7(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(7);
 	if (decode.modrm.mod == 3) {
 		switch (decode.modrm.reg){
 		case 0x00: /* FFREEP STi */
@@ -699,42 +723,50 @@ static void dyn_fpu_esc7(){
 	} else {
 		switch(decode.modrm.reg){
 		case 0x00:  /* FILD int16_t */
-			dyn_fill_ea(FC_OP1); 
-			gen_call_function_R(FPU_FLD_I16,FC_OP1);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(7);
+			{ dyn_read_word(FC_ADDR,FC_OP1,false); gen_call_function_R(FPU_FLD_I16_V,FC_OP1); }
 			break;
 		case 0x01:
-			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
-				dyn_fill_ea(FC_ADDR);
-				gen_call_function_R(FPU_FISTTP_I16,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			if (CPU_HasFISTTP()) {
+				dyn_fpu_ea_limit_check(7);
+				{ gen_call_function_R(dyn_pf(FPU_FISTTP_I16),FC_ADDR); dyn_check_pagefault(); }
 			} else {
 				FPU_LOG_WARN(7,true,decode.modrm.reg,decode.modrm.rm);
 			}
 			break;
 		case 0x02:   /* FIST int16_t */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_I16,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(7);
+			{ gen_call_function_R(dyn_pf(FPU_FST_I16),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x03:	/* FISTP int16_t */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_I16,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(7);
+			{ gen_call_function_R(dyn_pf(FPU_FST_I16),FC_ADDR); dyn_check_pagefault(); }
 			gen_call_function_raw(FPU_FPOP);
 			break;
 		case 0x04:   /* FBLD packed BCD */
-			dyn_fill_ea(FC_OP1);
-			gen_call_function_R(FPU_FBLD,FC_OP1);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(7);
+			{ gen_call_function_R(dyn_pf(FPU_FBLD),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x05:  /* FILD int64_t */
-			dyn_fill_ea(FC_OP1);
-			gen_call_function_R(FPU_FLD_I64,FC_OP1);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(7);
+			{ gen_call_function_R(dyn_pf(FPU_FLD_I64),FC_ADDR); dyn_check_pagefault(); }
 			break;
 		case 0x06:	/* FBSTP packed BCD */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FBST,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(7);
+			{ gen_call_function_R(dyn_pf(FPU_FBST),FC_ADDR); dyn_check_pagefault(); }
 			gen_call_function_raw(FPU_FPOP);
 			break;
 		case 0x07:  /* FISTP int64_t */
-			dyn_fill_ea(FC_ADDR); 
-			gen_call_function_R(FPU_FST_I64,FC_ADDR);
+			dyn_fill_ea(FC_ADDR);
+			dyn_fpu_ea_limit_check(7);
+			{ gen_call_function_R(dyn_pf(FPU_FST_I64),FC_ADDR); dyn_check_pagefault(); }
 			gen_call_function_raw(FPU_FPOP);
 			break;
 		default:

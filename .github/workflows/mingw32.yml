@@ -201,6 +201,7 @@ jobs:
           rm -rf mingw32
           mkdir mingw32
           7z x $top/build-scripts/mingw/lowend-bin/i686-7.3.0-release-posix-dwarf-rt_v5-rev0+nasm.7z -o${MSYSTEM_PREFIX}
+          $top/build-scripts/mingw/large-address-aware.sh "${MSYSTEM_PREFIX}"
           find "${MSYSTEM_PREFIX}" -type f -iname "*.exe" -exec chmod +x {} \;
       - name: Build MinGW32 SDL1
         run: |

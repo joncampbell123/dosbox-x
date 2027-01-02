@@ -171,6 +171,7 @@ int dos_sda_size = 0;
 int dos_clipboard_device_access;
 const char *dos_clipboard_device_name;
 const char dos_clipboard_device_default[]="CLIP$";
+bool dos_clock_device = true;
 
 int maxfcb=100;
 int maxdrive=1;
@@ -623,9 +624,7 @@ void diskio_delay(Bits value/*bytes*/, int type = -1) {
          * performing disk I/O */
         CPU_STI();
 
-        do {
-            CALLBACK_IdleUntil(endtime);
-        } while (PIC_FullIndex() < endtime);
+        while (CALLBACK_IdleUntil(endtime));
     }
 }
 
@@ -1294,7 +1293,538 @@ static bool DOS_PathRefused(char * path,uint8_t ah,uint8_t al) {
     return !uselfn && DOS_PathFail(DOS_PathCallError(path,ah,al));
 }
 
+/* INT 21h AH=2Ah, Get System Date */
+static void DOS_GetSystemDate(void) {
+    // use BIOS to get system date
+    if (IS_PC98_ARCH) {
+        CPU_Push16(reg_ax);
+        CPU_Push16(reg_bx);
+        CPU_Push16(SegValue(es));
+        reg_sp -= 6;
+
+        reg_ah = 0;     // get time
+        reg_bx = reg_sp;
+        SegSet16(es,SegValue(ss));
+        CALLBACK_RunRealInt(0x1c);
+
+        uint32_t memaddr = ((uint32_t)SegValue(es) << 4u) + reg_bx;
+
+        reg_sp += 6;
+        SegSet16(es,CPU_Pop16());
+        reg_bx = CPU_Pop16();
+        reg_ax = CPU_Pop16();
+
+        reg_cx = 1900u + BCD2BIN(mem_readb(memaddr+0u));                  // year
+        if (reg_cx < 1980u) reg_cx += 100u;
+        reg_dh = BCD2BIN((unsigned int)mem_readb(memaddr+1) >> 4u);
+        reg_dl = BCD2BIN(mem_readb(memaddr+2));
+        reg_al = BCD2BIN(mem_readb(memaddr+1) & 0xFu);
+
+        dos.date.year=reg_cx;
+        dos.date.month=reg_dh;
+        dos.date.day=reg_dl;
+    }
+    else {
+        // Real hardware testing: DOS appears to read the CMOS once at startup and then the date
+        // is stored and counted internally. It does not read via INT 1Ah. This means it is possible
+        // for DOS and the BIOS 1Ah/CMOS to have totally different time and date!
+        reg_cx = dos.date.year;
+        reg_dh = dos.date.month;
+        reg_dl = dos.date.day;
+
+        // calculate day of week (we could of course read it from CMOS, but never mind)
+        /* Use Zeller's congruence */
+        uint16_t year = reg_cx, month = reg_dh, day = reg_dl;
+        int8_t weekday;
+        if(month <= 2) {
+            year--;
+            month += 12;
+        }
+        weekday = (year + year / 4u  - year / 100u + year / 400u + (13u * month + 8u) / 5u + day) % 7;
+        reg_al = weekday < 0 ? weekday + 7 : weekday;
+        /* Sunday=0, Monday=1, ... */
+    }
+}
+
+/* PC-98: the date and time are in the calendar of the BIOS, and only together */
+static void DOS_SetCalendarPC98(const unsigned int year,const unsigned int month,const unsigned int day,
+    const unsigned int hour,const unsigned int minute,const unsigned int second) {
+    static const uint8_t before[12] = {0,3,2,5,0,3,5,1,4,6,2,4};
+    const unsigned int y = (month < 3u) ? (year - 1u) : year;
+    const unsigned int weekday = (y + y/4u - y/100u + y/400u + before[month-1u] + day) % 7u;    /* Sunday=0 */
+    const uint8_t bios[6] = {
+        (uint8_t)BIN2BCD(year % 100u),(uint8_t)((month << 4u) + weekday),(uint8_t)BIN2BCD(day),
+        (uint8_t)BIN2BCD(hour),(uint8_t)BIN2BCD(minute),(uint8_t)BIN2BCD(second) };
+    const uint16_t ax = reg_ax,bx = reg_bx,oldes = SegValue(es);
+
+    reg_sp -= 6;
+    MEM_BlockWrite(SegPhys(ss) + reg_sp,bios,6);
+    reg_ah = 1;     // set time
+    reg_bx = reg_sp;
+    SegSet16(es,SegValue(ss));
+    CALLBACK_RunRealInt(0x1c);
+    reg_sp += 6;
+    SegSet16(es,oldes);
+    reg_bx = bx;
+    reg_ax = ax;
+}
+
+static void DOS_GetSystemTime(void);
+
+/* INT 21h AH=2Bh, Set System Date */
+static void DOS_SetSystemDate(void) {
+#if !defined(OSFREE)
+    {
+        // unfortunately, BIOS does not return whether succeeded
+        // or not, so do a sanity check first
+
+        int maxday[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; /* cannot be const, see maxday[1]++ increment below! */
+
+        if (reg_cx % 4 == 0 && (reg_cx % 100 != 0 || reg_cx % 400 == 0))
+            maxday[1]++;
+
+        if (reg_cx < 1980 || reg_cx > 9999 || reg_dh < 1 || reg_dh > 12 || reg_dl < 1 || reg_dl > maxday[reg_dh - 1])
+        {
+            reg_al = 0xff;              // error!
+            return;                      // done
+        }
+
+        if (IS_PC98_ARCH) {
+            const uint16_t cx = reg_cx,dx = reg_dx;
+            DOS_GetSystemTime();
+            const uint8_t hour = reg_ch,minute = reg_cl,second = reg_dh;
+            reg_cx = cx;
+            reg_dx = dx;
+            DOS_SetCalendarPC98(reg_cx,reg_dh,reg_dl,hour,minute,second);
+        }
+        else {
+            uint16_t cx = reg_cx;
+
+            CPU_Push16(reg_ax);
+            CPU_Push16(reg_cx);
+            CPU_Push16(reg_dx);
+
+            reg_ah = 5;
+            reg_ch = BIN2BCD(cx / 100);     // century
+            reg_cl = BIN2BCD(cx % 100);     // year
+            reg_dh = BIN2BCD(reg_dh);       // month
+            reg_dl = BIN2BCD(reg_dl);       // day
+
+            CALLBACK_RunRealInt(0x1a);
+
+            reg_dx = CPU_Pop16();
+            reg_cx = CPU_Pop16();
+            reg_ax = CPU_Pop16();
+
+            reg_al = 0;                     // OK
+        }
+    }
+    dos.date.year=reg_cx;
+    dos.date.month=reg_dh;
+    dos.date.day=reg_dl;
+    reg_al=0;
+    if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
+#endif
+}
+
+/* INT 21h AH=2Ch, Get System Time */
+static void DOS_GetSystemTime(void) {
+    // use BIOS to get RTC time
+    if (IS_PC98_ARCH) {
+        CPU_Push16(reg_ax);
+        CPU_Push16(reg_bx);
+        CPU_Push16(SegValue(es));
+        reg_sp -= 6;
+
+        reg_ah = 0;     // get time
+        reg_bx = reg_sp;
+        SegSet16(es,SegValue(ss));
+        CALLBACK_RunRealInt(0x1c);
+
+        uint32_t memaddr = ((PhysPt)SegValue(es) << 4u) + reg_bx;
+
+        reg_sp += 6;
+        SegSet16(es,CPU_Pop16());
+        reg_bx = CPU_Pop16();
+        reg_ax = CPU_Pop16();
+
+        reg_ch = BCD2BIN(mem_readb(memaddr+3));     // hours
+        reg_cl = BCD2BIN(mem_readb(memaddr+4));     // minutes
+        reg_dh = BCD2BIN(mem_readb(memaddr+5));     // seconds
+
+        reg_dl = 0;
+    }
+    else {
+        // It turns out according to real hardware, that DOS reads the date and time once on startup
+        // and then relies on the BIOS_TIMER counter after that for time, and caches the date. So
+        // the code prior to the April 2023 change was correct after all.
+        reg_ax=0; // get time
+        CALLBACK_RunRealInt(0x1a);
+        if(reg_al) DOS_AddDays(reg_al);
+        reg_ah=0x2c;
+
+        Bitu ticks=((Bitu)reg_cx<<16)|reg_dx;
+        Bitu time=(Bitu)((100.0/((double)PIT_TICK_RATE/65536.0)) * (double)ticks);
+
+        reg_dl=(uint8_t)((Bitu)time % 100); // 1/100 seconds
+        time/=100;
+        reg_dh=(uint8_t)((Bitu)time % 60); // seconds
+        time/=60;
+        reg_cl=(uint8_t)((Bitu)time % 60); // minutes
+        time/=60;
+        reg_ch=(uint8_t)((Bitu)time % 24); // hours
+    }
+}
+
+/* INT 21h AH=2Dh, Set System Time */
+static void DOS_SetSystemTime(void) {
+#if !defined(OSFREE)
+    {
+        // unfortunately, BIOS does not return whether succeeded
+        // or not, so do a sanity check first
+        if (reg_ch > 23 || reg_cl > 59 || reg_dh > 59 || reg_dl > 99)
+        {
+            reg_al = 0xff;      // error!
+            return;              // done
+        }
+
+        if (IS_PC98_ARCH) {
+            const uint16_t cx = reg_cx,dx = reg_dx;
+            DOS_GetSystemDate();
+            const uint16_t year = reg_cx;
+            const uint8_t month = reg_dh,day = reg_dl;
+            reg_cx = cx;
+            reg_dx = dx;
+            DOS_SetCalendarPC98(year,month,day,reg_ch,reg_cl,reg_dh);
+            reg_al = 0;                     // OK
+        }
+        else {
+            // timer ticks every 55ms
+            const uint32_t csec = (((((reg_ch * 60u) + reg_cl) * 60u + reg_dh) * 100u) + reg_dl);
+            const uint32_t ticks = (uint32_t)((double)csec * ((double)PIT_TICK_RATE/6553600.0));
+
+            CPU_Push16(reg_ax);
+            CPU_Push16(reg_cx);
+            CPU_Push16(reg_dx);
+
+            // use BIOS to set RTC time
+            reg_ah = 3;     // set RTC time
+            reg_ch = BIN2BCD(reg_ch);       // hours
+            reg_cl = BIN2BCD(reg_cl);       // minutes
+            reg_dh = BIN2BCD(reg_dh);       // seconds
+            reg_dl = 0;                     // no DST
+
+            CALLBACK_RunRealInt(0x1a);
+
+            // use BIOS to update clock ticks to sync time
+            // could set directly, but setting is safer to do via dedicated call (at least in theory)
+            reg_ah = 1;     // set system time
+            reg_cx = (uint16_t)(ticks >> 16);
+            reg_dx = (uint16_t)(ticks & 0xffff);
+
+            CALLBACK_RunRealInt(0x1a);
+
+            reg_dx = CPU_Pop16();
+            reg_cx = CPU_Pop16();
+            reg_ax = CPU_Pop16();
+
+            reg_al = 0;                     // OK
+        }
+    }
+    if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
+#endif
+}
+
+/* The record of the CLOCK$ device: days since 1980-01-01 (word), minutes, hours, 1/100 seconds, seconds.
+ * It goes through the same code as the date and time functions of INT 21h, and changes no registers. */
+struct DOS_ClockRegs {
+    const uint32_t eax=reg_eax,ebx=reg_ebx,ecx=reg_ecx,edx=reg_edx;
+    ~DOS_ClockRegs() { reg_eax=eax; reg_ebx=ebx; reg_ecx=ecx; reg_edx=edx; }
+};
+
+static unsigned int DOS_ClockYearDays(const unsigned int year) {
+    return (year % 4u == 0 && (year % 100u != 0 || year % 400u == 0)) ? 366u : 365u;
+}
+
+static unsigned int DOS_ClockMonthDays(const unsigned int year,const unsigned int month) {
+    return (month == 2 && DOS_ClockYearDays(year) == 366u) ? 29u : GetMonthDays((uint8_t)month);
+}
+
+void DOS_ReadClock(uint8_t (&record)[6]) {
+    const DOS_ClockRegs keep;
+
+    /* time first: after midnight it advances the date */
+    DOS_GetSystemTime();
+    record[2] = reg_cl;
+    record[3] = reg_ch;
+    record[4] = reg_dl;
+    record[5] = reg_dh;
+
+    DOS_GetSystemDate();
+    unsigned int days = reg_dl - 1u;
+    for (unsigned int m=1;m < reg_dh;m++) days += DOS_ClockMonthDays(reg_cx,m);
+    for (unsigned int y=1980;y < reg_cx;y++) days += DOS_ClockYearDays(y);
+    record[0] = (uint8_t)days;
+    record[1] = (uint8_t)(days >> 8u);
+}
+
+bool DOS_WriteClock(const uint8_t (&record)[6]) {
+    const DOS_ClockRegs keep;
+    const unsigned int all = record[0] + (record[1] << 8u);
+    unsigned int days = all,year = 1980,month = 1;
+
+    if (record[2] > 59 || record[3] > 23 || record[4] > 99 || record[5] > 59) return false;
+    while (days >= DOS_ClockYearDays(year)) days -= DOS_ClockYearDays(year++);
+    while (days >= DOS_ClockMonthDays(year,month)) days -= DOS_ClockMonthDays(year,month++);
+
+    if (IS_PC98_ARCH) {
+        DOS_SetCalendarPC98(year,month,days + 1u,record[3],record[2],record[5]);
+        return true;
+    }
+
+    reg_cx = (uint16_t)year;
+    reg_dh = (uint8_t)month;
+    reg_dl = (uint8_t)(days + 1u);
+    DOS_SetSystemDate();
+    if (reg_al != 0) return false;
+    reg_ch = record[3];
+    reg_cl = record[2];
+    reg_dh = record[5];
+    reg_dl = record[4];
+    DOS_SetSystemTime();
+    return reg_al == 0;
+}
+
+/* The registers a program's INT 21h was called with, if it can read from CON, see DOS_InputCallWaits() */
+static struct {
+    bool valid;
+    bool line;      /* in the loop of AH=0Ah, input_line is up to date */
+    bool query;
+    uint8_t ah;
+    CPU_Regs regs;
+    Segments segs;
+    bool pmode;
+} input_call = {};
+static Bitu DOS_21Callback = 0;
+
+/* INT 21h AH=0Ah: the line so far, whose text is in the program's buffer */
+struct InputLine {
+    std::array<uint8_t, 256> tab_width; /* the columns that each TAB takes */
+    std::array<uint8_t, 256> tmpl;      /* PC-98: the template, its length and position */
+    uint32_t tlen, tpos;
+    uint8_t read;
+    bool insert;                        /* PC-98: INS mode */
+    bool esc;                           /* PC-98: ESC was typed, the rest of the template command comes */
+    uint8_t cmd;                        /* PC-98: ESC T or ESC W was, the character comes */
+};
+static InputLine input_line = {};
+
+/* From a save state: how far the input call was that the program does again now */
+struct InputResume {
+    uint8_t ah = 0;                     /* 0 if there is none */
+    bool has_line = false;
+    InputLine line = {};                /* AH=0Ah */
+    std::vector<uint8_t> con;           /* AH=3Fh */
+};
+static InputResume input_resume;
+
+/* From a save state: calls of a program that nothing on the host's stack continues, see DOS_NestedCallRestarts() */
+struct LostCall {
+    CPU_Regs regs = {};
+    Segments segs = {};
+    bool key = false;                   /* it returns with a key from INT 16h */
+    InputResume resume;
+};
+static std::vector<LostCall> lost_calls;
+
+void DOS_ForgetInputLine(void) {
+    input_resume.ah = 0;
+    input_resume.has_line = false;
+    input_resume.con.clear();
+}
+
+bool DOS_ResumeConRead(uint8_t *data,uint16_t size,uint16_t &count) {
+    if (input_resume.ah != 0x3f || DOSBOX_InNestedCall()) return false;
+    const std::vector<uint8_t> con = input_resume.con;
+    DOS_ForgetInputLine();
+    if (con.empty() || con.size() >= size) return false;
+    memcpy(data,con.data(),con.size());
+    count = (uint16_t)con.size();
+    return true;
+}
+Bitu FillFlags(void);
+
+/* the callback instruction before CS:IP is that of INT 21h, not that of another entry into DOS_21Handler() */
+static bool DOS_CalledByInt21(void) {
+    const Bitu len = CALLBACK_InstrLength();
+    if (reg_eip < len) return false;
+    const PhysPt at = SegPhys(cs) + reg_eip - 4u;
+    return mem_readb(at) == 0xFE && mem_readb(at+1u) == 0x38 && mem_readw(at+2u) == DOS_21Callback;
+}
+
+class InputCall {
+public:
+    InputCall() : mine(!input_call.valid && !DOSBOX_InNestedCall() && (reg_ah == 0x01 || reg_ah == 0x07 || reg_ah == 0x08 ||
+        reg_ah == 0x0a || reg_ah == 0x0c || reg_ah == 0x3f || IsQuery()) && DOS_CalledByInt21()) {
+        if (!mine) return;
+        if (input_resume.ah != reg_ah) DOS_ForgetInputLine();
+        input_call.query = IsQuery();
+        FillFlags();
+        input_call.ah = reg_ah;
+        input_call.line = false;
+        input_call.regs = cpu_regs;
+        input_call.regs.ip.dword[DW_INDEX] -= (uint32_t)CALLBACK_InstrLength();
+        input_call.segs = Segs;
+        input_call.pmode = cpu.pmode;
+        input_call.valid = true;
+    }
+    ~InputCall() { if (mine) input_call.valid = false; }
+private:
+    /* these can be done again at any time */
+    static bool IsQuery(void) { return reg_ah == 0x0b || reg_ah == 0x2a || reg_ah == 0x2c || (reg_ah == 0x06 && reg_dl == 0xff); }
+    const bool mine;
+};
+
+bool DOS_NestedCallRestarts(void) {
+    if (!input_call.valid || dos_kernel_disabled || DOSBOX_NestedCalls() != 1) return false;
+    return input_call.query || (dos_con_wait.active && (dos_con_wait.count == 0 || input_call.ah == 0x3f));
+}
+
+/* At the end of a call that DOSBox-X ran when the state was saved */
+bool DOS_FinishLostCall(void) {
+    void INT16_PutBackKey(uint16_t code);
+    if (lost_calls.empty() || DOSBOX_InNestedCall()) return false;
+    const LostCall &call = lost_calls.back();
+    /* the stack is where it was, except for a few words that DOSBox-X itself had pushed. The end of a program comes here
+     * too, on the stack of the shell */
+    const unsigned int used = (uint16_t)(call.regs.regs[REGI_SP].word[W_INDEX] - reg_sp);
+    if (SegValue(ss) != call.segs.val[ss] || used > 64) return false;
+    if (call.key) INT16_PutBackKey(reg_ax);
+    FillFlags();
+    cpu_regs = call.regs;
+    Segs = call.segs;
+    CPU_SegUpdateFastAll();
+    input_resume = call.resume;
+    lost_calls.pop_back();
+    return true;
+}
+
+bool DOS_PromptWaits(void) {
+    return !input_call.valid && !dos_kernel_disabled && !DOSBOX_ProgramRuns() && DOSBOX_NestedCalls() == 1 && dos_con_wait.active;
+}
+
+bool DOS_InputCallWaits(void) {
+    bool INT16_InStub(bool polled);
+    if (!DOS_NestedCallRestarts() || input_call.query) return false;
+    CPU_SyncState();
+    /* Not in an interrupt handler, nor in a program that one started: they use more of the stack, or another one. 6 bytes
+     * are INT 16h itself, a resident program that hooks INT 16h takes a few more. */
+    const unsigned int used = (uint16_t)(dos_con_wait.sp - reg_sp);
+    return SegValue(ss) == dos_con_wait.ss && used >= 6 && used <= 40 && INT16_InStub(dos_con_wait.polls) &&
+        cpu.pmode == input_call.pmode && ((reg_flags ^ input_call.regs.flags) & FLAG_VM) == 0;
+}
+
+DOS_RestartInputCall::DOS_RestartInputCall() : active(DOSBOX_InNestedCall() && DOS_InputCallWaits()), echo(dos.echo) {
+    if (!active) return;
+    FillFlags();
+    Swap();
+    dos.echo = false;
+}
+
+DOS_RestartInputCall::~DOS_RestartInputCall() {
+    if (!active) return;
+    Swap();
+    dos.echo = echo;
+}
+
+void DOS_RestartInputCall::Swap(void) {
+    std::swap(cpu_regs, input_call.regs);
+    std::swap(Segs, input_call.segs);
+    CPU_SegUpdateFastAll();
+}
+
+/* what is there now of the call that input_call is about */
+static InputResume DOS_InputProgress(void) {
+    InputResume r;
+    r.ah = input_call.ah;
+    r.has_line = input_call.line;
+    if (r.has_line) r.line = input_line;
+    if (r.ah == 0x3f && dos_con_wait.active && dos_con_wait.count != 0)
+        r.con.assign(dos_con_wait.data,dos_con_wait.data + dos_con_wait.count);
+    return r;
+}
+
+static void SaveInputResume(std::ostream &stream,const InputResume &r) {
+    const uint8_t has_line = r.has_line ? 1 : 0;
+    const uint16_t count = (uint16_t)r.con.size();
+    WRITE_POD( &r.ah, r.ah );
+    WRITE_POD( &has_line, has_line );
+    if (has_line) WRITE_POD( &r.line, r.line );
+    WRITE_POD( &count, count );
+    if (count != 0) stream.write((const char*)r.con.data(),count);
+}
+
+static void LoadInputResume(std::istream &stream,InputResume &r) {
+    uint8_t has_line = 0;
+    uint16_t count = 0;
+    READ_POD( &r.ah, r.ah );
+    READ_POD( &has_line, has_line );
+    r.has_line = has_line != 0;
+    if (has_line) READ_POD( &r.line, r.line );
+    READ_POD( &count, count );
+    r.con.resize(count);
+    if (count != 0) stream.read((char*)r.con.data(),count);
+    if (!stream) r = InputResume();
+}
+
+void DOS_SaveInputCall(std::ostream &stream,bool restart,bool lost) {
+    std::vector<LostCall> calls = lost_calls;
+    if (lost) {
+        LostCall call;
+        call.regs = input_call.regs;
+        call.segs = input_call.segs;
+        call.key = !input_call.query && !dos_con_wait.polls;
+        call.resume = DOS_InputProgress();
+        calls.push_back(call);
+    }
+    const uint32_t count = (uint32_t)calls.size();
+    SaveInputResume(stream,restart ? DOS_InputProgress() : input_resume);
+    WRITE_POD( &count, count );
+    for (const LostCall &call : calls) {
+        const uint8_t key = call.key ? 1 : 0;
+        WRITE_POD( &call.regs, call.regs );
+        WRITE_POD( &call.segs, call.segs );
+        WRITE_POD( &key, key );
+        SaveInputResume(stream,call.resume);
+    }
+}
+
+void DOS_ForgetLostCalls(void) {
+    lost_calls.clear();
+}
+
+void DOS_LoadInputCall(std::istream &stream) {
+    uint32_t count = 0;
+    lost_calls.clear();
+    DOS_ForgetInputLine();
+    LoadInputResume(stream,input_resume);
+    READ_POD( &count, count );
+    if (!stream) return;
+    for (uint32_t i=0;i < count;i++) {
+        LostCall call;
+        uint8_t key = 0;
+        READ_POD( &call.regs, call.regs );
+        READ_POD( &call.segs, call.segs );
+        READ_POD( &key, key );
+        call.key = key != 0;
+        LoadInputResume(stream,call.resume);
+        if (!stream) return;
+        lost_calls.push_back(call);
+    }
+}
+
 static Bitu DOS_21Handler(void) {
+    const InputCall input_call_here;
     bool unmask_irq0 = false;
 
     /* the SDA is where programs for the reported DOS version expect it, and so are the SFT entries */
@@ -1537,18 +2067,25 @@ static Bitu DOS_21Handler(void) {
                 //TODO ADD Break checkin in STDIN but can't care that much for it
                 PhysPt data=SegPhys(ds)+reg_dx;
                 uint8_t free=mem_readb(data);
-                uint8_t read=0;uint8_t c;uint16_t n=1;
-                std::array<uint8_t, 256> tab_width = {};
+                uint8_t c;uint16_t n=1;
                 if (!free) break;
+                /* not for a call of an interrupt handler while another call waits */
+                const bool mine = input_call.valid && !DOSBOX_InNestedCall();
+                const bool resume = mine && input_resume.has_line;
+                InputLine line = {};
+                if (resume) line = input_resume.line;
+                if (mine) DOS_ForgetInputLine();
+                uint8_t &read = line.read;
+                auto &tab_width = line.tab_width;
                 free--;
                 /* PC-98: a stored ESC (template command ESC R) is shown as ^[ like the other control codes */
                 auto LineHat = [](uint8_t b) { return CheckHat(b) || (IS_PC98_ARCH && b == 0x1B); };
                 /* PC-98 MS-DOS template editing: the buffer contents are the template when the byte
                  * after them is CR. tpos is the template position, insert is the INS mode. */
-                std::array<uint8_t, 256> tmpl = {};
-                unsigned int tlen = 0, tpos = 0;
-                bool insert = false;
-                if (IS_PC98_ARCH) {
+                auto &tmpl = line.tmpl;
+                uint32_t &tlen = line.tlen, &tpos = line.tpos;
+                bool &insert = line.insert;
+                if (IS_PC98_ARCH && !resume) {
                     tlen = mem_readb(data+1);
                     if (tlen > free || mem_readb(data+2+tlen) != 13) tlen = 0;
                     for (unsigned int i=0;i < tlen;i++) tmpl[i] = mem_readb(data+2+i);
@@ -1569,9 +2106,19 @@ static Bitu DOS_21Handler(void) {
                     mem_writeb(data+read+2,ch);
                     read++;
                 };
+                /* a save state can be one of this wait, with the line as it is now */
+                auto ReadKey = [&](uint8_t &key) {
+                    if (mine) {
+                        input_line = line;
+                        input_call.valid = input_call.line = true;
+                    }
+                    DOS_ReadFile(STDIN,&key,&n);
+                    if (mine) input_call.valid = false; /* the key is not in the line yet */
+                };
                 for(;;) {
                     if (!DOS_BreakTest()) return CBRET_NONE;
-                    DOS_ReadFile(STDIN,&c,&n);
+                    if (line.esc) c = 0x1B; /* only after a save state was loaded */
+                    else ReadKey(c);
                     if (n == 0)				// End of file
                         E_Exit("DOS:0x0a:Redirected input reached EOF");
                     if (c == 10) {			// Line feed: not stored; PC-98 MS-DOS goes to a new line
@@ -1590,7 +2137,15 @@ static Bitu DOS_21Handler(void) {
                         bool new_template = false;
                         if (c == 0x1B) {
                             uint8_t cmd = 0, ch = 0;
-                            DOS_ReadFile(STDIN,&cmd,&n);
+                            line.esc = true;
+                            if (line.cmd != 0) cmd = line.cmd;
+                            else ReadKey(cmd);
+                            if (cmd == 'T' || cmd == 'W') {
+                                line.cmd = cmd;
+                                ReadKey(ch);
+                            }
+                            line.esc = false;
+                            line.cmd = 0;
                             if (cmd == 'S') { /* copy one character */
                                 if (tpos < tlen && read < free) CopyChar(tmpl[tpos++]);
                                 continue;
@@ -1600,7 +2155,6 @@ static Bitu DOS_21Handler(void) {
                                 continue;
                             }
                             else if (cmd == 'T' || cmd == 'W') { /* copy or skip up to a character */
-                                DOS_ReadFile(STDIN,&ch,&n);
                                 unsigned int j = tpos + 1;
                                 while (j < tlen && tmpl[j] != ch) j++;
                                 if (j < tlen) {
@@ -1956,206 +2510,20 @@ static Bitu DOS_21Handler(void) {
             LOG(LOG_FCB,LOG_NORMAL)("DOS:29:FCB Parse Filename, result:al=%d",reg_al);
             break;
         case 0x2a:      /* Get System Date */
-            // use BIOS to get system date
-            if (IS_PC98_ARCH) {
-                CPU_Push16(reg_ax);
-                CPU_Push16(reg_bx);
-                CPU_Push16(SegValue(es));
-                reg_sp -= 6;
-
-                reg_ah = 0;     // get time
-                reg_bx = reg_sp;
-                SegSet16(es,SegValue(ss));
-                CALLBACK_RunRealInt(0x1c);
-
-                uint32_t memaddr = ((uint32_t)SegValue(es) << 4u) + reg_bx;
-
-                reg_sp += 6;
-                SegSet16(es,CPU_Pop16());
-                reg_bx = CPU_Pop16();
-                reg_ax = CPU_Pop16();
-
-                reg_cx = 1900u + BCD2BIN(mem_readb(memaddr+0u));                  // year
-                if (reg_cx < 1980u) reg_cx += 100u;
-                reg_dh = BCD2BIN((unsigned int)mem_readb(memaddr+1) >> 4u);
-                reg_dl = BCD2BIN(mem_readb(memaddr+2));
-                reg_al = BCD2BIN(mem_readb(memaddr+1) & 0xFu);
-
-                dos.date.year=reg_cx;
-                dos.date.month=reg_dh;
-                dos.date.day=reg_dl;
-            }
-            else {
-                // Real hardware testing: DOS appears to read the CMOS once at startup and then the date
-                // is stored and counted internally. It does not read via INT 1Ah. This means it is possible
-                // for DOS and the BIOS 1Ah/CMOS to have totally different time and date!
-                reg_cx = dos.date.year;
-                reg_dh = dos.date.month;
-                reg_dl = dos.date.day;
-
-                // calculate day of week (we could of course read it from CMOS, but never mind)
-                /* Use Zeller's congruence */
-                uint16_t year = reg_cx, month = reg_dh, day = reg_dl;
-                int8_t weekday;
-                if(month <= 2) {
-                    year--;
-                    month += 12;
-                }
-                weekday = (year + year / 4u  - year / 100u + year / 400u + (13u * month + 8u) / 5u + day) % 7;
-                reg_al = weekday < 0 ? weekday + 7 : weekday;
-                /* Sunday=0, Monday=1, ... */
-            }
+            DOS_GetSystemDate();
             break;
         case 0x2b:      /* Set System Date */
-#if !defined(OSFREE)
-            {
-                // unfortunately, BIOS does not return whether succeeded
-                // or not, so do a sanity check first
-
-                int maxday[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; /* cannot be const, see maxday[1]++ increment below! */
-
-                if (reg_cx % 4 == 0 && (reg_cx % 100 != 0 || reg_cx % 400 == 0))
-                    maxday[1]++;
-
-                if (reg_cx < 1980 || reg_cx > 9999 || reg_dh < 1 || reg_dh > 12 || reg_dl < 1 || reg_dl > maxday[reg_dh - 1])
-                {
-                    reg_al = 0xff;              // error!
-                    break;                      // done
-                }
-
-                if (IS_PC98_ARCH) {
-                    /* TODO! */
-                }
-                else {
-                    uint16_t cx = reg_cx;
-
-                    CPU_Push16(reg_ax);
-                    CPU_Push16(reg_cx);
-                    CPU_Push16(reg_dx);
-
-                    reg_ah = 5;
-                    reg_ch = BIN2BCD(cx / 100);     // century
-                    reg_cl = BIN2BCD(cx % 100);     // year
-                    reg_dh = BIN2BCD(reg_dh);       // month
-                    reg_dl = BIN2BCD(reg_dl);       // day
-
-                    CALLBACK_RunRealInt(0x1a);
-
-                    reg_dx = CPU_Pop16();
-                    reg_cx = CPU_Pop16();
-                    reg_ax = CPU_Pop16();
-
-                    reg_al = 0;                     // OK
-                }
-            }
-            dos.date.year=reg_cx;
-            dos.date.month=reg_dh;
-            dos.date.day=reg_dl;
-            reg_al=0;
-            if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
-#endif
+            DOS_SetSystemDate();
             break;
-        case 0x2c: {    /* Get System Time */
-            // use BIOS to get RTC time
-            if (IS_PC98_ARCH) {
-                CPU_Push16(reg_ax);
-                CPU_Push16(reg_bx);
-                CPU_Push16(SegValue(es));
-                reg_sp -= 6;
-
-                reg_ah = 0;     // get time
-                reg_bx = reg_sp;
-                SegSet16(es,SegValue(ss));
-                CALLBACK_RunRealInt(0x1c);
-
-                uint32_t memaddr = ((PhysPt)SegValue(es) << 4u) + reg_bx;
-
-                reg_sp += 6;
-                SegSet16(es,CPU_Pop16());
-                reg_bx = CPU_Pop16();
-                reg_ax = CPU_Pop16();
-
-                reg_ch = BCD2BIN(mem_readb(memaddr+3));     // hours
-                reg_cl = BCD2BIN(mem_readb(memaddr+4));     // minutes
-                reg_dh = BCD2BIN(mem_readb(memaddr+5));     // seconds
-
-                reg_dl = 0;
-            }
-            else {
-                // It turns out according to real hardware, that DOS reads the date and time once on startup
-                // and then relies on the BIOS_TIMER counter after that for time, and caches the date. So
-                // the code prior to the April 2023 change was correct after all.
-                reg_ax=0; // get time
-                CALLBACK_RunRealInt(0x1a);
-                if(reg_al) DOS_AddDays(reg_al);
-                reg_ah=0x2c;
-
-                Bitu ticks=((Bitu)reg_cx<<16)|reg_dx;
-                Bitu time=(Bitu)((100.0/((double)PIT_TICK_RATE/65536.0)) * (double)ticks);
-
-                reg_dl=(uint8_t)((Bitu)time % 100); // 1/100 seconds
-                time/=100;
-                reg_dh=(uint8_t)((Bitu)time % 60); // seconds
-                time/=60;
-                reg_cl=(uint8_t)((Bitu)time % 60); // minutes
-                time/=60;
-                reg_ch=(uint8_t)((Bitu)time % 24); // hours
-            }
+        case 0x2c:      /* Get System Time */
+            DOS_GetSystemTime();
 
             //Simulate DOS overhead for timing-sensitive games
             //Robomaze 2
             overhead();
             break;
-        }
         case 0x2d:      /* Set System Time */
-#if !defined(OSFREE)
-            {
-                // unfortunately, BIOS does not return whether succeeded
-                // or not, so do a sanity check first
-                if (reg_ch > 23 || reg_cl > 59 || reg_dh > 59 || reg_dl > 99)
-                {
-                    reg_al = 0xff;      // error!
-                    break;              // done
-                }
-
-                if (IS_PC98_ARCH) {
-                    /* TODO! */
-                }
-                else {
-                    // timer ticks every 55ms
-                    const uint32_t csec = (((((reg_ch * 60u) + reg_cl) * 60u + reg_dh) * 100u) + reg_dl);
-                    const uint32_t ticks = (uint32_t)((double)csec * ((double)PIT_TICK_RATE/6553600.0));
-
-                    CPU_Push16(reg_ax);
-                    CPU_Push16(reg_cx);
-                    CPU_Push16(reg_dx);
-
-                    // use BIOS to set RTC time
-                    reg_ah = 3;     // set RTC time
-                    reg_ch = BIN2BCD(reg_ch);       // hours
-                    reg_cl = BIN2BCD(reg_cl);       // minutes
-                    reg_dh = BIN2BCD(reg_dh);       // seconds
-                    reg_dl = 0;                     // no DST
-
-                    CALLBACK_RunRealInt(0x1a);
-
-                    // use BIOS to update clock ticks to sync time
-                    // could set directly, but setting is safer to do via dedicated call (at least in theory)
-                    reg_ah = 1;     // set system time
-                    reg_cx = (uint16_t)(ticks >> 16);
-                    reg_dx = (uint16_t)(ticks & 0xffff);
-
-                    CALLBACK_RunRealInt(0x1a);
-
-                    reg_dx = CPU_Pop16();
-                    reg_cx = CPU_Pop16();
-                    reg_ax = CPU_Pop16();
-
-                    reg_al = 0;                     // OK
-                }
-            }
-            if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
-#endif
+            DOS_SetSystemTime();
             break;
         case 0x2e:      /* Set Verify flag */
             dos.verify=(reg_al==1);
@@ -2165,9 +2533,15 @@ static Bitu DOS_21Handler(void) {
             reg_bx=RealOff(dos.dta());
             break;
         case 0x30:      /* Get DOS Version */
-            if (reg_al==0) {
+            /* DOS 5+ returns the OEM number in BH only if AL==0. Older versions ignore AL and always
+             * return it. Windows/386 2.x calls this with AL=machine model byte and then uses BH. */
+            if (reg_al==0 || dos.version.major < 5) {
                 if(IS_J3100) {
                     reg_bh=0x29;     /* Fake Toshiba DOS */
+                } else if (dos.version.major == 3 && dos.version.minor >= 10 && dos.version.minor < 21) {
+                    /* There was no generic Microsoft release before 3.21, 3.10 and 3.20 are IBM DOS.
+                     * Windows/386 2.01 does not accept 3.10 with the OEM number of Microsoft. */
+                    reg_bh=0x00;     /* Fake IBM DOS */
                 } else {
                     reg_bh=0xFF;     /* Fake Microsoft DOS */
                 }
@@ -2961,6 +3335,9 @@ static Bitu DOS_21Handler(void) {
             while (count<DOS_DRIVES && Drives[count] && !Drives[count]->isRemovable()) count++;
             dos_infoblock.SetBlockDevices(count);
             RealPt addr=dos_infoblock.GetPointer();
+            /* The word at List of Lists-22h is 1 in DOS 5+ and 0 in older versions, Windows/386 2.x checks that.
+             * Written here as well because the reported version can change. */
+            mem_writew(Real2Phys(addr)-0x22,dos.version.major >= 5 ? 1 : 0);
             SegSet16(es,RealSeg(addr));
             reg_bx=RealOff(addr);
             LOG(LOG_DOSMISC,LOG_NORMAL)("Call is made for list of lists - let's hope for the best");
@@ -4738,7 +5115,12 @@ static Bitu DOS_29Handler(void)
 
 void AddBPINT3(void);
 void IPX_Setup(Section*);
+void DOSNET_Setup(void);
+void ASPI_Setup(void);
+void PASDriver_Setup(void);
 void DOS_SetupIHSEG(void);
+void DOS_SetupWin386DiskSwapSignature(void);
+bool DOS_IsWin386Version(void);
 void DOS_CreateDummyDeviceMCB(void);
 void DOS_MemStartChange(uint16_t adjto);
 void DOS_AllocMinFreePadding(uint16_t upto);
@@ -4989,6 +5371,7 @@ public:
 		const char *dos_clipboard_device_enable = section->Get_string("dos clipboard device enable");
 		dos_clipboard_device_access = !strcasecmp(dos_clipboard_device_enable, "disabled")?0:(!strcasecmp(dos_clipboard_device_enable, "read")?2:(!strcasecmp(dos_clipboard_device_enable, "write")?3:(!strcasecmp(dos_clipboard_device_enable, "full")||!strcasecmp(dos_clipboard_device_enable, "true")?4:1)));
 		dos_clipboard_device_name = section->Get_string("dos clipboard device name");
+		dos_clock_device = section->Get_bool("dos clock device");
 		clipboard_dosapi = section->Get_bool("dos clipboard api");
 		if (control->SecureMode()) clipboard_dosapi = false;
 		dos_utf8names = section->Get_bool("utf8 file names");
@@ -5175,6 +5558,9 @@ public:
 
 		DOS_IHSEG = DOS_GetMemory(1,"DOS_IHSEG");
 
+		/* must be below DOS_INFOBLOCK_SEG, allocates nothing unless the DOS version is 3.1-3.3 */
+		DOS_SetupWin386DiskSwapSignature();
+
 		/* DOS_INFOBLOCK_SEG contains the entire List of Lists, though the INT 21h call returns seg:offset with offset nonzero */
 		/* NTS: DOS_GetMemory() allocation sizes are in PARAGRAPHS (16-byte units) not bytes */
 		/* NTS: DOS_INFOBLOCK_SEG must be 0x32 paragraphs. SDA_SEG must be located at INFOBLOCK_SEG+0x32, so that the current PSP
@@ -5219,6 +5605,7 @@ public:
 		callback[0].Set_RealVec(0x20);
 
 		callback[1].Install(DOS_21Handler,CB_INT21,"DOS Int 21");
+		DOS_21Callback = callback[1].Get_callback();
 		callback[1].Set_RealVec(0x21);
 		//Pseudo code for int 21
 		// sti
@@ -5343,6 +5730,9 @@ public:
 			}
 		}
 
+		/* after everything else, so that no other DOS structure moves */
+		DOS_SetupDeviceChain();
+
 		/* move the private segment elsewhere to avoid conflict with the MCB structure.
 		 * either set to 0 to cause the decision making to choose an upper memory address,
 		 * or allocate an additional private area and start the MCB just after that */
@@ -5411,6 +5801,11 @@ public:
 				minimum_mcb_free = minimum_mcb_segment;
 			else
 				minimum_mcb_free = IS_PC98_ARCH ? 0x800 : 0x700;
+
+			/* IBM DOS 3.10 loads programs at about segment 0x980. Windows/386 2.01 has a bug where, if it is loaded
+			 * much lower, the memory test at startup overwrites the code that it needs later to exit to DOS. */
+			if (DOS_IsWin386Version() && MEM_ConventionalPages() >= 0x40/*256KB*/ && minimum_mcb_free < 0xA00)
+				minimum_mcb_free = 0xA00;
 		}
 		else if (minimum_mcb_free < minimum_mcb_segment) {
 			minimum_mcb_free = minimum_mcb_segment;
@@ -5423,6 +5818,9 @@ public:
 # if C_IPX
 		IPX_Setup(NULL);
 # endif
+		DOSNET_Setup();
+		ASPI_Setup();
+		PASDriver_Setup();
 #endif
 
 		DOS_SetupPrograms();
@@ -5695,7 +6093,7 @@ void DOS_ShutdownDrives() {
 	}
 }
 
-void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms);
+void DOS_EnableDriveIDEMenuAll(void);
 void update_pc98_function_row(unsigned char setting,bool force_redraw=false);
 void DOS_Casemap_Free();
 
@@ -5738,7 +6136,7 @@ void DOS_EnableDriveMenu(char drv) {
 		name = std::string("drive_") + drv + "_unmount";
 		mainMenu.get_item(name).enable((!dos_kernel_disabled || cdromchange) && Drives[drv-'A'] != NULL && (drv-'A') != ZDRIVE_NUM).refresh_item(mainMenu);
 		name = std::string("drive_") + drv + "_swap";
-		mainMenu.get_item(name).enable((!dos_kernel_disabled || cdromchange || drv <= 'B') && Drives[drv-'A'] != NULL && (drv-'A') != ZDRIVE_NUM).refresh_item(mainMenu);
+		mainMenu.get_item(name).enable(((!dos_kernel_disabled || cdromchange || drv <= 'B') && Drives[drv-'A'] != NULL && (drv-'A') != ZDRIVE_NUM) || DiskSwap_Count(drv-'A') > 1).refresh_item(mainMenu);
 		name = std::string("drive_") + drv + "_rescan";
 		mainMenu.get_item(name).enable(!dos_kernel_disabled && Drives[drv-'A'] != NULL).refresh_item(mainMenu);
 		name = std::string("drive_") + drv + "_info";
@@ -5775,9 +6173,7 @@ void DOS_DoShutDown() {
 
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 }
 
 void DOS_GetMemory_reinit();
@@ -5807,9 +6203,7 @@ void DOS_Startup(Section* sec) {
 	force_conversion=true;
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 
 	force_conversion=false;
 }
@@ -5850,9 +6244,7 @@ void DOS_Init() {
 	item->set_text("Rescan all drives");
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 }
 
 #if !defined(OSFREE)
@@ -6612,6 +7004,26 @@ extern void POD_Load_DOS_Tables( std::istream& stream );
 
 namespace
 {
+	/* "CPU" is loaded before "Dos", and paging may be on then. What DOS writes to its memory while it is taken away or
+	 * loaded has to go to that memory, not to where the guest's page tables put it, or raise page faults: Linux maps
+	 * nothing there. "Memory" is loaded later and replaces it all, so not PAGING_Enable(), which reads the page tables. */
+	class LoadWithoutPaging
+	{
+		public:
+			LoadWithoutPaging() : enabled(paging.enabled) { set(false); }
+			~LoadWithoutPaging() { set(enabled); }
+			LoadWithoutPaging(const LoadWithoutPaging &) = delete;
+			LoadWithoutPaging &operator=(const LoadWithoutPaging &) = delete;
+
+		private:
+			static void set(const bool on) {
+				if (paging.enabled == on) return;
+				paging.enabled = on;
+				PAGING_ClearTLB();
+			}
+			const bool enabled;
+	};
+
 	class SerializeDos : public SerializeGlobalPOD
 	{
 		public:
@@ -6663,6 +7075,7 @@ namespace
 			void setBytes(std::istream& stream) override
 			{
 				SerializeGlobalPOD::setBytes(stream);
+				const LoadWithoutPaging without_paging;
 
 				//***********************************************
 				//***********************************************

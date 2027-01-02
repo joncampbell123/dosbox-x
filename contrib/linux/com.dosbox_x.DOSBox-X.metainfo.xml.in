@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Copyright 2011-2026 Jonathan Campbell -->
+<!-- Copyright 2011-2027 Jonathan Campbell -->
 <component type="desktop">
   <id>com.dosbox_x.DOSBox-X</id>
   <project_license>GPL-2.0</project_license>
@@ -15,7 +15,7 @@
     <category>Emulator</category>
   </categories>
   <releases>
-          <release version="@PACKAGE_VERSION@" date="2026-12-1"/>
+          <release version="@PACKAGE_VERSION@" date="2026-12-31"/>
   </releases>
   <screenshots>
 	  <screenshot type="default">
@@ -59,9 +59,9 @@ Compared to DOSBox, DOSBox-X is much more flexible and provides more features.
 <p>DOSBox-X emulates a legacy IBM PC and DOS environment, and has many emulation options which you can find documented on the DOSBox-X website.
 </p>
   </description>
-  <url type="homepage">https://dosbox-x.com</url>
+  <url type="homepage">https://joncampbell123.github.io/dosbox-x/</url>
   <url type="bugtracker">https://github.com/joncampbell123/dosbox-x/issues</url>
-  <url type="help">https://dosbox-x.com/wiki</url>
+  <url type="help">https://joncampbell123.github.io/dosbox-x/wiki</url>
   <recommends>
 	  <control>keyboard</control>
 	  <control>pointing</control>

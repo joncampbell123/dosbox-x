@@ -31,6 +31,7 @@ extern bool do_lds_wraparound;
 bool CPU_RDMSR();
 bool CPU_WRMSR();
 extern bool enable_msr;
+extern bool enable_syscall;
 bool CPU_SYSENTER();
 bool CPU_SYSEXIT();
 
@@ -64,11 +65,11 @@ extern bool mustCompleteInstruction;
 #define LoadMb(off) (Core_EALimitCheck(off,1u),mem_readb_inline(off))
 #define LoadMw(off) (Core_EALimitCheck(off,2u),mem_readw_inline(off))
 #define LoadMd(off) (Core_EALimitCheck(off,4u),mem_readd_inline(off))
-#define LoadMq(off) (Core_EALimitCheck(off,8u),((uint64_t)((uint64_t)mem_readd_inline(off+4)<<32 | (uint64_t)mem_readd_inline(off))))
+#define LoadMq(off) (Core_EALimitCheck(off,8u),mem_readq_inline(off))
 #define SaveMb(off,val)	{Core_EALimitCheck(off,1u,true);mem_writeb_inline(off,val);}
 #define SaveMw(off,val)	{Core_EALimitCheck(off,2u,true);mem_writew_inline(off,val);}
 #define SaveMd(off,val)	{Core_EALimitCheck(off,4u,true);mem_writed_inline(off,val);}
-#define SaveMq(off,val) {Core_EALimitCheck(off,8u,true);mem_writed_inline(off,val&0xffffffff);mem_writed_inline(off+4,(val>>32)&0xffffffff);}
+#define SaveMq(off,val) {Core_EALimitCheck(off,8u,true);mem_writeq_inline(off,(uint64_t)(val));}
 
 static INLINE uint8_t LockPrefixRead(PhysPt address) {
 	return mem_readb_inline(address);
@@ -273,13 +274,15 @@ Bits CPU_Core286_Normal_Run(void) {
 }
 
 Bits CPU_Core286_Normal_Trap_Run(void) {
-	Bits oldCycles = CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
 	Bits ret=CPU_Core286_Normal_Run();
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	cpudecoder = &CPU_Core286_Normal_Run;
 
 	return ret;

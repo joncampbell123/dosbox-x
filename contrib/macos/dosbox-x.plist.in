@@ -35,6 +35,8 @@
     <string>@MACOSX_ARCH@ @SDL_STRING@</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright @COPYRIGHT_YEAR@ The DOSBox-X Team</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>DOS and Windows programs in DOSBox-X can record from the microphone, if you choose it as their recording source.</string>
     <key>LSMinimumSystemVersion</key>
     <string>@MACOSX_DEPLOYMENT_TARGET@</string>
 </dict>

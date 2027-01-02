@@ -26,8 +26,8 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: git make autoconf automake
-          pacboy: toolchain:p libtool:p pkg-config:p nasm:p
+          install: git make autoconf automake mingw-w64-x86_64-toolchain mingw-w64-x86_64-libtool mingw-w64-x86_64-nasm
+          #pacboy: toolchain:p libtool:p pkg-config:p nasm:p
       - name: Update build info
         shell: bash
         run: |
@@ -48,15 +48,20 @@ jobs:
       - name: Install libslirp
         run: |
           # Run this job when MSYS2 drops MinGW 64-bit library support (Other libraries can be built as well)
+          # MSYS2 dropped glib2 (needed by libslirp) from MINGW64, so install the last signed build from their archive
+          pacman --noconfirm -U --needed https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-glib2-2.90.3-2-any.pkg.tar.zst
           top=`pwd`
           mkdir pkg
           cd pkg
-          git clone https://github.com/msys2/MINGW-packages.git
-          pwd
-          cd MINGW-packages
+          # Build from the source package of MSYS2: it contains the recipe and the original libslirp archive.
+          # gitlab.freedesktop.org now packs the same files differently, so the checksum in the recipe fails.
+          src=mingw-w64-libslirp-4.9.9-1.src.tar.zst
+          curl -fL --retry 3 -O https://repo.msys2.org/mingw/sources/$src
+          echo "e4a23ee529c01318c769085f5a440f9ea436c629459f15bca8cfec06f9a03fb9  $src" | sha256sum -c -
+          bsdtar -xf $src
           cd mingw-w64-libslirp
           sed -i -e "s/^mingw_arch=\(.*\)/mingw_arch=(\'mingw64\')/" PKGBUILD
-          MINGW_ARCH=MINGW64 makepkg-mingw -sCLf --noconfirm
+          MINGW_ARCH=MINGW64 makepkg -sCLf --noconfirm
           pacman --noconfirm -U mingw-w64-*-any.pkg.tar.zst
       - name: Build MinGW64 SDL1
         run: |

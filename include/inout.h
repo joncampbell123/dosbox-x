@@ -73,6 +73,9 @@ uint8_t IO_ReadB_Checked(Bitu port);
 uint16_t IO_ReadW_Checked(Bitu port);
 uint32_t IO_ReadD_Checked(Bitu port);
 
+/* the data port of IDE channel n (0 or 1) on a PCI controller: words without the ISA bus delay. ~0: none */
+void IO_SetPCIDataPort(unsigned int n,Bitu port);
+
 static const Bitu IOMASK_ISA_10BIT = 0x3FFU; /* ISA 10-bit decode */
 static const Bitu IOMASK_ISA_12BIT = 0xFFFU; /* ISA 12-bit decode */
 static const Bitu IOMASK_FULL = 0xFFFFU; /* full 16-bit decode */
@@ -151,6 +154,8 @@ public:
 class IO_ReadHandleObject: private IO_Base {
 public:
     IO_ReadHandleObject() : IO_Base() {};
+    IO_ReadHandleObject(const IO_ReadHandleObject&) = delete; /* iohandler.cpp knows it by its address */
+    IO_ReadHandleObject &operator=(const IO_ReadHandleObject&) = delete;
 	void Install(Bitu port,IO_ReadHandler * handler,Bitu mask,Bitu range=1);
 	void Uninstall();
 	~IO_ReadHandleObject();
@@ -158,6 +163,8 @@ public:
 class IO_WriteHandleObject: private IO_Base{
 public:
     IO_WriteHandleObject() : IO_Base() {};
+    IO_WriteHandleObject(const IO_WriteHandleObject&) = delete;
+    IO_WriteHandleObject &operator=(const IO_WriteHandleObject&) = delete;
 	void Install(Bitu port,IO_WriteHandler * handler,Bitu mask,Bitu range=1);
 	void Uninstall();
 	~IO_WriteHandleObject();

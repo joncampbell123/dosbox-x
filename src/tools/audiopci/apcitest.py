@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--type TYPE] [--driver DIR] [--savestate] [--keep]
+"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--type TYPE] [--record 8|16] [--mixer] [--loop]
+            [--driver DIR] [--savestate] [--keep]
 
 Ensoniq AudioPCI test: runs aptest.c in DOSBox-X with [audiopci] type=es1370 (or es1371, es1373) and the
 integration device on. The program finds the card through the PCI BIOS, checks the power-on registers, plays a 16 bit
@@ -19,13 +20,17 @@ must end with IRQ 5, auto-init DMA, and the MPU-401 reset and UART mode. Passes 
           copy
 --type    the [audiopci] type: es1370 (default), es1371 or es1373 (the plain test; Ensoniq's DOS driver of
           --driver is for the ES1370)
+--record  record the 1 kHz tone of "recording source", in 8 bit mono or 16 bit stereo, instead of silence
+--mixer   the volumes, mutes, switches and the reset of the AK4531 mixer (ES1370 only), for playback and recording
+--loop    record what the card plays itself: DAC1 and DAC2 through the mixer of the ES1370, or the stereo and mono
+          mix of the ES1371 and ES1373, together with the recording source
 --savestate  save a state 1 s into the playback (through the debugger's control channel, mcp_server),
           let it run 1 s more, then load the state and run on: the program must still pass, with the
           interrupts after the load coming at the restored rates. Needs a DOSBox-X built with the debugger.
 --keep    keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if the test passes."""
-import argparse, glob, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
+import argparse, glob, math, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
@@ -48,6 +53,69 @@ def build(work, src='aptest.c', exe='aptest.exe', cpu386=True):
     if r.returncode != 0 or not os.path.exists(os.path.join(work, exe)):
         sys.exit('build failed:\n' + r.stdout + r.stderr)
 
+# aptest.c, steps[]: the levels in dB of DAC2 (left, right) and DAC1 (left, right), None is silent
+_ = None
+MIXER_STEPS = (
+    ('both 0 dB', 0, 0, 0, 0), ('DAC2 only', 0, 0, _, _), ('DAC1 left, DAC2 right', _, 0, 0, _),
+    ('master -6, -20 dB', -6, -20, -6, -20), ('master 0, -62 dB', 0, -62, 0, -62), ('DAC2 +6, +12 dB', 6, 12, 0, 0),
+    ('DAC2 -10, -50 dB, DAC1 -20, 0 dB', -10, -50, -20, 0), ('master left muted', _, 0, _, 0),
+    ('DAC2 right, DAC1 left muted', 0, _, _, 0), ('powered down', _, _, _, _), ('powered up', 0, 0, 0, 0),
+    ('reset', _, _, _, _), ('after the reset', _, _, _, _), ('DAC2 only, set up again', 0, 0, _, _))
+
+def check_mixer(left, right, rate):
+    step, ok, ref = rate * 4 * 65536 / 1193182, True, None      # STEP_TICKS
+    n = 2048 * rate // 22050                                    # whole periods of all three tones
+    if len(left) < step * (len(MIXER_STEPS) - 0.3):
+        print('FAIL the WAV capture is too short')
+        return False
+    def level(samples, cycles, full):
+        w = 2 * math.pi * cycles / n
+        return math.hypot(sum(x * math.sin(w * i) for i, x in enumerate(samples)),
+                          sum(x * math.cos(w * i) for i, x in enumerate(samples))) * 2 / n / full
+    for i, (what, *want) in enumerate(MIXER_STEPS):
+        a = int(step * (i + 0.35))
+        got = [level(s[a:a + n], cycles, full) for s, cycles, full in
+               ((left, 93, 6000), (right, 46, 6000), (left, 201, 6000), (right, 201, 6000))]
+        if ref is None:         # the mixer of DOSBox-X interpolates, higher tones are a little quieter
+            good = all(0.94 < g < 1.02 for g in got)
+            ref = got if good else [1.0] * 4
+        else:
+            good = all(g < 0.0002 if w is None else abs(g / r - 10 ** (w / 20)) < 0.0002 + 0.01 * 10 ** (w / 20)
+                       for g, r, w in zip(got, ref, want))
+        ok = ok and good
+        print('%s playback, %s: DAC2 %s, DAC1 %s' % ('ok  ' if good else 'FAIL', what, *(' / '.join(
+            'silent' if g < 0.0002 else '%.1f dB' % (20 * math.log10(g)) for g in got[k:k + 2]) for k in (0, 2))))
+    return ok
+
+def audio_cd(work):
+    """cd.cue in work: an audio track of 40 s, 2000 Hz with an amplitude of 8000 on the left and 4000 on the right. Returns
+    a sector in it. Needs genisoimage for the data track."""
+    import array
+    src, data = os.path.join(work, 'cdfiles'), os.path.join(work, 'data.bin')
+    os.mkdir(src)
+    with open(os.path.join(src, 'A.TXT'), 'w') as f: f.write('A')
+    subprocess.run(['genisoimage', '-quiet', '-V', 'TONE', '-o', data, src], check=True)
+    a = array.array('h')
+    for i in range(441):        # 20 periods
+        v = math.sin(2 * math.pi * 2000 * i / 44100)
+        a.extend((round(8000 * v), round(4000 * v)))
+    if sys.byteorder != 'little': a.byteswap()
+    with open(os.path.join(work, 'audio.bin'), 'wb') as f: f.write(a.tobytes() * 4000)
+    with open(os.path.join(work, 'cd.cue'), 'w') as f:
+        f.write('FILE "data.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n'
+                'FILE "audio.bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n')
+    return os.path.getsize(data) // 2048 + 10
+
+def amplitude(samples, freq, rate):
+    """of the sine wave of about this frequency (0.5 %), other sounds do not matter"""
+    n, best = len(samples), 0.0
+    w = [s * (0.5 - 0.5 * math.cos(2 * math.pi * i / n)) for i, s in enumerate(samples)]
+    for k in range(-2, 3):
+        step = 2 * math.pi * freq * (1 + k * 0.0025) / rate
+        best = max(best, math.hypot(sum(x * math.cos(step * i) for i, x in enumerate(w)),
+                                    sum(x * math.sin(step * i) for i, x in enumerate(w))) * 4 / n)
+    return best
+
 def limit_memory():
     try:
         import resource
@@ -63,6 +131,17 @@ def tone(samples, rate, seconds=None):
     seg = samples[loud[0]:loud[-1]] if seconds is None else samples[loud[0]:loud[0] + int(seconds * rate)]
     zc = sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0))
     return zc / 2.0 / (len(seg) / rate)
+
+def fit(samples, rate, freq=1000.0):
+    """(amplitude of the sine wave of freq, effective value of everything else) in the samples"""
+    n = int(int(len(samples) * freq / rate) * rate / freq)          # whole periods
+    if n < rate / 20: return 0.0, 0.0
+    w = 2 * math.pi * freq / rate
+    mean = sum(samples[:n]) / n
+    s = sum((x - mean) * math.sin(w * i) for i, x in enumerate(samples[:n])) * 2 / n
+    c = sum((x - mean) * math.cos(w * i) for i, x in enumerate(samples[:n])) * 2 / n
+    rest = sum((x - s * math.sin(w * i) - c * math.cos(w * i)) ** 2 for i, x in enumerate(samples[:n])) / n
+    return math.hypot(s, c), rest ** 0.5
 
 class Control:
     """the debugger control channel: DOSBox-X connects to us; requests are "REQ <id> BREAK|EXEC <command>",
@@ -128,10 +207,17 @@ def main():
     ap.add_argument('--exe')
     ap.add_argument('--driver')
     ap.add_argument('--type', default='es1370', choices=['es1370', 'es1371', 'es1373'])
+    ap.add_argument('--record', type=int, choices=[8, 16])
+    ap.add_argument('--mixer', action='store_true')
+    ap.add_argument('--loop', action='store_true')
     ap.add_argument('--savestate', action='store_true')
     ap.add_argument('--keep', action='store_true')
     args = ap.parse_args()
     if args.savestate and args.driver: sys.exit('--savestate is for the plain test, not --driver')
+    if args.mixer and (args.type != 'es1370' or args.driver or args.record or args.savestate):
+        sys.exit('--mixer is a test of its own, for the ES1370')
+    if args.loop and (args.mixer or args.driver or args.record or args.savestate):
+        sys.exit('--loop is a test of its own')
     if not os.path.exists(args.dosbox):
         sys.exit('no DOSBox-X binary at %s (--dosbox)' % args.dosbox)
     if args.driver:
@@ -157,7 +243,8 @@ def main():
         else:
             if args.exe: shutil.copy(args.exe, os.path.join(work, 'aptest.exe'))
             else: build(work)
-            dos, run = '', 'aptest\n'
+            dos = ''
+            run = 'aptest%s\n' % (' mixer' if args.mixer else ' loop' if args.loop else {None: '', 8: ' tone', 16: ' tone16'}[args.record])
         cap = os.path.join(work, 'capture')
         os.mkdir(cap)
         conf = os.path.join(work, 'test.conf')
@@ -169,12 +256,14 @@ def main():
             ss_thread.start()
         with open(conf, 'w') as f:
             f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=svga_s3\nmemsize=16\nenable pci bus=true\n'
-                    '%scaptures=%s\n[cpu]\ncycles=max\nintegration device=true\n[mixer]\nrate=44100\n%s'
-                    '[audiopci]\ntype=%s\n[autoexec]\nmount c "%s"\nc:\n%sexit\n'
-                    % (os.path.join(work, 'dosbox.log'), extra, cap, dos, args.type, work, run))
+                    '%scaptures=%s\n[cpu]\ncycles=%s\nintegration device=true\n[mixer]\nrate=44100\n%s'
+                    '[audiopci]\ntype=%s\nrecording source=%s\n[autoexec]\nmount c "%s"\nc:\n%sexit\n'
+                    % (os.path.join(work, 'dosbox.log'), extra, cap,
+                       'fixed 200000' if args.loop else 'max', dos, args.type,
+                       '1khz tone' if args.record or args.mixer or args.loop else 'silence', work, run))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.out'), 'w') as out:
-            subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60',
+            subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '100' if args.loop else '60',
                             '-conf', conf], env=env, stdout=out, stderr=subprocess.STDOUT, timeout=120,
                            preexec_fn=limit_memory if os.name == 'posix' else None)
 
@@ -196,7 +285,8 @@ def main():
         if args.savestate and (not ss_result or ss_result[-1] != 'ok'): ok = False
 
         wavs = glob.glob(os.path.join(cap, '*.wav'))
-        if not wavs:
+        if args.loop: pass      # the program checks the recording, there is no capture
+        elif not wavs:
             print('no WAV capture')
             ok = False
         else:
@@ -209,14 +299,17 @@ def main():
             left, right = a[0::2], a[1::2]
             # with --driver: the first 1.5 s, as DAC2 keeps its last sample after the transfer (P2_DAC_SEN)
             secs = 1.5 if args.driver else None
+            if args.mixer:
+                ok = check_mixer(left, right, rate) and ok
+                left = right = ()
             fl, fr = tone(left, rate, secs), tone(right, rate, secs)
-            print('WAV capture: %d frames at %d Hz, left %.1f Hz, right %.1f Hz' % (n, rate, fl, fr))
+            if not args.mixer: print('WAV capture: %d frames at %d Hz, left %.1f Hz, right %.1f Hz' % (n, rate, fl, fr))
             if args.driver:
                 # 25 samples a cycle at the rate the driver gives DAC2 (11025 Hz for 10989 Hz): 441 Hz
                 loud = sum(1 for s in left if abs(s) > 4000) / float(rate)
                 print('  tone for about %.2f s' % loud)
                 if abs(fl - 441.0) > 8 or abs(fr - 441.0) > 8 or loud < 1.5: ok = False
-            elif abs(fl - 1001.3) > 15 or abs(fr - 495.3) > 10: ok = False
+            elif not args.mixer and (abs(fl - 1001.3) > 15 or abs(fr - 495.3) > 10): ok = False
         print('PASSED' if ok else 'FAILED')
         if not ok and not args.keep:
             out = open(os.path.join(work, 'dosbox.log'), errors='replace').read() if \

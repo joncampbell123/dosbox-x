@@ -28,10 +28,29 @@ switch (inst.code.load) {
 		if ((reg_flags & FLAG_VM) || !cpu.pmode) goto illegalopcode;
 		goto case_L_MODRM;
 	case L_MODRM_P6:
-		/* 0F 18-1F hint/reserved NOPs (and PREFETCHh): Pentium Pro and later, the ModRM operand
-		 * is decoded but nothing is accessed (the table entry has no load, op or save) */
+		/* Pentium Pro and later: CMOVcc, and 0F 18-1F hint/reserved NOPs (and PREFETCHh), whose ModRM
+		 * operand is decoded but not accessed (the table entry has no load, op or save) */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
 		goto case_L_MODRM;
+	case L_MMX:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
+#if C_FPU
+		if ((inst.entry & 0xffu) == 0x77u || (inst.entry & 0xffu) == 0x0eu) goto l_MMX;	/* EMMS and FEMMS have no ModR/M byte */
+		if ((inst.entry & 0xffu) == 0x38u || (inst.entry & 0xffu) == 0x3au) {
+			if (!CPU_HasSSE4()) goto illegalopcode;
+			inst.opcode3=Fetchb();
+		}
+		goto case_L_MODRM;
+l_MMX:
+		switch (inst.entry & 0xffu) {
+		#include "core_normal/prefix_0f_mmx.h"
+		default:
+			goto illegalopcode;
+		}
+		goto nextopcode;
+#else
+		goto illegalopcode;
+#endif
 case_L_MODRM:
 	case L_MODRM:
 		if (inst.code.op == O_FPU && FPU_CoprocessorException()) EXCEPTION(EXCEPTION_NM);
@@ -44,6 +63,10 @@ case_L_MODRM:
 			if (!(inst.prefix & PREFIX_ADDR))
 			#include "ea_lookup.h"
 		}
+		if (inst.code.op == O_FPU) break;	/* the FPU loads its operand, "extra" is the operand size */
+#if C_FPU
+		if (inst.code.load == L_MMX) goto l_MMX;
+#endif
 l_MODRMswitch:
 		switch (inst.code.extra) {	
 /* Byte */
@@ -105,7 +128,7 @@ l_M_Ewx:
 			goto l_M_EwGw;
 		case M_EwGwt:
 			inst_op2_d=reg_16(inst.rm_index);
-			inst.rm_eaa+=(Bitu)(((int16_t)inst_op2_d >> 4) * 2);
+			AddBitOffset((uint32_t)(((int16_t)inst_op2_d >> 4) * 2));
 			goto l_M_Ew;
 l_M_EwGw:			
 		case M_EwGw:
@@ -145,7 +168,7 @@ l_M_Ew:
 			goto l_M_EdGd;
 		case M_EdGdt:
 			inst_op2_d=reg_32(inst.rm_index);
-			inst.rm_eaa+=(uint32_t)(((int32_t)inst_op2_d >> 5) * 4);
+			AddBitOffset((uint32_t)(((int32_t)inst_op2_d >> 5) * 4));
 			goto l_M_Ed;
 		case M_EdGdIb:
 			inst_imm_d=Fetchb();
@@ -190,20 +213,32 @@ l_M_Ed:
 		case M_POPd:
 			inst_op1_d = Pop_32();
 			break;
+		/* 0F 00 and 0F 01: only some of the instructions read their operand (INVLPG [address] must not) */
+		case M_GRP6:	/* LLDT, LTR, VERR, VERW */
+			if (inst.rm_index>=2 && inst.rm_index<=5) goto l_M_Ew;
+			break;
+		case M_GRP7:	/* LMSW */
+			if (inst.rm_index==6) goto l_M_Ew;
+			break;
 		case M_GRP:
 			inst.code=Groups[inst.code.op][inst.rm_index];
+			if (!inst.code.extra) goto illegalopcode;	/* undefined: FE /2-6, FF /7, 0F BA /0-3 */
 			goto l_MODRMswitch;
 		case M_SHIFT_Ib:
 			inst_op2_d = Fetchb() & 0x1f;
-			if (!inst_op2_d)		/* count 0: no operation, flags unchanged */
-				goto nextopcode;
 			inst.code=Groups[inst.code.op][inst.rm_index];
+			if (!inst_op2_d) {		/* count 0: flags unchanged, but memory is still written */
+				if (inst.rm>=0xc0) goto nextopcode;
+				inst.code.op=0;
+			}
 			goto l_MODRMswitch;
 		case M_SHIFT_CL:
 			inst_op2_d = reg_cl & 0x1f;
-			if (!inst_op2_d)		/* count 0: no operation, flags unchanged */
-				goto nextopcode;
 			inst.code=Groups[inst.code.op][inst.rm_index];
+			if (!inst_op2_d) {		/* count 0: flags unchanged, but memory is still written */
+				if (inst.rm>=0xc0) goto nextopcode;
+				inst.code.op=0;
+			}
 			goto l_MODRMswitch;
 		case M_SHIFT_1:
 			inst_op2_d=1;
@@ -300,12 +335,15 @@ l_M_Ed:
 	case L_PREREPNE:
 		inst.prefix|=PREFIX_REP;
 		inst.repz=false;
+		inst.opt_prefix=MP_F2;
 		goto restartopcode;
 	case L_PREREP:
 		inst.prefix|=PREFIX_REP;
 		inst.repz=true;
+		inst.opt_prefix=MP_F3;
 		goto restartopcode;
 	case L_PREOP:
+		if (inst.opt_prefix != MP_F2 && inst.opt_prefix != MP_F3) inst.opt_prefix=MP_66;	/* those count more, in any order */
 		inst.entry=(cpu.code.big ^ 1u) * 0x200u;
 		goto restartopcode;
 	case L_PREADD:
@@ -453,7 +491,15 @@ l_M_Ed:
 		if (CPU_CLI()) RunException();
 		goto nextopcode;
 	case D_STI:
-		if (CPU_STI()) RunException();
+		{
+			const bool if_before=GETFLAG(IF)!=0;
+			if (CPU_STI()) RunException();
+			if (CPU_STI_SliceEnd(if_before)) {
+				// the next instruction runs before an interrupt
+				CPU_CycleLeft+=CPU_Cycles-1;
+				CPU_Cycles=1;
+			}
+		}
 		goto nextopcode;
 	case D_STC:
 		FillFlags();SETFLAGBIT(CF,true);
@@ -493,7 +539,7 @@ l_M_Ed:
 	case D_WAIT:
 		if (FPU_WaitException()) EXCEPTION(EXCEPTION_NM);
 #if C_FPU
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);
+		if (FPU_NumericException()) RunException();
 #endif
 		goto nextopcode;
 	case D_NOP:
@@ -564,7 +610,7 @@ l_M_Ed:
 		CPU_HLT(GetIP());
 		return CBRET_NONE;
 	case D_CLTS:
-		if (cpu.pmode && cpu.cpl) goto illegalopcode;
+		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 		cpu.cr0&=(~CR0_TASKSWITCH);
 		goto nextopcode;
 	case D_ICEBP:
@@ -572,11 +618,44 @@ l_M_Ed:
 		continue;
 	case D_RDTSC: {
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegalopcode;
-		int64_t tsc=(int64_t)(PIC_FullIndex()*(double)(CPU_CycleAutoAdjust?70000:CPU_CycleMax));
+		if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
+		const int64_t tsc=CPU_RDTSC();
 		reg_edx=(uint32_t)(tsc>>32);
 		reg_eax=(uint32_t)(tsc&0xffffffff);
 		break;
 		}
+	case D_RDMSR:
+	case D_WRMSR:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegalopcode;
+		/* #UD if the CPU has no MSRs ("enable msr" off), #GP(0) outside ring 0 (V86 mode included)
+		 * and for an MSR the CPU does not have */
+		if (!enable_msr) goto illegalopcode;
+		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+		if (!(inst.code.load == D_RDMSR ? CPU_RDMSR() : CPU_WRMSR())) EXCEPTION(EXCEPTION_GP);
+		goto nextopcode;
+	case D_INVD:	/* and WBINVD */
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+		goto nextopcode;
+	case D_RDPMC:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
+		if (!CPU_RDPMC()) EXCEPTION(EXCEPTION_GP);
+		goto nextopcode;
+	case D_SYSENTER:
+	case D_SYSEXIT:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto illegalopcode;
+		if (!(inst.code.load == D_SYSENTER ? CPU_SYSENTER() : CPU_SYSEXIT())) EXCEPTION(EXCEPTION_GP);
+		continue;	/* they set EIP */
+	case D_SYSCALL:
+		if (!CPU_HasSYSCALL() || !CPU_SYSCALL((uint32_t)(inst.cseip-SegBase(cs)))) goto illegalopcode;
+		continue;
+	case D_SYSRET:
+		if (!CPU_HasSYSCALL()) goto illegalopcode;
+		switch (CPU_SYSRET()) {
+			case 0: goto illegalopcode;
+			case -1: EXCEPTION(EXCEPTION_GP);
+		}
+		continue;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("LOAD:Unhandled code %d opcode %lx",inst.code.load,(unsigned long)inst.entry);
 		goto illegalopcode;

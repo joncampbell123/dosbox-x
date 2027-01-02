@@ -125,7 +125,7 @@ static INLINE void gen_reg_memaddr(HostReg reg,void* data,uint8_t op,uint8_t pre
 
 // Same as above, but with immediate addressing and a memory location
 static INLINE void gen_memaddr(uint8_t modreg,void* data,Bitu off,Bitu imm,uint8_t op,uint8_t prefix=0) {
-	int64_t diff = (int64_t)data-((int64_t)cache.pos+off+(prefix?7:6));
+	int64_t diff = (int64_t)data-((int64_t)cache_rwtox(cache.pos)+off+(prefix?7:6));
 //	if ((diff<0x80000000LL) && (diff>-0x80000000LL)) {
 	if ( (diff>>63) == (diff>>31) ) {
 		// RIP-relative addressing is offset after the instruction 
@@ -263,6 +263,22 @@ static void gen_extend_word(bool sign,HostReg reg) {
 
 
 
+#define DRC_HAS_SELECT
+// dest_reg=src_reg if cond_reg is not zero (all 32bit)
+static void gen_mov_if_nonzero(HostReg dest_reg,HostReg src_reg,HostReg cond_reg) {
+	cache_addb(0x85);						// test cond_reg,cond_reg
+	cache_addb(0xc0+(cond_reg<<3)+cond_reg);
+	cache_addw(0x450f);						// cmovnz dest_reg,src_reg
+	cache_addb(0xc0+(dest_reg<<3)+src_reg);
+}
+
+#define DRC_HAS_BSWAP
+// swap the bytes of a 32bit register
+static void gen_bswap(HostReg reg) {
+	cache_addb(0x0f);						// bswap reg
+	cache_addb(0xc8+reg);
+}
+
 // add a 32bit value from memory to a full register
 static void gen_add(HostReg reg,void* op) {
 	gen_reg_memaddr(reg,op,0x03);		// add reg,[data]
@@ -298,6 +314,12 @@ static void gen_mov_direct_dword(void* dest,uint32_t imm) {
 static void INLINE gen_mov_direct_ptr(void* dest,DRC_PTR_SIZE_IM imm) {
 	gen_mov_reg_qword(HOST_EAX,imm);
 	gen_mov_word_from_reg(HOST_EAX,dest,true,0x48);		// 0x48 prefixes full 64-bit mov
+}
+
+// the same, all registers keep their values
+static void INLINE gen_mov_direct_ptr_keep(void* dest,DRC_PTR_SIZE_IM imm) {
+	gen_mov_direct_dword(dest,(uint32_t)imm);
+	gen_mov_direct_dword((uint8_t*)dest+4,(uint32_t)(imm>>32u));
 }
 
 
@@ -378,11 +400,37 @@ static INLINE void gen_lea(HostReg dest_reg,Bitu scale,Bits imm) {
 
 
 
+// rel32 of a "call rel32" at xpos (where it runs) to func, if func is in reach. It is when
+// the code cache is near DOSBox-X's code (cache_mmap_hint).
+static bool gen_call_rel32(const uint8_t* xpos,const void* func,uint32_t &rel) {
+	const int64_t diff=(int64_t)(uintptr_t)func-((int64_t)(uintptr_t)xpos+5);
+	if ((diff>>63)!=(diff>>31)) return false;
+	rel=(uint32_t)diff;
+	return true;
+}
+
+// Every call is 12 bytes at pos in the cache: call rel32 and a 7 byte nop when func is in
+// reach, else mov rax,func; call rax. gen_fill_function_ptr rewrites the 12 bytes of calls
+// recorded by InvalidateFlags (cache.pos before gen_call_function_raw or
+// gen_call_function_setup) with another call or with inline code.
+static void gen_call_patchable_write(uint8_t* pos,const void* func) {
+	uint32_t rel;
+	if (gen_call_rel32((const uint8_t*)cache_rwtox(pos),func,rel)) {
+		pos[0]=0xe8;
+		*(uint32_t*)(pos+1)=rel;
+		pos[5]=0x0f; pos[6]=0x1f; pos[7]=0x80;		// nop dword [rax+0]
+		*(uint32_t*)(pos+8)=0;
+	} else {
+		*(uint16_t*)(pos+0)=0xb848;
+		*(uint64_t*)(pos+2)=(uint64_t)(uintptr_t)func;
+		*(uint16_t*)(pos+10)=0xd0ff;
+	}
+}
+
 // generate a call to a parameterless function
 template <typename T> static void INLINE gen_call_function_raw(const T func) {
-	cache_addw(0xb848);
-	cache_addq((uint64_t)func);
-	cache_addw(0xd0ff);
+	gen_call_patchable_write(cache.pos,(const void*)func);
+	cache.pos+=12;
 }
 
 // generate a call to a function with paramcount parameters
@@ -393,7 +441,8 @@ template <typename T> static uint64_t INLINE gen_call_function_setup(const T fun
 	(void)fastcall;
 
 	uint64_t proc_addr = (uint64_t)cache.pos;
-	gen_call_function_raw(func);
+	gen_call_patchable_write(cache.pos,(const void*)func);
+	cache.pos+=12;
 	return proc_addr;
 }
 
@@ -594,6 +643,19 @@ static uint64_t gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 	return ((uint64_t)cache.pos-4);
 }
 
+// this backend supports translating code that can be restarted after a guest
+// page fault raised inside a helper (see dyn_pf_safe_call in decoder_basic.h)
+#define DRC_PAGING_SAFE
+
+// conditional jump if the byte at flag is nonzero; all registers keep their values
+// the destination is set by gen_fill_branch_long() later
+static uint64_t gen_create_branch_long_on_byte_nonzero(void* flag) {
+	gen_memaddr(0x3c,flag,1,0,0x80);	// cmp byte [flag],0
+	cache_addw(0x850f);			// jnz
+	cache_addd(0);
+	return ((uint64_t)cache.pos-4);
+}
+
 // compare 32bit-register against zero and jump if value less/equal than zero
 static uint64_t gen_create_branch_long_leqzero(HostReg reg) {
 	cache_addw(0xf883+(reg<<8));
@@ -706,7 +768,7 @@ static void gen_fill_function_ptr(uint8_t * pos,void* fct_ptr,Bitu flags_type) {
 			return;
 	}
 #endif
-	*(uint64_t*)(pos+2)=(uint64_t)fct_ptr;		// fill function pointer
+	gen_call_patchable_write(pos,fct_ptr);		// call the other function
 }
 #endif
 
@@ -756,6 +818,79 @@ static void gen_im_memop(uint8_t op,unsigned int reg,const void* ptr,unsigned in
 	if (imm_size==1) cache_addb(imm);
 }
 
+// reg (0-15) = ptr: lea reg,[rip+disp32] when in reach, else mov reg,imm64
+static void gen_im_addr(unsigned int reg,const void* ptr) {
+	const int64_t diff=(int64_t)(uintptr_t)ptr-((int64_t)(uintptr_t)cache_rwtox(cache.pos)+7);
+	if ((diff>>63)==(diff>>31)) {
+		cache_addb((uint8_t)(0x48u|((reg>>3u)<<2u)));		// REX.W (+R)
+		cache_addb(0x8d);
+		cache_addb((uint8_t)(0x05u|((reg&7u)<<3u)));		// [rip+disp32]
+		cache_addd((uint32_t)diff);
+	} else {
+		cache_addb((uint8_t)(0x48u|(reg>>3u)));		// REX.W (+B)
+		cache_addb((uint8_t)(0xb8u+(reg&7u)));			// mov reg,imm64
+		cache_addq((uint64_t)(uintptr_t)ptr);
+	}
+}
+
+/* ADD/SUB/CMP/AND/OR/XOR/TEST on dwords whose flags the next instruction (a Jcc) reads: the
+ * lazy flags are set in the generated code instead of the dynrec_*_dword helper call, the same
+ * stores (var1, var2, res, type). Operands in FC_OP1/FC_OP2, result in FC_RETOP. The flags
+ * optimization never rewrites this code: it is not queued with a position (dyn_queue_ftype). */
+#define DRC_INLINE_LAZYFLAGS
+
+static void gen_lazyflags_dword(Bitu ftype) {
+	uint8_t alu;						// the op's "r/m32,r32" opcode
+	switch (ftype) {
+		case t_ADDd: alu=0x01; break;
+		case t_SUBd: case t_CMPd: alu=0x29; break;
+		case t_ANDd: case t_TESTd: alu=0x21; break;
+		case t_ORd: alu=0x09; break;
+		case t_XORd: alu=0x31; break;
+		default: E_Exit("gen_lazyflags_dword: type %d",(int)ftype);
+	}
+	gen_im_memop(0x89,FC_OP1,&lflags.var1,0,0);			// mov [var1],op1
+	gen_im_memop(0x89,FC_OP2,&lflags.var2,0,0);			// mov [var2],op2
+	cache_addb(0x89);cache_addb((uint8_t)(0xc0+(FC_OP1<<3)));	// mov eax,op1
+	cache_addb(alu);cache_addb((uint8_t)(0xc0+(FC_OP2<<3)));	// add/sub/and/or/xor eax,op2
+	gen_im_memop(0x89,0,&lflags.res,0,0);				// mov [res],eax
+	const int64_t diff=(int64_t)(uintptr_t)&lflags.type-((int64_t)(uintptr_t)cache_rwtox(cache.pos)+11);
+	if ((diff>>63)==(diff>>31)) {
+		cache_addb(0x48);cache_addw(0x05c7);			// mov qword [rip+disp32],imm32
+		cache_addd((uint32_t)diff);
+	} else {
+		cache_addw(0xbb49);					// mov r11,&lflags.type
+		cache_addq((uint64_t)(uintptr_t)&lflags.type);
+		cache_addb(0x49);cache_addw(0x03c7);			// mov qword [r11],imm32
+	}
+	cache_addd((uint32_t)ftype);
+}
+
+/* The Jcc (cc in BR_* order, the x86 condition code) right after gen_lazyflags_dword: lflags.type
+ * is ftype for sure, so the op is redone on the host from the stored lazy flags and the
+ * branch is taken on the host flags (the cycle update in between changed them). PF is the host
+ * parity of the low result byte, as get_PF. Returns the rel8 of the taken branch, for
+ * gen_fill_branch, as gen_create_branch_on_nonzero. */
+static uint64_t gen_lazyflags_jcc(unsigned int cc,Bitu ftype) {
+	switch (ftype) {
+	case t_ADDd:
+		gen_im_memop(0x8b,0,&lflags.var1,0,0);				// mov eax,[var1]
+		gen_im_memop(0x03,0,&lflags.var2,0,0);				// add eax,[var2]
+		break;
+	case t_SUBd:
+	case t_CMPd:
+		gen_im_memop(0x8b,0,&lflags.var1,0,0);				// mov eax,[var1]
+		gen_im_memop(0x3b,0,&lflags.var2,0,0);				// cmp eax,[var2]
+		break;
+	default:								// AND/OR/XOR/TEST
+		gen_im_memop(0x8b,0,&lflags.res,0,0);				// mov eax,[res]
+		cache_addw(0xc085);						// test eax,eax
+		break;
+	}
+	cache_addb((uint8_t)(0x70+cc));cache_addb(0);				// jcc taken
+	return (uint64_t)cache.pos-1;
+}
+
 struct DrcInlineMemFix {
 	uint8_t* pos[8];
 	unsigned int count = 0;
@@ -801,8 +936,7 @@ static void gen_im_fill(uint8_t* pos) {
  * Uses r9-r11. */
 static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg reg,unsigned int size) {
 	drc_codepage_layout_init();
-	cache_addw(0xba49);						// mov r10,&paging.tlb.writehandler
-	cache_addq((uint64_t)(uintptr_t)&paging.tlb.writehandler[0]);
+	gen_im_addr(10,&paging.tlb.writehandler[0]);		// mov r10,&paging.tlb.writehandler
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
 	cache_addw(0xbb49);cache_addq(drc_codepage_layout.vptr);	// mov r11,vptr
 	cache_addb(0x4d);cache_addw(0x1a39);				// cmp [r10],r11
@@ -829,8 +963,10 @@ static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg reg,unsigned int 
 
 /* The page and TLB part of the fast path: the size byte access at the linear address in r8d,
  * a read into reg (zero extended) or a write of reg; jumps to the slow path go into fix.
+ * rmw (reads only): the page must also have a direct write pointer, so the write that follows
+ * cannot fault (the read-modify-write reads, see dynrec_rmw_unwritable).
  * Changes r9 and r10, and r11 for writes (gen_im_codepage_write). */
-static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size,bool write) {
+static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size,bool write,bool rmw=false) {
 	if (size>1) {
 		cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
 		cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
@@ -839,8 +975,13 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
 	}
 	cache_addb(0x45);cache_addw(0xc189);				// mov r9d,r8d
 	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);		// shr r9d,12
-	cache_addw(0xba49);						// mov r10,&paging.tlb.read/write
-	cache_addq((uint64_t)(uintptr_t)(write ? &paging.tlb.write[0] : &paging.tlb.read[0]));
+	if (rmw && !write) {
+		gen_im_addr(10,&paging.tlb.write[0]);		// mov r10,&paging.tlb.write
+		cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
+		cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
+		gen_im_jcc(fix,0x4);					// jz slow: the write could fault
+	}
+	gen_im_addr(10,(write ? &paging.tlb.write[0] : &paging.tlb.read[0]));		// mov r10,&paging.tlb.read/write
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
 	cache_addb(0x4d);cache_addw(0xd285);				// test r10,r10
 	uint8_t* direct=nullptr;
@@ -872,7 +1013,7 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
  * reg (zero extended like gen_mov_*_to_reg) or a write of reg. seg is the segment register to
  * check the limit of, or DRC_IM_NOSEG. Returns the jump over the slow path that follows, to
  * be filled with gen_im_fill after it. */
-static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg) {
+static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg,bool rmw=false) {
 	DrcInlineMemFix fix;
 	fix.wide=write;
 
@@ -881,18 +1022,18 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 	cache_addb((uint8_t)(0xc0u+(addr<<3u)));
 
 	if (seg!=DRC_IM_NOSEG) {
-		gen_im_memop(0xf6,0,&Segs_fast[seg],1,write?2:1);	// test byte [Segs_fast+seg],read 1 / write 2
+		gen_im_memop(0xf6,0,&Segs_check[seg].access,1,write?2:1);	// test byte [Segs_check.access],read 1 / write 2
 		gen_im_jcc(fix,0x4);					// jz slow
 		cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
-		gen_im_memop(0x2b,9,&Segs.phys[seg],0,0);		// sub r9d,[Segs.phys]: the offset
+		gen_im_memop(0x2b,9,&Segs_check[seg].base,0,0);	// sub r9d,[Segs_check.base]: the offset
 		if (size>1) {
 			cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
 			gen_im_jcc(fix,0x2);				// jc slow: past FFFFFFFFh
 		}
-		gen_im_memop(0x3b,9,&Segs.limit[seg],0,0);		// cmp r9d,[Segs.limit]
+		gen_im_memop(0x3b,9,&Segs_check[seg].limit,0,0);	// cmp r9d,[Segs_check.limit]
 		gen_im_jcc(fix,0x7);					// ja slow
 	}
-	gen_im_tlb_access(fix,reg,size,write);
+	gen_im_tlb_access(fix,reg,size,write,rmw);
 
 	cache_addw(0x00eb);						// jmp over the slow path
 	uint8_t* done=cache.pos-1;
@@ -900,6 +1041,149 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 	return done;
 }
 
+
+/* The check for a size byte write at the 32-bit linear address in addr (no segment check: done
+ * before) that cannot fault or reach a handler: the bytes are in one page with a direct TLB write
+ * pointer, the host address is then r10+r8. Jumps to the slow path go into fix. Uses r8-r10. */
+static void gen_im_write_direct_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size) {
+	cache_addb(0x41);					// mov r8d,addr
+	cache_addb(0x89);
+	cache_addb((uint8_t)(0xc0u+(addr<<3u)));
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
+	cache_addw(0x8141);cache_addb(0xf9);cache_addd(0x1000u-size);	// cmp r9d,0x1000-size
+	gen_im_jcc(fix,0x7);					// ja slow: crosses the page
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);	// shr r9d,12
+	gen_im_addr(10,&paging.tlb.write[0]);		// mov r10,&paging.tlb.write
+	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
+	cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
+	gen_im_jcc(fix,0x4);					// jz slow: no direct pointer
+}
+
+/* Copy the 8 or 10 bytes at src to the host address r10+r8 (after gen_im_write_direct_check).
+ * Uses rax and r11. */
+static void gen_im_copy_to_direct(const void* src,unsigned int size) {
+	cache_addw(0xbb49);cache_addq((uint64_t)(uintptr_t)src);	// mov r11,src
+	cache_addb(0x49);cache_addb(0x8b);cache_addb(0x03);	// mov rax,[r11]
+	cache_addb(0x4b);cache_addb(0x89);cache_addw(0x0204);	// mov [r10+r8],rax
+	if (size==10) {
+		cache_addb(0x41);cache_addw(0xb70f);cache_addw(0x0843);	// movzx eax,word [r11+8]
+		cache_addw(0x4366);cache_addb(0x89);cache_addb(0x44);cache_addw(0x0802);	// mov [r10+r8+8],ax
+	}
+}
+
+/* An 8-byte read at the 32-bit linear address in addr (no segment check: done before) into the
+ * 8 bytes at dst with one 64-bit load and one 64-bit store, when the bytes are in one page with
+ * a direct TLB pointer; returns the jump over the slow path (a C call) that follows. Uses rax,
+ * r8-r11. */
+static uint8_t* gen_im_read_q(HostReg addr,void* dst) {
+	DrcInlineMemFix fix;
+	fix.wide=false;
+	cache_addb(0x41);					// mov r8d,addr
+	cache_addb(0x89);
+	cache_addb((uint8_t)(0xc0u+(addr<<3u)));
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
+	cache_addw(0x8141);cache_addb(0xf9);cache_addd(0xff8);	// cmp r9d,0xff8
+	gen_im_jcc(fix,0x7);					// ja slow: crosses the page
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);	// shr r9d,12
+	gen_im_addr(10,&paging.tlb.read[0]);		// mov r10,&paging.tlb.read
+	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
+	cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
+	gen_im_jcc(fix,0x4);					// jz slow: no direct pointer
+	cache_addb(0x4b);cache_addb(0x8b);cache_addw(0x0204);	// mov rax,[r10+r8]
+	cache_addw(0xbb49);cache_addq((uint64_t)(uintptr_t)dst);	// mov r11,dst
+	cache_addb(0x49);cache_addb(0x89);cache_addb(0x03);	// mov [r11],rax
+	cache_addw(0x00eb);					// jmp over the slow path
+	uint8_t* done=cache.pos-1;
+	gen_im_fill_all(fix);
+	return done;
+}
+
+/* The segment limit check alone of a size byte operand (up to 108, the FPU's) at the 32-bit
+ * linear address in addr through segment seg (Segs_check, regs.h), for a segment whose type
+ * allows the access: returns the jump over the C check that follows (fill with gen_im_fill
+ * after it); the other cases fall into the C check. Uses r8, r9. */
+static uint8_t* gen_seg_limit_inline(HostReg addr,unsigned int size,bool write,unsigned int seg) {
+	DrcInlineMemFix fix;
+	fix.wide=false;
+	gen_im_memop(0xf6,0,&Segs_check[seg].access,1,write?2:1);	// test byte [Segs_check.access],read 1 / write 2
+	gen_im_jcc(fix,0x4);					// jz C
+	cache_addb(0x41);					// mov r9d,addr
+	cache_addb(0x89);
+	cache_addb((uint8_t)(0xc1u+(addr<<3u)));
+	gen_im_memop(0x2b,9,&Segs_check[seg].base,0,0);	// sub r9d,[Segs_check.base]: the offset
+	cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
+	gen_im_jcc(fix,0x2);					// jc C: past FFFFFFFFh
+	gen_im_memop(0x3b,9,&Segs_check[seg].limit,0,0);	// cmp r9d,[Segs_check.limit]
+	gen_im_jcc(fix,0x7);					// ja C
+	cache_addw(0x00eb);					// jmp over the C check
+	uint8_t* done=cache.pos-1;
+	gen_im_fill_all(fix);
+	return done;
+}
+
+/* The segment limit check of a MOVS/LODS/STOS (dynrec_string_slow, info as there) for the common
+ * cases: no REP (one access at (E)SI/(E)DI), or REP with DF=0 (count accesses upwards). When every
+ * access is inside the limit of a Segs_fast segment, EAX=0 and a jump over the C call that follows
+ * (returned, to be filled with gen_im_fill after it); else the C call decides. Uses r8-r11. */
+static uint8_t* gen_string_limit_inline(uint32_t info) {
+	DrcInlineMemFix fix;		// to the C call (rel32: both checks can exceed 127 bytes)
+	fix.wide=true;
+	const bool big=(info & 0x100u)!=0;
+	const bool rep=(info & 0x80u)!=0;
+	const unsigned int size=(info >> 4u) & 7u;
+	const unsigned int shift=(size==4) ? 2u : (size==2 ? 1u : 0u);
+	uint8_t* zero_count=nullptr;
+
+	if (rep) {
+		gen_im_memop(0x83,7,&cpu.direction,1,0);		// cmp dword [cpu.direction],0
+		gen_im_jcc(fix,0xe);					// jle C: DF=1
+		gen_im_memop(0x8b,10,&reg_ecx,0,0);			// mov r10d,[ecx]
+		if (!big) { cache_addw(0x8141);cache_addb(0xe2);cache_addd(0xffff); }	// and r10d,0xffff
+		cache_addb(0x45);cache_addw(0xd285);			// test r10d,r10d
+		cache_addw(0x840f);cache_addd(0);			// jz ok: nothing is accessed
+		zero_count=cache.pos-4;
+	}
+	for (unsigned int pass=0;pass<2;pass++) {
+		unsigned int seg;
+		const void* index_reg;
+		uint8_t need;
+		if (pass==0) {
+			if ((info & 7u)==7u) continue;
+			seg=info & 7u; index_reg=&reg_esi; need=1;
+		} else {
+			if (!(info & 8u)) continue;
+			seg=es; index_reg=&reg_edi; need=(info & 0x200u) ? 1 : 2;	// bit 9: ES only read
+		}
+		gen_im_memop(0xf6,0,&Segs_fast[seg],1,need);		// test byte [Segs_fast+seg],need
+		gen_im_jcc(fix,0x4);					// jz C
+		gen_im_memop(0x8b,8,index_reg,0,0);			// mov r8d,[esi/edi]
+		if (!big) { cache_addw(0x8141);cache_addb(0xe0);cache_addd(0xffff); }	// and r8d,0xffff
+		if (rep) {
+			cache_addb(0x4d);cache_addw(0xd189);		// mov r9,r10
+			if (shift) { cache_addb(0x49);cache_addw(0xe1c1);cache_addb((uint8_t)shift); }	// shl r9,shift
+			cache_addb(0x4f);cache_addw(0x448d);cache_addb(0x08);cache_addb(0xff);	// lea r8,[r8+r9-1]
+		} else if (size>1) {
+			cache_addb(0x49);cache_addw(0xc083);cache_addb((uint8_t)(size-1));	// add r8,size-1
+		}
+		if (!big) {
+			cache_addb(0x49);cache_addw(0xf881);cache_addd(0xffff);	// cmp r8,0xffff
+			gen_im_jcc(fix,0x7);				// ja C: wraps or crosses the 64 KB end
+		}
+		gen_im_memop(0x8b,9,&Segs.limit[seg],0,0);		// mov r9d,[Segs.limit+seg]
+		cache_addb(0x4d);cache_addw(0xc839);			// cmp r8,r9
+		gen_im_jcc(fix,0x7);					// ja C
+	}
+	if (zero_count) gen_im_fill32(zero_count);
+	cache_addw(0xc031);						// xor eax,eax
+	cache_addw(0x00eb);						// jmp over the C call
+	uint8_t* done=cache.pos-1;
+	gen_im_fill_all(fix);
+	return done;
+}
 
 // op rm32,reg32 (op is the "r/m,reg" form) for any of rax..r15
 static void gen_im_rr(uint8_t op,unsigned int reg,unsigned int rm) {
@@ -918,8 +1202,8 @@ static void gen_im_lea8(unsigned int dst,unsigned int base,int disp) {
 
 /* Fast path of PUSH (size bytes of val) and POP (into FC_RETOP, zero extended) through SS:ESP,
  * the work of dynrec_push_* / dynrec_pop_*: the new ESP from cpu.stack.mask/notmask at run
- * time, the expand-up SS limit check, the TLB access, then ESP. A stack the fast compare cannot
- * decide (expand-down, past the limit), a page crossing or a page without a direct pointer go
+ * time, the SS limit check (Segs_check), the TLB access, then ESP. A stack the fast compare cannot
+ * decide (past the limit), a page crossing or a page without a direct pointer go
  * to the slow path, the C call that follows. Returns the jump over it. Uses r8-r11 and EAX
  * (push) or FC_OP2 (pop) for the new ESP. */
 static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
@@ -941,15 +1225,15 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
 		gen_im_rr(0x09,10,e);					// or e,r10d: the new ESP
 		gen_im_memop(0x23,9,&cpu.stack.mask,0,0);		// and r9d,[mask]: offset of the pop
 	}
-	gen_im_memop(0xf6,0,&Segs_fast[ss],1,3);			// test byte [Segs_fast+ss],3: expand-up
+	gen_im_memop(0xf6,0,&Segs_check[ss].access,1,3);		// test byte [Segs_check.access],3
 	gen_im_jcc(fix,0x4);						// jz slow
+	gen_im_memop(0x03,9,&Segs.phys[ss],0,0);			// add r9d,[Segs.phys+ss]: linear
 	gen_im_rr(0x89,9,8);						// mov r8d,r9d
-	cache_addw(0x8341);cache_addb(0xc0);cache_addb((uint8_t)(size-1));	// add r8d,size-1
+	gen_im_memop(0x2b,9,&Segs_check[ss].base,0,0);			// sub r9d,[Segs_check.base]
+	cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
 	gen_im_jcc(fix,0x2);						// jc slow
-	gen_im_memop(0x3b,8,&Segs.limit[ss],0,0);			// cmp r8d,[Segs.limit+ss]
+	gen_im_memop(0x3b,9,&Segs_check[ss].limit,0,0);			// cmp r9d,[Segs_check.limit]
 	gen_im_jcc(fix,0x7);						// ja slow
-	gen_im_rr(0x89,9,8);						// mov r8d,r9d
-	gen_im_memop(0x03,8,&Segs.phys[ss],0,0);			// add r8d,[Segs.phys+ss]: linear
 	gen_im_tlb_access(fix,push ? val : (HostReg)HOST_EAX,size,push);
 	gen_im_memop(0x89,e,&reg_esp,0,0);				// mov [reg_esp],e
 
@@ -963,16 +1247,21 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
  * lflags.type is ftype, the type of the block's last flag-setting instruction: the operation
  * is redone on the host from the lazy flag operands and SETcc gives the result in FC_RETOP.
  * Any other type at run time goes to the slow path, the C getter call that follows. Covers
- * ADD, SUB/CMP, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF. PF stays in C:
- * get_PF takes the parity of the whole word or dword result. Returns the jump over the slow
- * path, or nullptr when there is no inline form. */
+ * ADD, ADC, SUB/CMP, SBB, AND/OR/XOR/TEST, NEG, and INC/DEC (ADC and SBB start from the carry
+ * in lflags.oldcf, INC and DEC keep the one in reg_flags). PF is the host parity of the low
+ * result byte, as get_PF. SHL/SHR/SAR: ZF, SF and PF from the result for any count; the conditions with CF or
+ * OF only for a count of 1 (checked at run time), the one count where those flags are defined
+ * and the getters give what the host does.
+ * Returns the jump over the slow path, or nullptr when there is no inline form. */
 #define DRC_INLINE_CONDITIONS
 
 static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
-	enum { K_ADD, K_SUB, K_LOGIC, K_INC, K_DEC } kind;
+	enum { K_ADD, K_ADC, K_SUB, K_SBB, K_LOGIC, K_INC, K_DEC, K_NEG, K_SHL, K_SHR, K_SAR } kind;
 	Bitu size;
 	if (ftype>=t_ADDb && ftype<=t_ADDd) { kind=K_ADD; size=ftype-t_ADDb; }
+	else if (ftype>=t_ADCb && ftype<=t_ADCd) { kind=K_ADC; size=ftype-t_ADCb; }
 	else if (ftype>=t_SUBb && ftype<=t_SUBd) { kind=K_SUB; size=ftype-t_SUBb; }
+	else if (ftype>=t_SBBb && ftype<=t_SBBd) { kind=K_SBB; size=ftype-t_SBBb; }
 	else if (ftype>=t_CMPb && ftype<=t_CMPd) { kind=K_SUB; size=ftype-t_CMPb; }
 	else if (ftype>=t_ORb && ftype<=t_ORd) { kind=K_LOGIC; size=ftype-t_ORb; }
 	else if (ftype>=t_ANDb && ftype<=t_ANDd) { kind=K_LOGIC; size=ftype-t_ANDb; }
@@ -980,9 +1269,11 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 	else if (ftype>=t_TESTb && ftype<=t_TESTd) { kind=K_LOGIC; size=ftype-t_TESTb; }
 	else if (ftype>=t_INCb && ftype<=t_INCd) { kind=K_INC; size=ftype-t_INCb; }
 	else if (ftype>=t_DECb && ftype<=t_DECd) { kind=K_DEC; size=ftype-t_DECb; }
+	else if (ftype>=t_NEGb && ftype<=t_NEGd) { kind=K_NEG; size=ftype-t_NEGb; }
+	else if (ftype>=t_SHLb && ftype<=t_SHLd) { kind=K_SHL; size=ftype-t_SHLb; }
+	else if (ftype>=t_SHRb && ftype<=t_SHRd) { kind=K_SHR; size=ftype-t_SHRb; }
+	else if (ftype>=t_SARb && ftype<=t_SARd) { kind=K_SAR; size=ftype-t_SARb; }
 	else return nullptr;
-	if (cc==0xa || cc==0xb) return nullptr;				// P, NP
-	if ((kind==K_INC || kind==K_DEC) && (cc==2 || cc==3 || cc==6 || cc==7)) return nullptr;	// B, NB, BE, NBE: CF
 	if (ftype>127) return nullptr;
 
 	DrcInlineMemFix fix;
@@ -1000,13 +1291,45 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
 		gen_im_memop((uint8_t)(0x3a + w),0,&lflags.var2,0,0,pfx);	// cmp al/ax/eax,[var2]
 		break;
+	case K_ADC:
+	case K_SBB:
+		gen_im_memop(0x8a,8,&lflags.oldcf,0,0);				// mov r8b,[oldcf] (0 or 1)
+		cache_addb(0x41);cache_addw(0xc080);cache_addb(0xff);		// add r8b,0xff: CF=oldcf
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+		gen_im_memop((uint8_t)((kind==K_ADC ? 0x12 : 0x1a) + w),0,&lflags.var2,0,0,pfx);	// adc/sbb al/ax/eax,[var2]
+		break;
 	case K_LOGIC:
 		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.res,0,0,pfx);	// mov al/ax/eax,[res]
 		if (pfx) cache_addb(pfx);
 		cache_addb((uint8_t)(0x84 + w));cache_addb(0xc0);		// test al/ax/eax,same
 		break;
+	case K_SHL:
+	case K_SHR:
+	case K_SAR:
+		if (cc!=0x4 && cc!=0x5 && cc!=0x8 && cc!=0x9 && cc!=0xa && cc!=0xb) {	// CF or OF
+			gen_im_memop(0x80,7,&lflags.var2,1,1);			// cmp byte [var2],1
+			gen_im_jcc(fix,0x5);					// jne slow
+			gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+			if (pfx) cache_addb(pfx);
+			cache_addb((uint8_t)(0xd0 + w));			// shl/shr/sar al/ax/eax,1
+			cache_addb(kind==K_SHL ? 0xe0 : (kind==K_SHR ? 0xe8 : 0xf8));
+		} else {
+			gen_im_memop((uint8_t)(0x8a + w),0,&lflags.res,0,0,pfx);	// mov al/ax/eax,[res]
+			if (pfx) cache_addb(pfx);
+			cache_addb((uint8_t)(0x84 + w));cache_addb(0xc0);	// test al/ax/eax,same
+		}
+		break;
+	case K_NEG:
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+		if (pfx) cache_addb(pfx);
+		cache_addb((uint8_t)(0xf6 + w));cache_addb(0xd8);		// neg al/ax/eax
+		break;
 	case K_INC:
 	case K_DEC:
+		if (cc==2 || cc==3 || cc==6 || cc==7) {				// B, NB, BE, NBE: CF is kept
+			gen_im_memop(0x8a,8,&reg_flags,0,0);			// mov r8b,[reg_flags]
+			cache_addb(0x41);cache_addw(0xe8d0);			// shr r8b,1: CF
+		}
 		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
 		if (pfx) cache_addb(pfx);
 		cache_addb((uint8_t)(0xfe + w));cache_addb(kind==K_INC ? 0xc0 : 0xc8);	// inc/dec al/ax/eax
@@ -1031,7 +1354,8 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
  * the run loop's MakeCodePage + FindCacheBlock would find. Anything else returns BR_Normal
  * as before. As in the dynamic_x86 core (core_dyn_x86/risc_x64.h). */
 #define DRC_DISPATCH
-#define DRC_DISPATCH_SIZE 2048u
+#define DRC_DISPATCH_BITS 12u
+#define DRC_DISPATCH_SIZE (1u << DRC_DISPATCH_BITS)
 static struct DrcDispatchEntry {
 	uint32_t lin;
 	uint32_t unused;
@@ -1040,7 +1364,7 @@ static struct DrcDispatchEntry {
 static uint8_t * drc_dispatch_stub = nullptr;	/* executable address */
 
 static INLINE void gen_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
-	DrcDispatchEntry &e = drc_dispatch[(lin ^ (lin >> 11u)) & (DRC_DISPATCH_SIZE - 1u)];
+	DrcDispatchEntry &e = drc_dispatch[(lin ^ (lin >> DRC_DISPATCH_BITS)) & (DRC_DISPATCH_SIZE - 1u)];
 	e.lin = lin;
 	e.block = block;
 }
@@ -1050,22 +1374,23 @@ static INLINE void gen_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
 static void gen_dispatch_init(void) {
 	DrcInlineMemFix fix;
 	memset(drc_dispatch,0,sizeof(drc_dispatch));
+	drc_dispatch[0].lin = 1;	// no block yet: slot 0 must not match linear address 0, which belongs there; 1 does not
 	drc_dispatch_stub=(uint8_t*)cache_rwtox(cache.pos);
 
 	gen_im_memop(0x8b,0,&Segs.phys[cs],0,0);			// mov eax,[cs base]
 	gen_im_memop(0x03,0,&reg_eip,0,0);				// add eax,[eip]
 	cache_addw(0xc189);						// mov ecx,eax
-	cache_addw(0xe9c1);cache_addb(11);				// shr ecx,11
+	cache_addw(0xe9c1);cache_addb(DRC_DISPATCH_BITS);		// shr ecx,DRC_DISPATCH_BITS
 	cache_addw(0xc131);						// xor ecx,eax
 	cache_addw(0xe181);cache_addd(DRC_DISPATCH_SIZE-1u);		// and ecx,size-1
 	cache_addw(0xe1c1);cache_addb(4);				// shl ecx,4
-	cache_addw(0xba48);cache_addq((uint64_t)(uintptr_t)&drc_dispatch[0]);	// mov rdx,drc_dispatch
+	gen_im_addr(2,&drc_dispatch[0]);	// mov rdx,drc_dispatch
 	cache_addb(0x3b);cache_addw(0x0a04);				// cmp eax,[rdx+rcx]
 	gen_im_jcc(fix,0x5);						// jne miss
 	cache_addb(0x4c);cache_addb(0x8b);cache_addw(0x0a44);cache_addb(8);	// mov r8,[rdx+rcx+8]: the block
 	cache_addb(0x41);cache_addw(0xc189);				// mov r9d,eax
 	cache_addb(0x41);cache_addw(0xe9c1);cache_addb(12);		// shr r9d,12
-	cache_addw(0xba49);cache_addq((uint64_t)(uintptr_t)&paging.tlb.readhandler[0]);	// mov r10,readhandler
+	gen_im_addr(10,&paging.tlb.readhandler[0]);		// mov r10,readhandler
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca0c);		// mov r9,[r10+r9*8]
 	cache_addb(0x4d);cache_addw(0x883b);cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.handler));	// cmp r9,[r8+page.handler]
 	gen_im_jcc(fix,0x5);						// jne miss
@@ -1086,10 +1411,78 @@ static void gen_dispatch_jmp(void) {
 	cache_addd((uint32_t)(drc_dispatch_stub - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
 }
 
+/* code that continues on another page is checked inline (dyn_jmp_link, dyn_check_crosspage in
+ * decoder_basic.h; core_dyn_x86/risc_x64.h has the same) */
+#define DRC_PAGE_CHECK
+
+static void gen_jmp_x(uint8_t * xto) {
+	cache_addb(0xe9);						// jmp rel32
+	cache_addd((uint32_t)(xto - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
+}
+
+/* rcx: what the TLB has for the page of CS:EIP, or for the one after it */
+static void gen_load_code_tlb(bool next_page) {
+	gen_im_memop(0x8b,1,&Segs.phys[cs],0,0);			// mov ecx,[cs base]
+	gen_im_memop(0x03,1,&reg_eip,0,0);				// add ecx,[eip]
+	cache_addw(0xe9c1);cache_addb(12);				// shr ecx,12
+	gen_im_addr(0,&paging.tlb.readhandler[0]);			// mov rax,readhandler
+	cache_addd(0xc84c8b48);cache_addb(next_page ? 8 : 0);		// mov rcx,[rax+rcx*8(+8)]
+}
+
+/* gen_jmp_ptr for a link to a block on another page: only while the TLB maps that page to the
+ * code page of the block. The run loop handles the rest, and links it anew. The check is in a stub,
+ * short jumps go over the exits of LOOP and Jcc. */
+static uint8_t * drc_link_check_stub[2] = {nullptr,nullptr};	/* executable addresses */
+static void gen_jmp_link_checked(void * ptr,Bitu index) {
+	cache_addw(0xba48);cache_addq((uint64_t)ptr);			// mov rdx,&link.to
+	gen_jmp_x(drc_link_check_stub[index]);
+}
+
+/* write the stub at cache.pos (in the link block page) */
+static void gen_link_check_init(Bitu index) {
+	DrcInlineMemFix fix;
+	drc_link_check_stub[index]=(uint8_t*)cache_rwtox(cache.pos);
+	cache_addb(0x48);cache_addw(0x128b);				// mov rdx,[rdx]
+	gen_load_code_tlb(false);
+	cache_addb(0x48);cache_addw(0x8a3b);cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.handler));	// cmp rcx,[rdx+page.handler]
+	gen_im_jcc(fix,0x5);						// jne miss
+	cache_addw(0xa2ff);cache_addd((uint32_t)offsetof(CacheBlockDynRec,cache.xstart));	// jmp [rdx+cache.xstart]
+	gen_im_fill_all(fix);
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+/* jumps to xto when the TLB maps the page after the one of CS:EIP to next_page, else falls through */
+static void gen_jmp_next_page_is(CodePageHandlerDynRec * next_page,uint8_t * xto) {
+	DrcInlineMemFix fix;
+	gen_load_code_tlb(true);
+	cache_addw(0xb848);cache_addq((uint64_t)next_page);		// mov rax,next_page
+	cache_addb(0x48);cache_addw(0xc83b);				// cmp rcx,rax
+	gen_im_jcc(fix,0x5);						// jne miss
+	gen_jmp_x(xto);
+	gen_im_fill_all(fix);
+}
+
 
 /* The checks after each x87 instruction (dyn_fpu_post_instruction) test the pending
  * exception and IRQ state inline instead of calling C every time (decoder.h). */
 #define DRC_INLINE_FPU_CHECKS
+
+// no unmasked exception pending ((sw & ~cw & 3Fh) == 0): a jz to fill with gen_im_fill
+static uint8_t* gen_fpu_no_unmasked_exception(void) {
+	gen_im_memop(0x8b,HOST_EAX,&fpu.cw.reg,0,0,0x66);	// mov ax,[fpu.cw]
+	cache_addw(0xd0f7);					// not eax
+	gen_im_memop(0x23,HOST_EAX,&fpu.sw.reg,0,0,0x66);	// and ax,[fpu.sw]
+	cache_addb(0xa8);cache_addb(FPUStatusWord::exceptionMask);	// test al,3Fh
+	cache_addw(0x0074);					// jz over the call
+	return cache.pos-1;
+}
+
+// CR0.EM and CR0.TS clear: a jz to fill with gen_im_fill
+static uint8_t* gen_fpu_no_coprocessor_exception(void) {
+	gen_im_memop(0xf6,0,&cpu.cr0,1,CR0_FPUEMULATION|CR0_TASKSWITCH);	// test byte [cpu.cr0],EM|TS
+	cache_addw(0x0074);					// jz over the call
+	return cache.pos-1;
+}
 
 /* x87 instructions run on the host FPU while the guest has every x87 exception masked
  * (dyn_fpu_dh.h). Needs long double to be the x87 format: the common FPU registers are

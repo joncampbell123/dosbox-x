@@ -31,6 +31,8 @@ void DEBUG_RefreshPage(char scroll);
 Bitu DEBUG_EnableDebugger(void);
 bool DEBUG_NeedsEmulatedCore(void);
 Bitu DEBUG_TakeLoopReturn(void);
+void DEBUG_CleanupBegin(void);
+void DEBUG_CleanupEnd(void);
 
 #if C_DEBUG
 bool DEBUG_AgentStep(bool over, bool* continued);

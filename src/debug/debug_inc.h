@@ -117,6 +117,8 @@ extern DBGBlock dbg;
 
 /* Local Debug Stuff */
 Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32);
+Bitu DasmLong(char* buffer, uint64_t pc, uint64_t cur_ip); /* 64-bit code (long mode) */
 int  DasmLastOperandSize(void);
+bool DasmIs8080(void); /* DasmI386() disassembles 8080 code: a NEC V20 or V30 in its 8080 mode */
 #endif
 

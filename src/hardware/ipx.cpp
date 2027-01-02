@@ -37,6 +37,7 @@
 #include "callback.h"
 #include "dos_system.h"
 #include "mem.h"
+#include "paging.h"
 #include "ipx.h"
 #include "ipxserver.h"
 #include "timer.h"
@@ -56,6 +57,8 @@ extern bool ne2k_ipx_redirect;
 
 bool NE2K_IsInit(void);
 bool NE2K_GetMacAddress(unsigned char *buf);
+bool NE2K_IPXTunnelReady(unsigned char *mac);
+void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned int len,unsigned int default_vari);
 
 struct ipxnetaddr {
 	Uint8 netnum[4];   // Both are big endian
@@ -211,6 +214,16 @@ void ECBClass::getFragDesc(uint16_t descNum, fragmentDescriptor *fragDesc) {
 	fragDesc->size = real_readw(RealSeg(ECBAddr), memoff);
 }
 
+/* The IRQ that runs the event service routines. No hardware is behind it.
+ * PC-98: IRQ 11 (INT 13h) belongs to the 1MB floppy controller there. IRQ 14 (INT 16h) is not used by anything. */
+static inline unsigned int IPX_ESR_IRQ(void) {
+	return IS_PC98_ARCH ? 14 : 11;
+}
+
+static inline uint8_t IPX_ESR_Vector(void) {
+	return (uint8_t)((IS_PC98_ARCH ? 0x10 : 0x70) + IPX_ESR_IRQ() - 8);
+}
+
 RealPt ECBClass::getESRAddr(void) {
 	assert(!dos_kernel_disabled);//Do NOT touch guest memory if the DOSBox kernel is not running!
 	return RealMake(real_readw(RealSeg(ECBAddr),
@@ -248,7 +261,7 @@ void ECBClass::NotifyESR(void) {
 			prevECB = useECB;
 		}
 		isInESRList = true;
-		PIC_ActivateIRQ(11);
+		PIC_ActivateIRQ(IPX_ESR_IRQ());
 	}
 	// this one does not want to be notified, delete it right away
 	else delete this;
@@ -420,6 +433,26 @@ static void IPX_AES_EventHandler(Bitu param)
 
 static void sendPacket(ECBClass* sendecb);
 
+/* Without an IPX tunnel (IPXNET), packets go over the NE2000 Ethernet emulation if that is connected to another
+ * DOSBox-X (ETHNET). The IPX address is then network 0 (this network) and the MAC address of the card. */
+static bool useEthernet(void) {
+	uint8_t mac[6];
+
+	if(incomingPacket.connected || !NE2K_IPXTunnelReady(mac)) return false;
+	memset(localIpxAddr.netnum, 0, sizeof(localIpxAddr.netnum));
+	memcpy(localIpxAddr.netnode, mac, sizeof(localIpxAddr.netnode));
+	return true;
+}
+
+/* Ethernet frame type for machines that have not sent anything yet */
+static unsigned int ethernetFrameType(void) {
+	const std::string type = static_cast<Section_prop *>(control->GetSection("ipx"))->Get_string("ethernet frame type");
+
+	if(type == "802.3") return IPX_OLD;
+	if(type == "ethernet_ii") return IPX_8137;
+	return IPX_OLD_LLC;
+}
+
 static void handleIpxRequest(void) {
 	ECBClass *tmpECB;
 
@@ -447,7 +480,7 @@ static void handleIpxRequest(void) {
 
 		case 0x0003:		// Send packet
 			tmpECB = new ECBClass(SegValue(es),reg_si);
-			if(!incomingPacket.connected) {
+			if(!incomingPacket.connected && !useEthernet()) {
 				tmpECB->setInUseFlag(USEFLAG_AVAILABLE);
 				tmpECB->setCompletionFlag(COMP_UNDELIVERABLE);
 				delete tmpECB;	// not notify?
@@ -512,10 +545,14 @@ static void handleIpxRequest(void) {
 			break;
 		}
 		case 0x0008:		// Get interval marker
-			reg_ax = mem_readw(0x46c); // BIOS_TIMER
+			if (IS_PC98_ARCH) // no such counter in the BIOS data area, count at the same rate (18.2 Hz)
+				reg_ax = (uint16_t)((uint64_t)(PIC_FullIndex() * (1193182.0 / 65536.0 / 1000.0)));
+			else
+				reg_ax = mem_readw(0x46c); // BIOS_TIMER
 			break;
 		case 0x0009:		// Get internetwork address
 		{
+			useEthernet(); // updates the address
 			LOG_IPX("IPX: Get internetwork address %2x:%2x:%2x:%2x:%2x:%2x",
 				localIpxAddr.netnode[5], localIpxAddr.netnode[4],
 				localIpxAddr.netnode[3], localIpxAddr.netnode[2],
@@ -635,8 +672,8 @@ static void receivePacket(uint8_t *buffer, int16_t bufSize) {
 		return;
 	}
 
-	// Check to see if ping packet
-	if(useSocket == 0x2) {
+	// Check to see if ping packet (IPXNET PING, tunnel only)
+	if(useSocket == 0x2 && incomingPacket.connected) {
 		// Is this a broadcast?
 		if((tmpHeader->dest.addr.byIP.host == 0xffffffff) &&
 			(tmpHeader->dest.addr.byIP.port == 0xffff)) {
@@ -660,6 +697,32 @@ static void receivePacket(uint8_t *buffer, int16_t bufSize) {
 		useECB = nextECB;
 	}
 	LOG_IPX("IPX: RX Packet loss!");
+}
+
+extern bool addipx;
+
+/* The IPX emulation of the DOSBox-X DOS kernel uses the Ethernet emulation, or will when it is connected */
+bool IPX_WantsEthernet(void) {
+	return addipx && !dos_kernel_disabled && !incomingPacket.connected;
+}
+
+/* IPX packet from the NE2000 Ethernet emulation */
+void IPX_IncomingEthernet(const unsigned char *destmac,const unsigned char *buf,unsigned int len) {
+	uint8_t packet[IPXBUFFERSIZE];
+	unsigned int ipxlen;
+
+	/* only for the DOSBox-X DOS kernel, and not if there is an IPX tunnel */
+	if(!addipx || dos_kernel_disabled || ne2k_ipx_redirect || !useEthernet()) return;
+	/* broadcasts and packets for this address */
+	if(memcmp(destmac, "\xFF\xFF\xFF\xFF\xFF\xFF", 6) && memcmp(destmac, localIpxAddr.netnode, 6)) return;
+
+	/* small frames are padded, the length is in the IPX header */
+	if(len < sizeof(IPXHeader)) return;
+	ipxlen = ((unsigned int)buf[2] << 8u) + buf[3];
+	if(ipxlen < sizeof(IPXHeader) || ipxlen > len || ipxlen > sizeof(packet)) return;
+
+	memcpy(packet, buf, ipxlen);
+	receivePacket(packet, (int16_t)ipxlen);
 }
 
 static void IPX_ClientLoop(void) {
@@ -786,7 +849,14 @@ static void sendPacket(ECBClass* sendecb) {
 		if(immedAddr[m]!=0xff) islocalbroadcast=false;
 	}
 	LOG_IPX("SEND crc:%2x",packetCRC(&outbuffer[0], packetsize));
-	if(!isloopback) {
+	if(!isloopback && !incomingPacket.connected) {
+		// Nothing routes packets here, so the node address of the destination is the MAC address.
+		// Only for another network it is the address of the router, which the program has to give.
+		const bool othernet = (outbuffer[6] | outbuffer[7] | outbuffer[8] | outbuffer[9]) != 0;
+		NE2K_SendIPX(othernet ? immedAddr : &outbuffer[10], &outbuffer[0], (unsigned int)packetsize, ethernetFrameType());
+		sendecb->setCompletionFlag(COMP_SUCCESS);
+	}
+	else if(!isloopback) {
 		outPacket.channel = UDPChannel;
 		outPacket.data = (Uint8 *)&outbuffer[0];
 		outPacket.len = packetsize;
@@ -1115,6 +1185,8 @@ public:
 					WriteOut("CONNECTED -- Server at %d.%d.%d.%d port %d\n", CONVIP(ipxServConnIp.host), udpPort);
 				} else {
 					WriteOut("DISCONNECTED\n");
+					if(useEthernet())
+						WriteOut("IPX packets use the NE2000 Ethernet emulation, connected with ETHNET.\nNode address: %02X:%02X:%02X:%02X:%02X:%02X\n", CONVIPX(localIpxAddr.netnode));
 				}
 				if(isIpxServer) {
 					WriteOut("List of active connections:\n\n");
@@ -1175,8 +1247,9 @@ Bitu IPX_ESRHandler(void) {
 		delete ESRList; //Destructor updates this pointer to the next value or NULL
 	}	// while
 
-	IO_WriteB(0xa0,0x63);	//EOI11
-	IO_WriteB(0x20,0x62);	//EOI2
+	// specific EOI for the IRQ, then for the cascade
+	IO_WriteB(IS_PC98_ARCH ? 0x08 : 0xa0,(uint8_t)(0x60 + IPX_ESR_IRQ() - 8));
+	IO_WriteB(IS_PC98_ARCH ? 0x00 : 0x20,IS_PC98_ARCH ? 0x67 : 0x62);
 	LOG_IPX("ESR: <<<<<<<<<<<<<<<");
 	return CBRET_NONE;
 }
@@ -1192,7 +1265,7 @@ private:
 	CALLBACK_HandlerObject callback_ipx;
 	CALLBACK_HandlerObject callback_esr;
 	CALLBACK_HandlerObject callback_ipxint;
-	RealPt old_73_vector = 0;
+	RealPt old_irq_vector = 0;
 	bool ipx_init;
 public:
 	IPX(Section* configuration):Module_base(configuration) {
@@ -1250,6 +1323,8 @@ public:
 		phys_writeb(w+6,(uint8_t)0x61);    // POPA
 		phys_writeb(w+7,(uint8_t)0xCF);    // IRET: restores flags, CS, IP
  
+		MEM_CodeWritten(phyDospage,32); /* other programs' code may have been there */
+
 		// IPX version 2.12
 		//phys_writeb(phyDospage+27,(uint8_t)0x2);
 		//phys_writeb(phyDospage+28,(uint8_t)0x12);
@@ -1258,19 +1333,19 @@ public:
 		RealPt ESRRoutineBase = RealMake(dospage, 0);
 
 		// Interrupt enabling
-		RealSetVec(0x73,ESRRoutineBase,old_73_vector);	// IRQ11
-		IO_WriteB(0xa1,IO_ReadB(0xa1)&(~8));			// enable IRQ11
+		RealSetVec(IPX_ESR_Vector(),ESRRoutineBase,old_irq_vector);
+		PIC_SetIRQMask(IPX_ESR_IRQ(),false);
 
 		addipx = true;
 		ipx_init = true;
 	}
 
 	void RemoveISR(void) {
-		if (old_73_vector != 0) {
+		if (old_irq_vector != 0) {
 			LOG(LOG_MISC,LOG_DEBUG)("IPX: Removing ISR handler from interrupt");
-			RealSetVec(0x73,old_73_vector);
-			IO_WriteB(0xa1,IO_ReadB(0xa1)|8);	// disable IRQ11
-			old_73_vector = 0;
+			RealSetVec(IPX_ESR_Vector(),old_irq_vector);
+			PIC_SetIRQMask(IPX_ESR_IRQ(),true);
+			old_irq_vector = 0;
 		}
 
 		/* The ISR was contained in dospage.
@@ -1282,6 +1357,7 @@ public:
 			PhysPt phyDospage = PhysMake(dospage,0);
 			for(uint8_t i = 0;i < 32;i++)
 				phys_writeb(phyDospage+i,(uint8_t)0x00);
+			MEM_CodeWritten(phyDospage,32);
 
 			dospage = 0;
 		}
@@ -1342,6 +1418,12 @@ void IPX_OnReset(Section*) {
 }
 
 void IPX_Setup(Section*) {
+	if (test != NULL && dospage == 0) {
+		/* The guest that was booted jumped to the reset vector, and DOS starts again without
+		 * VM_EVENT_RESET: IPX_DOSExit() has taken the interrupt handler away */
+		delete test;
+		test = NULL;
+	}
 	if (test == NULL) {
 		ne2k_ipx_redirect = false;
 		LOG(LOG_MISC,LOG_DEBUG)("Allocating IPX emulation");

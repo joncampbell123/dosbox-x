@@ -101,7 +101,7 @@ void DOS_InfoBlock::SetLocation(uint16_t segment) {
 	sSave(sDIB,bootDrive,(uint8_t)0);
 	sSave(sDIB,useDwordMov,(uint8_t)1);
 	sSave(sDIB,extendedSize,(uint16_t)(MEM_TotalPages()*4-1024));
-	sSave(sDIB,magicWord,(uint16_t)0x0001);		// dos5+
+	sSave(sDIB,magicWord,(uint16_t)(dos.version.major >= 5 ? 1 : 0));	// 1 for dos5+, 0 before
 
 	sSave(sDIB,sharingCount,(uint16_t)0);
 	sSave(sDIB,sharingDelay,(uint16_t)0);

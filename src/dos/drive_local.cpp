@@ -20,6 +20,7 @@
  */
 
 #include <stdio.h>
+#include <memory>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -1202,6 +1203,9 @@ void getdrivezpath(std::string &path, std::string const& dirname) {
     }
 }
 
+bool VFILE_RoomForHostFiles(void);
+void VFILE_RegisterOwned(const char* name, const std::shared_ptr<uint8_t>& data, uint32_t size, const char* dir);
+
 //  Change the argument name 'dir' to 'target_dir' to completely prevent shadowing issues
 void drivezRegister(std::string const& path, std::string const& target_dir, bool usecp) {
     int cp = dos.loaded_codepage;
@@ -1272,6 +1276,10 @@ void drivezRegister(std::string const& path, std::string const& target_dir, bool
     // PHASE 1: Register all regular files in the current directory first
     for(std::string const& name : names) {
         if(!name.size() || name.back() == '/') continue;
+        if(!VFILE_RoomForHostFiles()) {
+            LOG_MSG("Too many files for drive Z:, the rest of %s is missing", path.c_str());
+            break;
+        }
         if((!strcasecmp(name.c_str(), "AUTOEXEC.BAT") || !strcasecmp(name.c_str(), "CONFIG.SYS")) && target_dir == "/") continue;
 
         FILE* f = NULL;
@@ -1310,13 +1318,14 @@ void drivezRegister(std::string const& path, std::string const& target_dir, bool
             if (f_data) fread(f_data, sizeof(char), f_size, f);
             fclose(f);
         }
-        if(f_data) VFILE_Register(name.c_str(), f_data, f_size, vfile_dir_context.c_str());
+        if(f_data) VFILE_RegisterOwned(name.c_str(), std::shared_ptr<uint8_t>(f_data, free), f_size, vfile_dir_context.c_str());
         fztime = fzdate = 0;
     }
 
     // PHASE 2: Process subdirectories and recurse down afterwards
     for(std::string const& name : names) {
         if(!name.size() || name.back() != '/') continue;
+        if(!VFILE_RoomForHostFiles()) break;
 
         ht_stat_t temp_stat;
         host_name_ptr = CodePageGuestToHost((path + CROSS_FILESPLIT + name).c_str());

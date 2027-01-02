@@ -251,6 +251,28 @@ SDL_Window* GFX_SetSDLWindowMode(uint16_t width, uint16_t height, SCREEN_TYPES s
 void GFX_UpdateWindowSurface(void);
 void GFX_UpdateWindowSurfaceRects(const SDL_Rect *rects, int numrects);
 
+/* The open menus of the SDL drawn menu bar. sdl.surface does not contain them: code that shows sdl.surface (or parts of it) in
+ * the window without the functions above has a GFX_MenuOverlay while it does. */
+#if DOSBOXMENU_TYPE == DOSBOXMENU_SDLDRAW
+struct GFX_MenuOverlay {
+    GFX_MenuOverlay();
+    ~GFX_MenuOverlay();
+    GFX_MenuOverlay(const GFX_MenuOverlay &) = delete;
+    GFX_MenuOverlay &operator=(const GFX_MenuOverlay &) = delete;
+private:
+    bool drawn = false;
+};
+void GFX_MenuPopupClose(void);
+bool GFX_MenuPopupPresent(void);
+#else
+struct GFX_MenuOverlay {
+    GFX_MenuOverlay() { }
+    ~GFX_MenuOverlay() { }
+};
+static inline void GFX_MenuPopupClose(void) { }
+static inline bool GFX_MenuPopupPresent(void) { return false; }
+#endif
+
 #if defined(C_SDL2) && defined(C_OPENGL)/*HACK*/
 void SDL_GL_SwapBuffers(void);
 #endif

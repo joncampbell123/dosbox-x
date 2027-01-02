@@ -33,6 +33,8 @@
 #include "dosbox.h"
 #include "setup.h"
 #include "jfont.h"
+#include "gui_sysfont.h"
+#include "cross.h"
 #include "dos_inc.h"
 
 #include <SDL.h>
@@ -42,7 +44,12 @@
 #include <math.h> /* floor */
 extern unsigned int maincp;
 extern bool dos_kernel_disabled, isDBCSCP();
+uint8_t *GetDbcsFont(Bitu code);
 uint8_t *GetDbcs14Font(Bitu code, bool &is14);
+bool CodePageGuestToHostUTF16(uint16_t *d/*CROSS_LEN*/,const char *s/*CROSS_LEN*/);
+std::string GetDOSBoxXPath(bool withexe=false);
+extern bool font_16_init;
+extern uint8_t int10_font_16[256 * 16], int10_font_16_init[256 * 16], JPNHN16X[];
 
 namespace GUI {
 
@@ -63,6 +70,44 @@ Theme CurrentTheme = ThemeLight();
 // NEW theme
 ThemeWindows31 DefaultTheme = ThemeWindows31WindowsDefault();
 
+/* contrast of two colors, from 1 (none) to 21 (black and white), as defined by the WCAG */
+static double colorContrast(RGB a, RGB b) {
+	double l[2] = {0,0};
+	const RGB c[2] = {a,b};
+	const double weight[3] = {0.0722,0.7152,0.2126};
+	for (int i = 0; i < 2; i++) {
+		for (int j = 0; j < 3; j++) {
+			const double v = ((c[i] >> (j*8)) & 0xffu) / 255.0;
+			l[i] += weight[j] * (v <= 0.04045 ? v/12.92 : pow((v+0.055)/1.055,2.4));
+		}
+	}
+	return l[0] > l[1] ? (l[0]+0.05)/(l[1]+0.05) : (l[1]+0.05)/(l[0]+0.05);
+}
+
+/* the text color of the theme, or black or white if that is hard to read */
+static RGB readableColor(RGB text, RGB bg, double min_contrast) {
+	if (colorContrast(text,bg) >= min_contrast) return text;
+	return colorContrast(Color::Black,bg) >= colorContrast(Color::White,bg) ? Color::Black : Color::White;
+}
+
+/* enough for bold text and for the colors in help texts */
+static const double min_contrast = 3.0;
+
+RGB WindowTextColor() {
+	return readableColor(DefaultTheme.WindowText,DefaultTheme.ApplicationWorkspace,4.5);
+}
+
+RGB WindowTextColor(RGB color) {
+	const RGB text = WindowTextColor();
+	for (unsigned int i = 0; i < 8; i++) {
+		RGB c = Color::Black;
+		for (int j = 0; j < 24; j += 8)
+			c |= ((((color >> j) & 0xffu) * (8u-i) + ((text >> j) & 0xffu) * i) / 8u) << j;
+		if (colorContrast(c,DefaultTheme.ApplicationWorkspace) >= min_contrast) return c;
+	}
+	return text;
+}
+
 std::map<const char *,Font *,Font::ltstr> Font::registry;
 
 bool ToplevelWindow::mouseDoubleClicked(int x, int y, MouseButton button) {
@@ -81,9 +126,20 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 
 		Size wordstart = start;
 		int width = 0;
+		bool prevwide = false;
+		/* position in the line in characters, for text that is arranged in columns with spaces */
+		const int colwidth = columns ? font->getColumnWidth() : 0;
+		int column = 0, spaces = 0;
+		/* the color to return to, and the color that was selected before it is made readable */
+		const RGB basecolor = color;
+		RGB ansicolor = Color::Black;
+		bool wrapped = false;
 
 		while (start < len) {
-			switch (font->toSpecial(text[start])) {
+			Size n = 1;
+			const Font::SpecialChar special = font->toSpecial(text[start]);
+			if (special != Font::Space && special != Font::ESC) spaces = 0;
+			switch (special) {
 			case Font::CR:
 				if (wordstart != start) {
 					drawText(text,false,wordstart,start-wordstart);
@@ -92,6 +148,7 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 				}
 				wordstart++;
 				gotoXY(0,y);
+				column = 0; wrapped = false;
 				break;
 			case Font::LF:
 				if (wordstart != start) {
@@ -101,6 +158,7 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 				}
 				wordstart++;
 				gotoXY(0,y+font->getHeight());
+				column = 0; wrapped = false;
 				break;
 			case Font::BS:
 				if (wordstart != start) {
@@ -118,7 +176,7 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 					width = 0;
 				}
 				wordstart++;
-				gotoXY((((int)(x/font->getWidth()/8))+1)*8*font->getWidth(),y);
+				gotoXY((x/font->getTabWidth()+1)*font->getTabWidth(),y);
 				break;
 			case Font::Space:
 				if (wordstart != start) {
@@ -128,6 +186,9 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 				}
 				wordstart++;
 				font->drawString(this,text,start,1);
+				column++;
+				if (++spaces >= 3 && colwidth > 0 && !wrapped && column*colwidth > x && column*colwidth < (this->fw))
+					gotoXY(column*colwidth,y);
 				break;
 			case Font::ESC: // ignore ANSI sequences except for colors
 				if (wordstart != start) {
@@ -155,28 +216,39 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 								c = font->toSpecial(text[seqstart++]);
 							}
 							const RGB bright = 0x00808080u;
-							const RGB intensity = (color&bright?~0u:~bright);
+							const RGB intensity = (ansicolor&bright?~0u:~bright);
 							switch (param) {
-							case 0: setColor(Color::Black); break;
-							case 1: setColor(color | 0x00808080u); break;
-							case 30: setColor((Color::Black|bright) & intensity); break;
-							case 31: setColor(Color::Red & intensity); break;
-							case 32: setColor(Color::Green & intensity); break;
-							case 33: setColor(Color::Yellow & intensity); break;
-							case 34: setColor(Color::Blue & intensity); break;
-							case 35: setColor(Color::Magenta & intensity); break;
-							case 36: setColor(Color::Cyan & intensity); break;
-							case 37: setColor(Color::White & intensity); break;
+							case 0: ansicolor = Color::Black; break;
+							case 1: ansicolor |= bright; break;
+							case 30: ansicolor = (Color::Black|bright) & intensity; break;
+							case 31: ansicolor = Color::Red & intensity; break;
+							case 32: ansicolor = Color::Green & intensity; break;
+							case 33: ansicolor = Color::Yellow & intensity; break;
+							case 34: ansicolor = Color::Blue & intensity; break;
+							case 35: ansicolor = Color::Magenta & intensity; break;
+							case 36: ansicolor = Color::Cyan & intensity; break;
+							case 37: ansicolor = Color::White & intensity; break;
 							default: break;
 							}
+							setColor(ansicolor == Color::Black ? basecolor : WindowTextColor(ansicolor));
 						}
 					}
 				} while (0);
+				break;
 			default:
-				width += font->getWidth(text[start]);
-				if (x > 0 && x+width > (this->fw)) gotoXY(0,y+font->getHeight());
+				n = imin(font->charLength(text,start),len-start);
+				/* a line can also be wrapped before and after characters that are not written with spaces */
+				if (wordstart != start && (n > 1 || prevwide) && !font->noBreakBefore(text,start)) {
+					drawText(text,false,wordstart,start-wordstart);
+					wordstart = start;
+					width = 0;
+				}
+				width += n > 1 ? font->getWidth(text,start,n) : font->getWidth(text[start]);
+				column += (int)n;
+				if (x > 0 && x+width > (this->fw)) { gotoXY(0,y+font->getHeight()); wrapped = true; }
 			}
-			start++;
+			prevwide = n > 1;
+			start += n;
 		}
 		if (wordstart != start) drawText(text,false,wordstart,start-wordstart);
 		return;
@@ -204,48 +276,62 @@ bool ToplevelWindow::mouseDown(int x, int y, MouseButton button) {
 }
 
 Drawable::Drawable(int w, int h, RGB clear) :
-	buffer(new RGB[w*h]),
-	width(w), height(h),
+	buffer(new uint8_t[(size_t)w*(size_t)h*4u]),
+	pitch(w*4), format(), scale(1),
 	owner(true),
-	color(Color::Black),
 	font(NULL),
 	lineWidth(1),
 	tx(0), ty(0),
 	cx(0), cy(0),
 	cw(w), ch(h),
-    fw(w), fh(h),
+	fw(w), fh(h),
 	x(0), y(0)
 {
+	setColor(Color::Black);
 	this->clear(clear);
 }
 
 Drawable::Drawable(Drawable &src, RGB clear) :
-	buffer(new RGB[src.cw*src.ch]),
-	width(src.cw), height(src.ch),
+	buffer(new uint8_t[(size_t)src.cw*(size_t)src.scale*src.format.bytes*(size_t)src.ch*(size_t)src.scale]),
+	pitch(src.cw*src.scale*(int)src.format.bytes), format(src.format), scale(src.scale),
 	owner(true),
-	color(src.color),
 	font(src.font),
 	lineWidth(src.lineWidth),
 	tx(0), ty(0),
 	cx(0), cy(0),
 	cw(src.cw), ch(src.ch),
-    fw(src.fw), fh(src.fh),
+	fw(src.fw), fh(src.fh),
 	x(src.x), y(src.y)
 {
+	setColor(src.color);
 	if (clear != 0) {
 		this->clear(clear);
 	} else {
-		for (unsigned int h = 0; (int)h < src.ch; h++) {
-			memcpy(buffer+(size_t)src.cw*h,src.buffer+src.width*(h+(size_t)src.ty)+src.tx,4u*(size_t)src.cw);
-		}
+		const uint8_t *s = src.address(0,0);
+		for (int h = 0; h < ch*scale; h++) memcpy(buffer+(ptrdiff_t)h*pitch,s+(ptrdiff_t)h*src.pitch,(size_t)pitch);
 	}
+}
+
+Drawable::Drawable(void *pixels, int pitch, const PixelFormat &format, int w, int h, int scale) :
+	buffer((uint8_t*)pixels),
+	pitch(pitch), format(format), scale(scale),
+	owner(false),
+	font(NULL),
+	lineWidth(1),
+	tx(0), ty(0),
+	cx(0), cy(0),
+	cw(w), ch(h),
+	fw(w), fh(h),
+	x(0), y(0)
+{
+	setColor(Color::Black);
 }
 
 Drawable::Drawable(Drawable &src, int x, int y, int w, int h) :
 	buffer(src.buffer),
-	width(src.width), height(src.height),
+	pitch(src.pitch), format(src.format), scale(src.scale),
 	owner(false),
-	color(src.color),
+	color(src.color), pixel(src.pixel), invisible(src.invisible),
 	font(src.font),
 	lineWidth(src.lineWidth),
 	tx(src.tx+x), ty(src.ty+y),
@@ -261,13 +347,136 @@ Drawable::~Drawable()
 	if (owner) delete[] buffer;
 }
 
-void Drawable::clear(RGB clear)
+void Drawable::fillBlock(int x, int y, int w, int h)
 {
-	for (int y = cy; y < ch; y++) {
-		for (int x = cx; x < cw; x++) {
-			buffer[(y+ty)*width+x+tx] = clear;
+	if (x < cx) { w -= cx-x; x = cx; }
+	if (y < cy) { h -= cy-y; y = cy; }
+	if (w > cw-x) w = cw-x;
+	if (h > ch-y) h = ch-y;
+	if (w <= 0 || h <= 0 || invisible) return;
+
+	uint8_t *const first = address(x,y);
+
+	w *= scale; h *= scale;
+	switch (format.bytes) {
+	case 4: {
+		/* the common case, also used for single pixels */
+		uint8_t *row = first;
+		for (; h > 0; h--, row += pitch) {
+			uint32_t *p = (uint32_t*)row;
+			for (int i = 0; i < w; i++) p[i] = pixel;
+		}
+		return; }
+	case 3:
+		for (int i = 0; i < w; i++) {
+#if defined(WORDS_BIGENDIAN)
+			first[i*3+0] = (uint8_t)(pixel >> 16); first[i*3+1] = (uint8_t)(pixel >> 8); first[i*3+2] = (uint8_t)pixel;
+#else
+			first[i*3+0] = (uint8_t)pixel; first[i*3+1] = (uint8_t)(pixel >> 8); first[i*3+2] = (uint8_t)(pixel >> 16);
+#endif
+		}
+		break;
+	default:
+		for (int i = 0; i < w; i++) ((uint16_t*)first)[i] = (uint16_t)pixel;
+		break;
+	}
+
+	for (int i = 1; i < h; i++) memcpy(first+(ptrdiff_t)i*pitch,first,(size_t)w*format.bytes);
+}
+
+void Drawable::drawDots(int x, int y, int n, bool vertical)
+{
+	int &pos = vertical ? y : x;
+	const int clip1 = vertical ? cy : cx, clip2 = vertical ? ch : cw;
+
+	if (vertical ? (x < cx || x >= cw) : (y < cy || y >= ch)) return;
+	if (pos < clip1) { n -= clip1-pos; pos = clip1; }
+	if (n > clip2-pos) n = clip2-pos;
+	if ((x^y)&1) { pos++; n--; }
+	if (n <= 0 || invisible) return;
+
+	if (format.bytes == 4 && scale == 1) {
+		const ptrdiff_t step = vertical ? (ptrdiff_t)pitch*2 : 8;
+		uint8_t *p = address(x,y);
+		for (; n > 0; n -= 2, p += step) *(uint32_t*)p = pixel;
+	} else {
+		for (; n > 0; n -= 2, pos += 2) fillBlock(x,y,1,1);
+	}
+}
+
+template <typename T> void Drawable::drawBits(const unsigned char *bits, int step, int x, int y, int h, unsigned int invert, unsigned int mask)
+{
+	const T value = (T)pixel;
+	uint8_t *line = address(x,y);
+
+	for (; h > 0; h--, bits += step, line += (ptrdiff_t)pitch*scale) {
+		const unsigned int first = (*bits^invert)&mask;
+
+		if (scale == 1) {
+			T *p = (T*)line;
+			for (unsigned int b = first; b != 0; b = (b<<1)&0xffu, p++) {
+				if (b&0x80u) *p = value;
+			}
+		} else {
+			for (int i = 0; i < scale; i++) {
+				T *p = (T*)(line+(ptrdiff_t)i*pitch);
+				for (unsigned int b = first; b != 0; b = (b<<1)&0xffu, p += scale) {
+					if (b&0x80u) { for (int j = 0; j < scale; j++) p[j] = value; }
+				}
+			}
 		}
 	}
+}
+
+void Drawable::drawBitmap8(const unsigned char *bits, int step, int x, int y, int h, bool invert)
+{
+	const unsigned int inv = invert ? 0xffu : 0u;
+
+	if (y < cy) { h -= cy-y; bits += (ptrdiff_t)(cy-y)*step; y = cy; }
+	if (h > ch-y) h = ch-y;
+	if (h <= 0 || x >= cw || x+8 <= cx || invisible) return;
+
+	unsigned int mask = 0xffu;
+	if (x < cx) mask &= 0xffu>>(cx-x);
+	if (x+8 > cw) mask &= ~(0xffu>>(cw-x));
+
+	switch (format.bytes) {
+	case 4: drawBits<uint32_t>(bits,step,x,y,h,inv,mask); break;
+	case 2: drawBits<uint16_t>(bits,step,x,y,h,inv,mask); break;
+	default:
+		for (; h > 0; h--, bits += step, y++) {
+			const unsigned int b = (*bits^inv)&mask;
+			for (int i = 0; i < 8; i++) {
+				if (b&(0x80u>>i)) fillBlock(x+i,y,1,1);
+			}
+		}
+		break;
+	}
+}
+
+RGB Drawable::getPixel() const
+{
+	if (x < cx || x >= cw || y < cy || y >= ch) return Color::Transparent;
+
+	const uint8_t *const p = address(x,y);
+	switch (format.bytes) {
+	case 4: return format.unmap(*(const uint32_t*)p);
+#if defined(WORDS_BIGENDIAN)
+	case 3: return format.unmap(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]);
+#else
+	case 3: return format.unmap(((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]);
+#endif
+	default: return format.unmap(*(const uint16_t*)p);
+	}
+}
+
+void Drawable::clear(RGB clear)
+{
+	const RGB old = color;
+
+	setColor(clear);
+	fillBlock(cx,cy,cw-cx,ch-cy);
+	setColor(old);
 }
 
 void Drawable::drawDotLine(int x2, int y2)
@@ -275,6 +484,14 @@ void Drawable::drawDotLine(int x2, int y2)
 	int x0 = x2, x1 = x, y0 = y2, y1 = y;
 	int dx = x2-x1, dy = y2-y1;
 	drawPixel();
+
+	if (lineWidth == 1 && (dx == 0 || dy == 0)) {
+		/* the ends are always drawn */
+		if (dx != 0) drawDots(imin(x1,x2),y1,abs(dx)+1,false);
+		else if (dy != 0) drawDots(x1,imin(y1,y2),abs(dy)+1,true);
+		drawPixel(x0,y0);
+		return;
+	}
 
 	if (abs(dx) > abs(dy)) {
 		if (x1 > x2) {
@@ -309,6 +526,14 @@ void Drawable::drawLine(int x2, int y2)
 {
 	int x0 = x2, x1 = x, y0 = y2, y1 = y;
 	int dx = x2-x1, dy = y2-y1;
+
+	if (lineWidth == 1 && (dx == 0 || dy == 0)) {
+		/* nearly all lines */
+		fillBlock(imin(x1,x2),imin(y1,y2),abs(dx)+1,abs(dy)+1);
+		gotoXY(x0,y0);
+		return;
+	}
+
 	drawPixel();
 
 	if (abs(dx) > abs(dy)) {
@@ -389,7 +614,8 @@ void Drawable::fill()
 	int x0 = x, xmin;
 	RGB color = getPixel();
 
-	if (color == this->color) return;
+	/* compare as stored, the color may have been rounded */
+	if (invisible || color == format.unmap(pixel)) return;
 
 	for (x--; x >= 0 && getPixel() == color; x--) drawPixel();
 	xmin = ++x;
@@ -428,39 +654,35 @@ void Drawable::fillCircle(int d)
 
 void Drawable::fillRect(int w, int h)
 {
-	int x0 = x, y0 = y, w0 = w;
-	for (; h > 0; h--, y++) {
-		for (x = x0, w = w0; w > 0; w--, x++) {
-			drawPixel();
-		}
-	}
-	gotoXY(x0,y0);
+	fillBlock(x,y,w,h);
 }
 
 void Drawable::drawDrawable(Drawable &d, unsigned char alpha)
 {
 	int scw = d.cw, sch = d.ch, w, h;
-	RGB *src, *dest;
+	const int x0 = x, y0 = y;
+	const RGB old = color;
 
-	for (h = imax(d.cy,-ty-y); h < sch && y+h < ch; h++) {
-		src = d.buffer+d.width*((size_t)h+d.ty)+d.tx;
-		dest = buffer+width*((size_t)y+ty+h)+tx+x;
-		for (w = imax(d.cx,-tx-x); w < scw && x+w < cw; w++) {
-			RGB srcb = src[w], destb = dest[w];
+	for (h = imax(d.cy,cy-y0); h < sch && y0+h < ch; h++) {
+		for (w = imax(d.cx,cx-x0); w < scw && x0+w < cw; w++) {
+			RGB srcb = d.getPixel(w,h), destb = getPixel(x0+w,y0+h);
 			unsigned int sop = Color::A(srcb)*((unsigned int)alpha)/255;
 			unsigned int rop = Color::A(destb) + sop - Color::A(destb)*sop/255;
 			if (rop == 0) {
-				dest[w] = Color::Transparent;
+				setColor(Color::Transparent);
 			} else {
 				unsigned int dop = Color::A(destb)*(255-sop)/255;
 				unsigned int magval = ((destb&Color::MagentaMask)*dop+(srcb&Color::MagentaMask)*sop);
-				dest[w] = (((magval&0xffff)/rop)&Color::BlueMask) |
+				setColor((((magval&0xffff)/rop)&Color::BlueMask) |
 					(((magval&0xffff0000)/rop)&Color::RedMask) |
 					((((destb&Color::GreenMask)*dop+(srcb&Color::GreenMask)*sop)/rop)&Color::GreenMask) |
-					(rop<<Color::AlphaShift);
+					(rop<<Color::AlphaShift));
 			}
+			drawPixel();
 		}
 	}
+	setColor(old);
+	gotoXY(x0,y0);
 }
 
 void Drawable::drawText(const Char c, bool interpret)
@@ -470,7 +692,7 @@ void Drawable::drawText(const Char c, bool interpret)
 		case Font::CR: gotoXY(0,y); return;
 		case Font::LF: gotoXY(0,y+font->getHeight()); return;
 		case Font::BS: gotoXY(imax(0,x-font->getWidth()),y); return;
-		case Font::Tab: gotoXY((((int)(x/font->getWidth()/8))+1)*8*font->getWidth(),y); return;
+		case Font::Tab: gotoXY((x/font->getTabWidth()+1)*font->getTabWidth(),y); return;
 		default: break;
 		}
 		if (font->getWidth(c)+x > (this->fw)) gotoXY(0,y+font->getHeight());
@@ -499,6 +721,25 @@ void BitmapFont::drawChar(Drawable *d, const Char c) const {
     } else
         prvc = 0;
     dos.loaded_codepage = cpbak;
+
+	if (prvc <= 2 && width == 8 && row_step == 8 && col_step == -1 &&
+		widths == NULL && ascents == NULL && char_position == NULL && (character_step&7) == 0) {
+		/* the layout of the VGA fonts, one byte per line, or two for the characters that are twice as wide */
+		const int x = d->getX(), y = d->getY();
+
+		if (prvc == 0) {
+			d->drawBitmap8(bitmap+(ptrdiff_t)(character_step/8)*(ptrdiff_t)c,1,x,y-ascent,height,background_set);
+			d->gotoXY(x+8,y);
+		} else {
+			const int h = prvc==1?16:height, a = prvc==1?11:ascent;
+			d->drawBitmap8(optr,2,x,y-a,h,background_set);
+			d->drawBitmap8(optr+1,2,x+8,y-a,h,background_set);
+			d->gotoXY(x+16,y);
+			prvc = 0;
+		}
+		return;
+	}
+
 #define move(x) (ptr += (((x)+bit)/8-(((x)+bit)<0))*(prvc==1||prvc==2?2:1), bit = ((x)+bit+(((x)+bit)<0?8:0))%8)
 	int ht = prvc==1?16:height, at = prvc==1?11:ascent;
 	int rs = row_step;
@@ -532,20 +773,216 @@ void BitmapFont::drawChar(Drawable *d, const Char c) const {
 	prvc = 0;
 }
 
-void Timer::check_to(unsigned int ticks) {
-	if (ticks >= Timer::ticks) check(ticks - Timer::ticks);
+/* WenQuanYi Bitmap Song, for the languages that it is made for. It is read only when a character
+ * of two bytes is needed, and only the characters of the usual size are kept. */
+static const std::map<unsigned int,std::vector<uint16_t> > &wqyGlyphs() {
+	static std::map<unsigned int,std::vector<uint16_t> > glyphs;
+	static bool loaded = false;
+
+	if (loaded) return glyphs;
+	loaded = true;
+
+	const std::string dirs[] = { "", GetDOSBoxXPath(), Cross::GetPlatformConfigDir(), Cross::GetPlatformResDir() };
+	FILE *f = NULL;
+	for (size_t i = 0; i < sizeof(dirs)/sizeof(dirs[0]) && f == NULL; i++)
+		if (i == 0 || !dirs[i].empty()) f = fopen((dirs[i] + "wqy_12pt.bdf").c_str(),"rb");
+	if (f == NULL) return glyphs;
+
+	char line[256];
+	unsigned int code = 0, bits;
+	int w = 0, h = 0, left = 0, bottom = 0, row = -1;
+	std::vector<uint16_t> rows(16);
+	while (fgets(line,sizeof(line),f)) {
+		if (row >= 0) {
+			if (!strncmp(line,"ENDCHAR",7)) {
+				if (code >= 0x100) glyphs[code] = rows;
+				row = -1;
+			} else if (sscanf(line,"%x",&bits) == 1) {
+				/* the lines have as many bytes as the width needs */
+				/* they start one line above the ones of System, and Hangul is a bit smaller */
+				const int y = (code >= 0xac00 && code < 0xd7a4 ? 15 : 14)-bottom-h+row++;
+				if (w <= 8) bits <<= 8;
+				if (y >= 0 && y < 16) rows[(size_t)y] = (uint16_t)(left >= 0 ? (bits&0xffffu)>>left : bits<<-left);
+			}
+		} else if (!strncmp(line,"ENCODING ",9)) {
+			const int c = atoi(line+9);
+			code = c > 0 ? (unsigned int)c : 0u;
+		} else if (!strncmp(line,"BBX ",4)) {
+			if (sscanf(line+4,"%d %d %d %d",&w,&h,&left,&bottom) != 4 || w > 16 || left > 15 || left < -15) code = 0;
+		} else if (!strncmp(line,"BITMAP",6)) {
+			row = 0;
+			rows.assign(16,0);
+		}
+	}
+	fclose(f);
+	return glyphs;
 }
 
-void Timer::check(unsigned int ticks)
+/* Use the code page of the text while this object exists */
+struct TextCodePage {
+	const decltype(dos.loaded_codepage) saved;
+	TextCodePage() : saved(dos.loaded_codepage) { if (dos_kernel_disabled&&maincp) dos.loaded_codepage = maincp; }
+	~TextCodePage() { dos.loaded_codepage = saved; }
+};
+
+/* Unicode character of a character in the current code page, or 0 */
+static unsigned int toUnicode(unsigned int code) {
+	char text[8] = { 0 };
+	uint16_t uni[8] = { 0 };
+	if (code >= 0x100) { text[0] = (char)(code>>8); text[1] = (char)code; }
+	else text[0] = (char)code;
+	return CodePageGuestToHostUTF16(uni,text) && uni[1] == 0 ? uni[0] : 0u;
+}
+
+SystemFont::SystemFont(bool bold) : bold(bold), codepage(0), valid(false) {}
+
+int SystemFont::getHeight() const { return GUI_SYSFONT_HEIGHT; }
+int SystemFont::getAscent() const { return GUI_SYSFONT_ASCENT; }
+
+void SystemFont::update() const {
+	if (valid && codepage == dos.loaded_codepage) return;
+	valid = true;
+	codepage = dos.loaded_codepage;
+	dbl.clear();
+
+	/* half-width Katakana are not part of the VGA font */
+	const bool jis = IS_PC98_ARCH || IS_JEGA_ARCH || codepage == 932;
+	const unsigned char *vga = font_16_init && codepage && codepage != 437 ? int10_font_16_init : int10_font_16;
+	const GUISysFontGlyph *font = bold ? gui_sysfont : gui_sansfont;
+	const size_t count = bold ? sizeof(gui_sysfont)/sizeof(gui_sysfont[0]) : sizeof(gui_sansfont)/sizeof(gui_sansfont[0]);
+	for (unsigned int c = 0; c < 256; c++) {
+		Glyph &g = single[c];
+		const bool kana = jis && c >= 0xa1 && c <= 0xdf;
+		const unsigned int u = c < 0x20 || c == 0x7f || kana ? 0u : c < 0x7f ? c : toUnicode(c);
+		size_t a = 0, b = count;
+		while (a < b) {
+			const size_t m = (a+b)/2;
+			if (font[m].code < u) a = m+1; else b = m;
+		}
+		if (u != 0 && a < count && font[a].code == u) {
+			g.width = font[a].width;
+			g.embolden = false;
+			memcpy(g.rows,font[a].rows,sizeof(g.rows));
+		} else {
+			const unsigned char *p = kana ? JPNHN16X+17+c*16 : vga+c*16;
+			g.width = 8;
+			g.embolden = bold;
+			for (int i = 0; i < 16; i++) g.rows[i] = (uint16_t)(p[i]<<8);
+		}
+	}
+}
+
+const SystemFont::Glyph &SystemFont::getDouble(unsigned int code) const {
+	std::map<unsigned int,Glyph>::iterator i = dbl.find(code);
+	if (i != dbl.end()) return i->second;
+
+	Glyph &g = dbl[code];
+	g.width = 16;
+	g.embolden = bold;
+	if (codepage == 936 || codepage == 949 || codepage == 950 || codepage == 951) {
+		const std::map<unsigned int,std::vector<uint16_t> > &wqy = wqyGlyphs();
+		const std::map<unsigned int,std::vector<uint16_t> >::const_iterator w = wqy.find(toUnicode(code));
+		if (w != wqy.end()) {
+			memcpy(g.rows,&w->second[0],sizeof(g.rows));
+			return g;
+		}
+	}
+	const uint8_t *p = GetDbcsFont(code);
+	for (int y = 0; y < 16; y++) g.rows[y] = (uint16_t)((p[y*2]<<8) | p[y*2+1]);
+	return g;
+}
+
+void SystemFont::drawGlyph(Drawable *d, const Glyph &g) const {
+	const int x = d->getX(), y = d->getY();
+	unsigned char bits[32];
+
+	for (int i = 0; i < 16; i++) { bits[i*2] = (unsigned char)(g.rows[i]>>8); bits[i*2+1] = (unsigned char)g.rows[i]; }
+	for (int i = 0; i < (g.embolden?2:1); i++) {
+		d->drawBitmap8(bits,2,x+i,y-GUI_SYSFONT_ASCENT,16,false);
+		d->drawBitmap8(bits+1,2,x+i+8,y-GUI_SYSFONT_ASCENT,16,false);
+	}
+	d->gotoXY(x+g.width,y);
+}
+
+void SystemFont::drawChar(Drawable *d, const Char c) const {
+	if (c > 255) return;
+	const TextCodePage cp;
+	update();
+	drawGlyph(d,single[c]);
+}
+
+void SystemFont::drawString(Drawable *d, const String &s, Size start, Size len) const {
+	const TextCodePage cp;
+	update();
+	if (len > s.size()-start) len = (Size)(s.size()-start);
+	for (const Size end = start+len; start < end;) {
+		const Size n = imin(charLength(s,start),end-start);
+		if (n > 1) drawGlyph(d,getDouble((unsigned int)(s[start]*0x100+s[start+1])));
+		else if (s[start] < 256) drawGlyph(d,single[s[start]]);
+		start += n;
+	}
+}
+
+int SystemFont::getWidth(Char c) const {
+	if (c > 255) return 0;
+	const TextCodePage cp;
+	update();
+	return single[c].width;
+}
+
+int SystemFont::getWidth(const String &s, Size start, Size len) const {
+	const TextCodePage cp;
+	int width = 0;
+	update();
+	if (start >= s.size()) return 0;
+	if (len > s.size()-start) len = (Size)(s.size()-start);
+	for (const Size end = start+len; start < end;) {
+		const Size n = imin(charLength(s,start),end-start);
+		if (n > 1) width += 16;
+		else if (s[start] < 256) width += single[s[start]].width;
+		start += n;
+	}
+	return width;
+}
+
+Size SystemFont::charLength(const String &s, Size start) const {
+	if (start+1 >= s.size() || s[start] < 0x81 || s[start] > 255 || s[start+1] > 255) return 1;
+	const TextCodePage cp;
+	return (IS_PC98_ARCH || IS_JEGA_ARCH || isDBCSCP()) && isKanji1((uint8_t)s[start]) && isKanji2((uint8_t)s[start+1]) ? 2 : 1;
+}
+
+bool SystemFont::noBreakBefore(const String &s, Size start) const {
+	unsigned int c = (unsigned int)s[start];
+	if (charLength(s,start) > 1) {
+		const TextCodePage cp;
+		c = toUnicode(c*0x100+(unsigned int)s[start+1]);
+	}
+	/* closing punctuation, small Kana and the sign for long vowels */
+	static const uint16_t closing[] = {
+		'!', '%', ')', ',', '.', ':', ';', '?', ']', '}', 0x2019, 0x201d, 0x2026, 0x3001, 0x3002, 0x3009, 0x300b, 0x300d,
+		0x300f, 0x3011, 0x3015, 0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x30a1, 0x30a3,
+		0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3, 0x30e5, 0x30e7, 0x30fb, 0x30fc, 0xff01, 0xff05, 0xff09, 0xff0c, 0xff0e,
+		0xff1a, 0xff1b, 0xff1f, 0xff3d, 0xff5d };
+	for (size_t i = 0; i < sizeof(closing)/sizeof(closing[0]); i++) if (closing[i] == c) return true;
+	return false;
+}
+
+bool Timer::check_to(unsigned int ticks) {
+	return (ticks >= Timer::ticks) && check(ticks - Timer::ticks);
+}
+
+bool Timer::check(unsigned int ticks)
 {
+	bool expired = false;
+
 	if (timers.empty()) {
 		Timer::ticks += ticks;
-		return;
+		return false;
 	}
 
 	if (Timer::ticks > (Timer::ticks+ticks)) {
 		ticks -= (unsigned int)(-(int)Timer::ticks) - 1u;
-		check((unsigned int)(-(int)Timer::ticks) - 1u);
+		expired = check((unsigned int)(-(int)Timer::ticks) - 1u);
 	}
 
 	std::multimap<unsigned int,Timer_Callback*,Timer::ltuint>::iterator old, i = timers.lower_bound(Timer::ticks+1);
@@ -557,9 +994,13 @@ void Timer::check(unsigned int ticks)
 		old = i;
 		++i;
 		timers.erase(old);
+		expired = true;
 		unsigned int next = c->timerExpired(time);
-		if (next) add(c, time+next-Timer::ticks);
+		/* do not lose the timer if the next time is already over */
+		if (next) add(c, (time+next > Timer::ticks) ? (time+next-Timer::ticks) : next);
 	}
+
+	return expired;
 }
 
 void Timer::remove(const Timer_Callback *const timer)
@@ -669,6 +1110,7 @@ void Window::addChild(Window *child)
 void Window::removeChild(Window *child)
 {
 	children.remove(child);
+	if (mouseChild == child) mouseChild = NULL;
 	setDirty();
 }
 
@@ -832,6 +1274,9 @@ void WindowInWindow::scrollToWindow(Window *child) {
         int ext = (ry+child->getHeight()) - bh;
         if (ext > 0) scroll_pos_y += ext;
     }
+
+    /* the user could not scroll back without a scroll bar */
+    if (!hscroll) scroll_pos_x = 0;
 
     if (scroll_pos_x < 0) scroll_pos_x = 0;
     if (scroll_pos_y < 0) scroll_pos_y = 0;
@@ -1094,11 +1539,14 @@ void ToplevelWindow::paint(Drawable &d) const
 {
     // window frame (outer)
     d.setColor(DefaultTheme.WindowFrame);
-    d.fillRect(0, 0, width, height);
-    
-    // active border
+    d.drawRect(0, 0, width, height);
+
+    // active border, only what is visible around the inner area
     d.setColor(DefaultTheme.ActiveTitleBar);
-    d.fillRect(1, 1, width - 2, height - 2);
+    d.fillRect(1, 1, width - 2, 3);
+    d.fillRect(1, height - 4, width - 2, 3);
+    d.fillRect(1, 4, 4, height - 8);
+    d.fillRect(width - 5, 4, 4, height - 8);
 
     // window frame (inner)
     d.setColor(DefaultTheme.ApplicationWorkspace);
@@ -1150,8 +1598,9 @@ void ToplevelWindow::paint(Drawable &d) const
     const auto titleW = width - (25 + 6);
     const auto titleX = 25 + (titleW / 2 - titleFont->getWidth(title) / 2);
     d.setFont(titleFont);
-    d.setColor(active ? DefaultTheme.ActiveTitleBarText : DefaultTheme.InactiveTitleBarText);
-    d.drawText(titleX, 17, title, false, 0);
+    d.setColor(active ? readableColor(DefaultTheme.ActiveTitleBarText,DefaultTheme.ActiveTitleBar,min_contrast)
+                      : readableColor(DefaultTheme.InactiveTitleBarText,DefaultTheme.InactiveTitleBar,min_contrast));
+    d.drawText(titleX, 5 + (18 - titleFont->getHeight()) / 2 + titleFont->getAscent(), title, false, 0);
 }
 
 void Input::posToEnd(void) {
@@ -1175,11 +1624,12 @@ void Input::paint(Drawable &d) const
 	d.drawLine(1,1,width-3,1);
 	d.drawLine(1,1,1,height-3);
 
-	const Font *f = Font::getFont("input");
+	const Font *f = font;
 	d.setFont(f);
 
-	Drawable d1(d,3,4,width-6,height-8);
-	Drawable dr(d1,(multi?0:-offset),(multi?-offset:0),width-6+(multi?0:offset),height-8+(multi?offset:0));
+	const int pad = padding();
+	Drawable d1(d,3,pad,width-6,height-2*pad);
+	Drawable dr(d1,(multi?0:-offset),(multi?-offset:0),width-6+(multi?0:offset),height-2*pad+(multi?offset:0));
 
 	const Size start = imin(start_sel, end_sel), end = imax(start_sel, end_sel);
 	dr.drawText(0,f->getAscent()+1,text,multi,0,start);
@@ -1206,12 +1656,12 @@ void Input::paint(Drawable &d) const
 
 	if (blink && hasFocus()) {
 		if (insert) dr.drawLine(posx,posy,posx,posy+f->getHeight()+1);
-		else dr.fillRect(posx,posy,f->getWidth(text[pos]),f->getHeight()+1);
+		else dr.fillRect(posx,posy,pos<text.size()?f->getWidth(text,pos,nextPos(pos)-pos):f->getWidth(),f->getHeight()+1);
 	}
 }
 
 Size Input::findPos(int x, int y) {
-	const Font *f = Font::getFont("input");
+	const Font *f = font;
 	if (multi) y += offset;
 	else x += offset;
 	y = (y-4) / f->getHeight();
@@ -1220,12 +1670,14 @@ Size Input::findPos(int x, int y) {
 	while (line < y && pos < text.size()) if (f->toSpecial(text[pos++]) == Font::LF) line++;
 	Drawable d(width-6,1);
 	d.setFont(f);
+	Size prev = pos>0?pos-1:0;
 	while (pos <= text.size() && d.getY() == 0 && x > d.getX()) {
-		d.drawText(String(text), multi, pos, 1);
-		pos++;
+		const Size n = pos<text.size()?f->charLength(text,pos):1;
+		d.drawText(text, multi, pos, n);
+		prev = pos;
+		pos += n;
 	}
-	if (pos > 0) pos--;
-	return pos;
+	return prev;
 }
 
 bool Input::mouseDown(int x, int y, MouseButton button)
@@ -1251,7 +1703,7 @@ bool Input::mouseDragged(int x, int y, MouseButton button)
 
 bool Input::keyDown(const Key &key)
 {
-	const Font *f = Font::getFont("input");
+	const Font *f = font;
 	switch (key.special) {
 		case Key::None:
 			if (key.ctrl) {
@@ -1290,10 +1742,10 @@ bool Input::keyDown(const Key &key)
 			else text[pos++] = key.character;
 			break;
 		case Key::Left:
-			if (pos > 0) pos--;
+			pos = prevPos(pos);
 			break;
 		case Key::Right:
-			if (pos < text.size()) pos++;
+			pos = nextPos(pos);
 			break;
 		case Key::Down:
 			if (multi) pos = findPos(posx+3, posy-offset+f->getHeight()+4);
@@ -1316,7 +1768,9 @@ bool Input::keyDown(const Key &key)
 		case Key::Backspace:
 			if (!key.shift && start_sel != end_sel) clearSelection();
 			else if (pos > 0) {
-				text.erase(text.begin()+int(--pos));
+				const Size old = pos;
+				pos = prevPos(pos);
+				text.erase(text.begin()+int(pos),text.begin()+int(old));
 				if (start_sel > pos) start_sel = pos;
 				if (end_sel > pos) end_sel = pos;
 			}
@@ -1324,7 +1778,7 @@ bool Input::keyDown(const Key &key)
 		case Key::Delete:
 			if (key.shift) cutSelection();
 			else if (start_sel != end_sel) clearSelection();
-			else if (pos < text.size()) text.erase(text.begin()+int(pos));
+			else if (pos < text.size()) text.erase(text.begin()+int(pos),text.begin()+int(nextPos(pos)));
 			break;
 		case Key::Insert:
 			if (key.ctrl) copySelection();
@@ -1525,7 +1979,7 @@ void Checkbox::paint(Drawable &d) const
 	d.drawLine(3,(height/2)-6,3,(height/2)+4);
 
 	if (hasFocus()) {
-		d.setColor(Color::Black);
+		d.setColor(WindowTextColor());
 		d.drawDotRect(1,(height/2)-8,14,14);
 	}
 
@@ -1597,7 +2051,7 @@ void Radiobox::paint(Drawable &d) const
 	d.fillRect(6,(height/2)-3,4,8);
 
 	if (hasFocus()) {
-		d.setColor(Color::Black);
+		d.setColor(WindowTextColor());
 		d.drawDotRect(1,(height/2)-6,13,13);
 	}
 
@@ -1606,6 +2060,22 @@ void Radiobox::paint(Drawable &d) const
 		d.fillRect(6,(height/2),4,2);
 		d.fillRect(7,(height/2)-1,2,4);
 	}
+}
+
+bool Menu::mouseDragged(int x, int y, MouseButton button)
+{
+	(void)button;//UNUSED
+
+	if (!visible) return false;
+
+	Menubar *bar = dynamic_cast<Menubar*>(realparent);
+	if (bar != NULL && bar->switchMenu(x+getX(),y+getY())) return true;
+
+	if (x >= 0 && x < width && y >= 0 && y < height)
+		firstMouseUp = false;
+
+	selectItem(x,y);
+	return true;
 }
 
 void Menu::paint(Drawable &d) const
@@ -1652,9 +2122,9 @@ void Menu::paint(Drawable &d) const
 			if (index == selected && hasFocus()) {
 				d.setColor(DefaultTheme.Highlight);
 				d.fillRect(x,y-asc,cwidth,height);
-				d.setColor(DefaultTheme.HighlightedText);
+				d.setColor(readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast));
 			} else {
-				d.setColor(DefaultTheme.MenuText);
+				d.setColor(readableColor(DefaultTheme.MenuText,DefaultTheme.MenuBar,min_contrast));
 			}
 			d.drawText(x+7,y,(*i),false,0);
 			y += height;
@@ -1675,20 +2145,367 @@ void Menubar::paint(Drawable &d) const
 	d.drawLine(width,height-1);
 
 	int index = 0, x = 0;
+	d.setFont(f);
 	d.gotoXY(x,f->getAscent()+2);
 	for (std::vector<Menu*>::const_iterator i = menus.begin(); i != menus.end(); ++i, ++index) {
 		const int w = f->getWidth((*i)->getName());
 		if (index == selected && (*i)->isVisible()) {
 			d.setColor(DefaultTheme.Highlight);
-			d.fillRect(x,0,w+14,height-2);
-			d.setColor(DefaultTheme.HighlightedText);
+			d.fillRect(x,0,w+14,height-1);
+			d.setColor(readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast));
 		} else {
-			d.setColor(DefaultTheme.MenuText);
+			d.setColor(readableColor(DefaultTheme.MenuText,DefaultTheme.MenuBar,min_contrast));
 		}
 		d.gotoXY(x+7,f->getAscent()+2);
 		d.drawText((*i)->getName(),false);
 		x += w+14;
 	}
+}
+
+void DropDown::paint(Drawable &d) const
+{
+	const int bw = 17, bx = width-bw;
+
+	d.clear(CurrentTheme.EditableBackground);
+	d.setColor(Color::Black);
+	d.drawRect(0,0,width,height);
+	d.drawRect(bx,0,bw,height);
+
+	/* the button, in the same style as those of a scroll bar */
+	const bool pressed = list != NULL && list->isVisible() && list->held && !list->entered;
+	d.setColor(CurrentTheme.ButtonFiller);
+	d.fillRect(bx+1,1,bw-2,height-2);
+	if (pressed) {
+		d.setColor(CurrentTheme.Shadow3D);
+		d.drawLine(bx+1,1,width-2,1);
+		d.drawLine(bx+1,1,bx+1,height-2);
+	}
+	else {
+		d.setColor(CurrentTheme.Light3D);
+		d.drawLine(bx+1,1,width-3,1);
+		d.drawLine(bx+1,1,bx+1,height-3);
+		d.setColor(CurrentTheme.Shadow3D);
+		d.drawLine(bx+1,height-2,width-2,height-2);
+		d.drawLine(width-2,1,width-2,height-2);
+		d.drawLine(bx+2,height-3,width-2,height-3);
+		d.drawLine(width-3,2,width-3,height-3);
+	}
+
+	/* the arrow of Windows 3.1, 7x9 pixels */
+	const int ax = bx+(bw-7)/2+(pressed?1:0), ay = (height-9)/2+(pressed?1:0);
+	d.setColor(Color::Black);
+	d.fillRect(ax+2,ay,3,3);
+	for (int i = 0; i < 4; i++) d.drawLine(ax+i,ay+3+i,ax+6-i,ay+3+i);
+	d.drawLine(ax,ay+8,ax+6,ay+8);
+
+	const Font *f = Font::getFont("default");
+	const bool focus = hasFocus();
+	if (focus) {
+		d.setColor(DefaultTheme.Highlight);
+		d.fillRect(3,3,bx-6,height-6);
+	}
+	if (selected >= 0 && selected < (int)items.size()) {
+		Drawable dt(d,3,3,bx-6,height-6);
+		dt.setFont(f);
+		dt.setColor(focus ? readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast) : CurrentTheme.TextColor);
+		dt.drawText(2,(height-6-f->getHeight())/2+f->getAscent(),items[(unsigned int)selected],false,0);
+	}
+}
+
+void DropDown::openList(bool by_mouse)
+{
+	if (items.empty()) return;
+	if (list == NULL) list = new DropDownList(this);
+	list->open(by_mouse);
+}
+
+void DropDown::changeSelected(int index)
+{
+	if (index < 0 || index == selected) return;
+	setSelected(index);
+	executeAction(items[(unsigned int)index]);
+}
+
+int DropDown::findItem(int current, const Key &key, int page) const
+{
+	const int count = (int)items.size();
+
+	if (count == 0 || key.ctrl || key.alt || key.windows) return -1;
+	switch (key.special) {
+		case Key::Up:
+		case Key::Left:
+			return imax(current-1,0);
+		case Key::Down:
+		case Key::Right:
+			return imin(current+1,count-1);
+		case Key::PageUp:
+			return imax(current-page,0);
+		case Key::PageDown:
+			return imin(imax(current,0)+page,count-1);
+		case Key::Home:
+			return 0;
+		case Key::End:
+			return count-1;
+		case Key::None:
+			break;
+		default:
+			return -1;
+	}
+
+	/* the next item that starts with this character */
+	if (key.character <= ' ') return -1;
+	for (int i = 1; i <= count; i++) {
+		const int n = (current+i) % count;
+		const String &s = items[(unsigned int)n];
+		if (s.size() > 0 && s[0] < 128 && key.character < 128 && toupper((int)s[0]) == toupper((int)key.character)) return n;
+	}
+	return imax(current,0);
+}
+
+bool DropDown::mouseDown(int x, int y, MouseButton button)
+{
+	(void)x;//UNUSED
+	(void)y;//UNUSED
+
+	if (button != Left) return false;
+	/* this click has just closed the list */
+	if (list != NULL && list->closed_outside && list->closed_time == Timer::now()) return true;
+	openList(true);
+	return true;
+}
+
+bool DropDown::keyDown(const Key &key)
+{
+	if (key.special == Key::F4 || (key.alt && (key.special == Key::Down || key.special == Key::Up))) {
+		openList(false);
+		return true;
+	}
+	const int n = findItem(selected,key,DropDownList::max_items-1);
+	if (n < 0) return false;
+	changeSelected(n);
+	return true;
+}
+
+DropDownList::DropDownList(DropDown *owner) :
+	TransientWindow(owner,0,0,1,1), owner(owner), view(new WindowInWindow(this,0,0,1,1)), content(new Items(view,this)),
+	current(-1), rows(1), autoscroll(0), held(false), entered(false), scrollbar(false), closed_time(0), closed_outside(false)
+{
+	tabbable = false;
+	TransientWindow::setVisible(false);
+	view->enableBorder(true);
+}
+
+DropDownList::~DropDownList()
+{
+	Timer::remove(this);
+	owner->list = NULL;
+}
+
+void DropDownList::Items::paint(Drawable &d) const
+{
+	const Font *f = Font::getFont("default");
+	const int h = itemHeight();
+
+	d.clear(CurrentTheme.EditableBackground);
+	d.setFont(f);
+	for (int i = 0; i < (int)list->owner->items.size(); i++) {
+		if (i == list->current) {
+			d.setColor(DefaultTheme.Highlight);
+			d.fillRect(0,i*h,width,h);
+			d.setColor(readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast));
+		}
+		else d.setColor(CurrentTheme.TextColor);
+		d.drawText(4,i*h+f->getAscent(),list->owner->items[(unsigned int)i],false,0);
+	}
+}
+
+int DropDownList::itemAt(int y) const
+{
+	const int i = (y-1+view->scroll_pos_y)/itemHeight();
+	return imax(0,imin(i,(int)owner->items.size()-1));
+}
+
+bool DropDownList::inItems(int x, int y) const
+{
+	return x >= 0 && x < width-(view->vscroll?view->vscroll_display_width:0) && y >= 1 && y < height-1;
+}
+
+void DropDownList::highlight(int index)
+{
+	const int h = itemHeight();
+
+	current = index;
+	if (index >= 0) {
+		if (view->scroll_pos_y > index*h) view->scroll_pos_y = index*h;
+		if (view->scroll_pos_y < (index+1-rows)*h) view->scroll_pos_y = (index+1-rows)*h;
+	}
+	setDirty();
+}
+
+void DropDownList::scrollToItem()
+{
+	const int h = itemHeight();
+
+	view->scroll_pos_y = ((view->scroll_pos_y+h/2)/h)*h;
+	setDirty();
+}
+
+void DropDownList::open(bool by_mouse)
+{
+	const int h = itemHeight();
+	const int count = (int)owner->items.size();
+	const int top = owner->getScreenY();
+	const int above = top, below = parent->getHeight()-(top+owner->getHeight());
+
+	/* below the field, or above it if there is more space */
+	rows = imin(count,max_items);
+	const bool up = rows*h+1 > below && above > below;
+	rows = imax(1,imin(rows,((up?above:below)-1)/h));
+
+	const int w = owner->getWidth();
+	const bool scroll = rows < count;
+	resize(w,rows*h+2);
+	view->scroll_pos_y = 0;
+	content->resize(w-1-(scroll?view->vscroll_display_width:1),count*h);
+	view->enableScrollBars(false,scroll);
+	view->resize(w,rows*h+2);
+	/* the borders overlap */
+	move(0,up?1-height:owner->getHeight()-1);
+
+	held = by_mouse;
+	entered = scrollbar = closed_outside = false;
+	highlight(owner->selected);
+	setVisible(true);
+}
+
+void DropDownList::close(bool accept)
+{
+	setVisible(false);
+	if (accept) owner->changeSelected(current);
+}
+
+void DropDownList::setVisible(bool v)
+{
+	autoscroll = 0;
+	Timer::remove(this);
+	TransientWindow::setVisible(v);
+	if (v) parent->mouseChild = this;
+}
+
+bool DropDownList::mouseDown(int x, int y, MouseButton button)
+{
+	if (!visible) return false;
+	if (button == WheelUp || button == WheelDown) {
+		view->scroll_pos_y = imax(0,imin(view->scroll_pos_y+(button == WheelUp?-3:3)*itemHeight(),view->scroll_pos_h));
+		setDirty();
+	}
+	else if (button == Left) {
+		held = false;
+		if (inItems(x,y)) {
+			entered = true;
+			highlight(itemAt(y));
+		}
+		else if (view->vscroll && x >= width-view->vscroll_display_width) {
+			scrollbar = true;
+			view->mouseDown(x,y,button);
+			if (view->vscroll_dragging) scrollToItem();
+		}
+	}
+	return true;
+}
+
+bool DropDownList::mouseDragged(int x, int y, MouseButton button)
+{
+	if (!visible) return false;
+	if (scrollbar) {
+		view->mouseDragged(x,y,button);
+		if (view->vscroll_dragging) scrollToItem();
+		return true;
+	}
+	if (button != Left) return true;
+	if (inItems(x,y)) entered = true;
+	if (!entered) return true;
+
+	const int dir = y < 1 ? -1 : (y >= height-1 ? 1 : 0);
+	if (dir == 0) highlight(itemAt(y));
+	if (dir != autoscroll) {
+		Timer::remove(this);
+		if (dir != 0) Timer::add(this,scroll_time);
+		autoscroll = dir;
+	}
+	return true;
+}
+
+Ticks DropDownList::timerExpired(Ticks time)
+{
+	(void)time;//UNUSED
+	if (!visible || autoscroll == 0) return 0;
+	highlight(imax(0,imin(current+autoscroll,(int)owner->items.size()-1)));
+	return scroll_time;
+}
+
+bool DropDownList::mouseUp(int x, int y, MouseButton button)
+{
+	if (!visible) return false;
+	if (scrollbar) {
+		scrollbar = false;
+		view->mouseUp(x,y,button);
+		scrollToItem();
+		return true;
+	}
+	if (button != Left) return true;
+
+	autoscroll = 0;
+	Timer::remove(this);
+	held = false;
+	if (entered && inItems(x,y)) {
+		highlight(itemAt(y));
+		close(true);
+	}
+	else if (entered) {
+		/* released somewhere else: nothing was selected */
+		entered = false;
+		highlight(owner->selected);
+	}
+	setDirty();
+	return true;
+}
+
+bool DropDownList::mouseDownOutside(MouseButton button)
+{
+	(void)button;//UNUSED
+	if (visible) {
+		close(false);
+		closed_outside = true;
+		closed_time = Timer::now();
+	}
+	/* the window below gets the click, too */
+	return false;
+}
+
+bool DropDownList::keyDown(const Key &key)
+{
+	if (!visible) return false;
+	if (key.special == Key::F4 || (key.alt && (key.special == Key::Down || key.special == Key::Up))) close(true);
+	else if (key.special == Key::Tab) {
+		close(true);
+		raiseOwner();
+		return parent->keyDown(key);
+	}
+	else {
+		const int n = owner->findItem(current,key,imax(1,rows-1));
+		if (n >= 0) highlight(n);
+	}
+	return true;
+}
+
+/* The list closes when the key is released, or else the window that has the focus next would get the release. */
+bool DropDownList::keyUp(const Key &key)
+{
+	if (!visible) return false;
+	if (key.special == Key::Enter) close(true);
+	else if (key.special == Key::Escape) close(false);
+	return true;
 }
 
 bool Button::keyDown(const Key &key)
@@ -1730,7 +2547,8 @@ void Frame::paint(Drawable &d) const {
 	d.drawLine(2,height-2,width-2,height-2);
 	d.drawLine(width-2,top+1);
 
-	d.setColor(CurrentTheme.TextColor);
+	d.setColor(WindowTextColor());
+	d.setFont(f);
 	d.drawText(11,f->getAscent()+1,label,false,0);
 }
 
@@ -1754,6 +2572,15 @@ Screen::Screen(Drawable *d) :
 	this->height = d->getClipHeight();
 }
 
+Screen::Screen(Size width, Size height, Drawable *d) :
+	Window(),
+	buffer(d),
+	buffer_i_alloc(d != NULL)
+{
+	this->width = (int)width;
+	this->height = (int)height;
+}
+
 Screen::~Screen()
 {
     if (buffer_i_alloc) delete buffer;
@@ -1769,7 +2596,7 @@ unsigned int Screen::update(void *surface, unsigned int ticks)
     return 0; // FIXME
     (void)ticks;//UNUSED
 	paintAll(*buffer);
-	RGB *buf = buffer->buffer;
+	RGB *buf = (RGB*)buffer->buffer;
 	for (y = 0; y < height; y++) {
 		for (x = 0; x < width; x++, buf++) {
 			RGB sval = surfaceToRGB(surface);
@@ -2126,91 +2953,174 @@ static const Key SDL_to_GUI(const SDL_keysym &key)
 #endif
 }
 
-/** \brief Internal class that handles different screen bit depths and layouts the SDL way */
-class SDL_Drawable : public Drawable {
-protected:
-	SDL_Surface *const surface;
+/** \brief Convert an SDL pixel format. Returns \c false if it is one that GUI::Drawable cannot draw to. */
+static bool SDL_to_GUI(PixelFormat &f, const SDL_PixelFormat &s)
+{
+	if (s.BytesPerPixel < 2 || s.BytesPerPixel > 4) return false;
+	/* each color needs 4 to 8 bits */
+	if (s.Rloss > 4 || s.Gloss > 4 || s.Bloss > 4) return false;
+	if ((s.Rmask >> s.Rshift) > 0xffu || (s.Gmask >> s.Gshift) > 0xffu || (s.Bmask >> s.Bshift) > 0xffu) return false;
 
-public:
-	SDL_Drawable(int width, int height, RGB clear = Color::Transparent) : Drawable(width, height, clear), surface(SDL_CreateRGBSurfaceFrom(buffer, width, height, 32, width*4, Color::RedMask, Color::GreenMask, Color::BlueMask, Color::AlphaMask)) {
-#if !defined(C_SDL2)
-	    surface->flags |= SDL_SRCALPHA;
-#endif
-	}
-
-	~SDL_Drawable() {
-	    SDL_FreeSurface(surface);
-	}
-
-    static bool get_dest_pix
-    (   char* sp, SDL_PixelFormat *sf, SDL_PixelFormat *df, Uint32* pix )
-    {   Uint8 r, g, b, a;
-               SDL_GetRGBA( *(Uint32*)sp, sf, &r, &g, &b, &a );
-        *pix = SDL_MapRGBA( df, r, g, b, a );
-        return a>0;
-    }
-
-    void update(SDL_Surface *dest, int scale) const {
-        char            *dp, *sp, *sr0, *dr, *dr0;
-        int              x, y, v, h;
-        uint32_t         pix;
-        SDL_PixelFormat *fmt, *df;
-        bool             is_alpha;
-
-        // Direct blitting for pixel-to-pixel scale:
-        if( scale == 1 )
-        {   SDL_BlitSurface(surface, NULL, dest, NULL);
-            return;
-        }
-
-        fmt  = surface->format;
-        df   = dest   ->format;
-        SDL_LockSurface( dest    );
-        SDL_LockSurface( surface );
-        dr0 = (char*)dest   ->pixels;
-        sr0 = (char*)surface->pixels;
-
-        for( y = 0; y < surface->h; y += 1 )
-        {   dp = dr0;
-            sp = sr0;
-            for( x = 0; x < surface->w; x += 1 )
-            {   is_alpha = get_dest_pix( sp, fmt, df, &pix );
-                for( h = 0; h < scale; h += 1 )
-                {   if( is_alpha )
-                    {   memcpy( dp, &pix, df->BytesPerPixel );  }
-                    dp += df->BytesPerPixel;
-                }
-                sp += fmt->BytesPerPixel;
-            }
-            sr0 = sr0 + surface->pitch;
-            
-            dr = dr0 + dest->pitch;
-            for( v = 0; v < scale - 1; v += 1 )
-            {   memcpy( dr, dr0, scale * surface->w * dest->format->BytesPerPixel );
-                dr = dr + dest->pitch;
-            }
-            dr0 = dr;
-        }
-        SDL_UnlockSurface( dest    );
-        SDL_UnlockSurface( surface );
-    }
-};
-
-ScreenSDL::~ScreenSDL() {
+	f.bytes = s.BytesPerPixel;
+	f.rshift = s.Rshift; f.gshift = s.Gshift; f.bshift = s.Bshift;
+	f.rloss = s.Rloss; f.gloss = s.Gloss; f.bloss = s.Bloss;
+	f.ashift = s.Amask ? s.Ashift : 0; f.aloss = s.Amask ? s.Aloss : 8;
+	return true;
 }
 
-ScreenSDL::ScreenSDL(SDL_Surface *surface, int scale) : Screen(new SDL_Drawable(surface->w/scale, surface->h/scale)), surface(surface), downx(0), downy(0), lastclick(0), lastdown(0), scale(scale) {
-	current_abs_time = start_abs_time = SDL_GetTicks();
-	current_time = 0;
+ScreenSDL::~ScreenSDL() {
+	if (shadow != NULL) SDL_FreeSurface(shadow);
+}
+
+ScreenSDL::ScreenSDL(SDL_Surface *surface, int scale) : Screen((Size)(surface->w/scale), (Size)(surface->h/scale), NULL), surface(surface), downx(0), downy(0), lastclick(0), lastdown(0), scale(scale), background(NULL), shadow(NULL), redraw(true), redraw_all(true), redraw_all_time(0), changed_time(0), changed(false) {
+	setChanged();
+	memset(&covered,0,sizeof(covered));
+	memset(&drawn,0,sizeof(drawn));
+
+	/* the timers do not start at zero again if there was another screen before */
+	current_time = Timer::now();
+	current_abs_time = SDL_GetTicks();
+	start_abs_time = current_abs_time - current_time;
+}
+
+SDL_Rect ScreenSDL::getArea(int x1, int y1, int x2, int y2) const {
+	SDL_Rect r;
+
+	x1 = imax(x1,0); x2 = imin(x2,imin(width,surface->w/scale));
+	y1 = imax(y1,0); y2 = imin(y2,imin(height,surface->h/scale));
+
+	memset(&r,0,sizeof(r));
+	if (x1 < x2 && y1 < y2) {
+		r.x = x1*scale; r.w = (x2-x1)*scale;
+		r.y = y1*scale; r.h = (y2-y1)*scale;
+	}
+	return r;
+}
+
+void ScreenSDL::drawBackground(SDL_Surface *target, int x1, int y1, int x2, int y2) const {
+	SDL_Rect src, dst;
+
+	if (x1 >= x2 || y1 >= y2) return;
+	memset(&src,0,sizeof(src));
+	src.x = x1; src.w = x2-x1;
+	src.y = y1; src.h = y2-y1;
+
+	/* SDL changes the rectangles to the part that was used */
+	dst = src;
+	if (background == NULL || x2 > background->w || y2 > background->h)
+		SDL_FillRect(target,&dst,SDL_MapRGB(target->format,0,0,0));
+	if (background != NULL) {
+		dst = src;
+		SDL_BlitSurface(background,&src,target,&dst);
+	}
+}
+
+SDL_Rect ScreenSDL::getCovered() const {
+	int x1 = width, y1 = height, x2 = 0, y2 = 0;
+
+	for (std::list<Window *>::const_iterator i = children.begin(); i != children.end(); ++i) {
+		const Window *w = *i;
+		if (!w->visible) continue;
+		x1 = imin(x1,w->x); x2 = imax(x2,w->x+w->width);
+		y1 = imin(y1,w->y); y2 = imax(y2,w->y+w->height);
+	}
+	return getArea(x1,y1,x2,y2);
+}
+
+Ticks ScreenSDL::nextUpdate() const
+{
+	const Uint32 spent = SDL_GetTicks() - redraw_all_time;
+	const Ticks redraw_ticks = (spent < redrawInterval()) ? (redrawInterval() - spent) : 1u;
+	const Ticks timer_ticks = Timer::next();
+
+	return (timer_ticks != 0 && timer_ticks < redraw_ticks) ? timer_ticks : redraw_ticks;
 }
 
 Ticks ScreenSDL::update(Ticks ticks)
 {
-	Timer::check_to(ticks);
-	paintAll(*buffer);
-	static_cast<SDL_Drawable*>(buffer)->update(surface, scale);
+	drawn.w = drawn.h = 0;
 
-	return Timer::next();
+	if (Timer::check_to(ticks)) redraw = true;
+
+	/* Show everything once in a while, in case that something else damaged the
+	 * contents of the window without an event. */
+	const Uint32 now = SDL_GetTicks();
+	if ((Uint32)(now - redraw_all_time) >= redrawInterval()) redraw_all = true;
+	if (changed && (Uint32)(now - changed_time) >= 1000u) changed = false;
+
+	if (!redraw && !redraw_all) return nextUpdate();
+
+	const SDL_Rect current = getCovered();
+	if (redraw_all) {
+		drawn.x = drawn.y = 0;
+		drawn.w = surface->w; drawn.h = surface->h;
+		redraw_all_time = now;
+	} else if (covered.w == 0) {
+		drawn = current;
+	} else if (current.w == 0) {
+		drawn = covered;
+	} else {
+		/* where the windows are now and where they were before */
+		const int x2 = imax(current.x+current.w,covered.x+covered.w);
+		const int y2 = imax(current.y+current.h,covered.y+covered.h);
+		drawn.x = imin(current.x,covered.x); drawn.w = x2-drawn.x;
+		drawn.y = imin(current.y,covered.y); drawn.h = y2-drawn.y;
+	}
+	covered = current;
+	redraw = redraw_all = false;
+	if (drawn.w == 0) return nextUpdate();
+
+	SDL_Surface *target = surface;
+	PixelFormat fmt;
+
+	if (!SDL_to_GUI(fmt,*surface->format)) {
+		if (shadow != NULL && (shadow->w != surface->w || shadow->h != surface->h)) {
+			SDL_FreeSurface(shadow);
+			shadow = NULL;
+		}
+		if (shadow == NULL)
+			shadow = SDL_CreateRGBSurface(SDL_SWSURFACE,surface->w,surface->h,32,Color::RedMask,Color::GreenMask,Color::BlueMask,0);
+		if (shadow == NULL || !SDL_to_GUI(fmt,*shadow->format)) {
+			drawn.w = drawn.h = 0;
+			return nextUpdate();
+		}
+		target = shadow;
+	}
+
+	/* The background is not visible below the largest window that covers its entire area */
+	SDL_Rect hidden;
+	memset(&hidden,0,sizeof(hidden));
+	for (std::list<Window *>::const_iterator i = children.begin(); i != children.end(); ++i) {
+		if ((*i)->visible && (*i)->isOpaque()) {
+			const SDL_Rect r = getArea((*i)->x,(*i)->y,(*i)->x+(*i)->width,(*i)->y+(*i)->height);
+			if ((int)r.w*(int)r.h > (int)hidden.w*(int)hidden.h) hidden = r;
+		}
+	}
+
+	if (hidden.w == 0) {
+		drawBackground(target,drawn.x,drawn.y,drawn.x+drawn.w,drawn.y+drawn.h);
+	} else {
+		/* above, below, left, right. All windows are within the area to draw. */
+		drawBackground(target,drawn.x,drawn.y,drawn.x+drawn.w,hidden.y);
+		drawBackground(target,drawn.x,hidden.y+hidden.h,drawn.x+drawn.w,drawn.y+drawn.h);
+		drawBackground(target,drawn.x,hidden.y,hidden.x,hidden.y+hidden.h);
+		drawBackground(target,hidden.x+hidden.w,hidden.y,drawn.x+drawn.w,hidden.y+hidden.h);
+	}
+
+	if (!SDL_MUSTLOCK(target) || SDL_LockSurface(target) == 0) {
+		{
+			Drawable d(target->pixels,target->pitch,fmt,imin(width,target->w/scale),imin(height,target->h/scale),scale);
+			paintAll(d);
+		}
+		if (SDL_MUSTLOCK(target)) SDL_UnlockSurface(target);
+	}
+
+	if (target != surface) {
+		SDL_Rect src = drawn, dst = drawn;
+		SDL_BlitSurface(target,&src,surface,&dst);
+	}
+
+	return nextUpdate();
 }
 
 void ScreenSDL::watchTime() {
@@ -2219,12 +3129,32 @@ void ScreenSDL::watchTime() {
 }
 
 void ScreenSDL::paint(Drawable &d) const {
-	d.clear(Color::Transparent);
+	/* the background was already drawn by update() */
 	test(d);
 }
 
 bool ScreenSDL::event(SDL_Event &event) {
+	const bool rc = handleEvent(event);
+
+	/* a menu that was closed must not keep the keyboard focus */
+	if (!children.empty() && children.back()->transient && !children.back()->visible) {
+		TransientWindow *w = dynamic_cast<TransientWindow*>(children.back());
+		if (w != NULL) w->raiseOwner();
+	}
+	return rc;
+}
+
+bool ScreenSDL::handleEvent(SDL_Event &event) {
 	bool rc;
+
+	/* The state of the windows only changes by events and timers. The contents of
+	 * the real window may be lost if it was covered, hidden or moved. */
+	redraw = true;
+#if defined(C_SDL2)
+	if (event.type == SDL_WINDOWEVENT) setChanged();
+#else
+	if (event.type == SDL_VIDEOEXPOSE || event.type == SDL_ACTIVEEVENT || event.type == SDL_VIDEORESIZE) setChanged();
+#endif
 
 #if defined(C_SDL2)
     /* handle mouse events only if it comes from the mouse.
@@ -2475,13 +3405,12 @@ void WindowInWindow::paintAll(Drawable &d) const {
         if (vscroll)
             w -= (vscroll?vscroll_display_width:0);
 
-        dchild.setColor(CurrentTheme.Shadow3D);
+        // Windows 3.1 draws a plain frame, in the same color as the border of the scroll bar
+        dchild.setColor(Color::Black);
         dchild.drawLine(0,0,w,0);
         dchild.drawLine(0,0,0,h);
-
-        dchild.setColor(CurrentTheme.Light3D);
         dchild.drawLine(0,h,w,h);
-        dchild.drawLine(w,0,w,h);
+        if (!vscroll) dchild.drawLine(w,0,w,h); // else the scroll bar has a border there
     }
 
     if (vscroll) {

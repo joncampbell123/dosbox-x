@@ -38,7 +38,9 @@
 #include "callback.h"
 #include "regs.h"
 #include "mem.h"
+#include "control.h"
 #include "cpu.h"
+#include "cpu_state.h"
 #include "debug.h"
 #include "paging.h"
 #include "inout.h"
@@ -51,9 +53,29 @@ extern bool do_lds_wraparound;
 extern bool enable_fpu;
 
 #define CACHE_MAXSIZE	(4096*3)
-#define CACHE_TOTAL		(1024*1024*8)
-#define CACHE_PAGES		(512)
-#define CACHE_BLOCKS	(128*1024)
+/* Windows 98 needs far more than 8 MB for its code (TODO.md, "Code cache"). Not on 32-bit hosts,
+ * where address space is short and the ARM branches reach 32 MB. */
+#if defined(__LP64__) || defined(_WIN64)
+# define CACHE_TOTAL	(1024*1024*32)
+# define CACHE_PAGES	(2048)
+# define CACHE_BLOCKS	(512*1024)
+/* A larger cache for a guest with a lot of memory (Windows 10), as in core_dyn_x86.cpp. ARM64 branches reach
+ * 128 MB, for the cache and the helper functions together (dynamic_alloc_common.h): not more than 2 there.
+ * PowerPC branches reach 32 MB. */
+# if defined(__x86_64__) || defined(_M_X64)
+#  define CACHE_LARGE_FACTOR	(8)
+# elif defined(__aarch64__) || defined(_M_ARM64)
+#  define CACHE_LARGE_FACTOR	(2)
+# else
+#  define CACHE_LARGE_FACTOR	(1)
+# endif
+#else
+# define CACHE_TOTAL	(1024*1024*8)
+# define CACHE_PAGES	(512)
+# define CACHE_BLOCKS	(128*1024)
+# define CACHE_LARGE_FACTOR	(1)
+#endif
+#define CACHE_LARGE_MEMORY	(256)		/* MB of guest memory above which the cache is larger */
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
 #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)
@@ -113,8 +135,15 @@ enum BlockReturnDynRec {
 	BR_Iret,
 	BR_CallBack,
 	BR_SMCBlock,
-	BR_Trap
+	BR_Trap,
+	BR_CrossPage
 };
+
+/* flags types beyond the lazy flags ones, for the flags optimization only (gen_fill_function_ptr):
+ * a MUL/IMUL whose CF/OF nothing reads before an instruction sets all flags again */
+#define DRC_FT_MULd   (t_LASTFLAG+1)	// MUL r/m32: EDX:EAX=EAX*op
+#define DRC_FT_IMULd  (t_LASTFLAG+2)	// IMUL r/m32: EDX:EAX=EAX*op, signed
+#define DRC_FT_DIMULd (t_LASTFLAG+3)	// IMUL r32,r/m32(,imm): the low 32 bits
 
 // identificator to signal self-modification of the currently executed block
 #define SMC_CURRENT_BLOCK	0xffff
@@ -132,6 +161,7 @@ static struct {
 } core_dynrec;
 
 
+#include "perf_jit.h"
 #include "core_dynrec/cache.h"
 
 #define X86			0x01
@@ -168,6 +198,7 @@ static struct {
 #include "core_dynrec/risc_armv8le.h"
 #endif
 
+#include "instructions.h"		// BT_Flags
 #include "core_dynrec/decoder.h"
 
 /* Dynarec on Windows ARM32 works, but only on Windows 10.
@@ -208,7 +239,11 @@ CacheBlockDynRec * LinkBlocks(BlockReturnDynRec ret) {
 		if (!block) return NULL;
 
 		// found it, link the current block to
-		cache.block.running->LinkTo(ret==BR_Link2,block);
+		// (a link to another page may lead to the block of a page that was there before)
+		if (cache.block.running->page.handler) {
+			cache.block.running->Unlink(ret==BR_Link2);
+			cache.block.running->LinkTo(ret==BR_Link2,block);
+		}
 		dyn_dispatch_note(temp_ip,block);
 		return block;
 	}
@@ -228,6 +263,8 @@ CacheBlockDynRec * LinkBlocks(BlockReturnDynRec ret) {
 */
 
 extern bool use_dynamic_core_with_paging;
+extern bool auto_determine_dynamic_core_paging;
+extern bool dos_kernel_disabled;
 extern int dynamic_core_cache_block_size;
 
 static bool paging_warning = true;
@@ -260,31 +297,37 @@ Bits CPU_Core_Dynrec_Run(void) {
     }
 #endif
 
-    /* Dynamic core is NOT compatible with the way page faults
-     * in the guest are handled in this emulator. Do not use
-     * dynamic core if paging is enabled. Do not comment this
-     * out, even if it happens to work for a minute, a half
-     * hour, a day, because it will turn around and cause
-     * Windows 95 to crash when you've become most comfortable
-     * with the idea that it works. This code cannot handle
-     * the sudden context switch of a page fault and it never
-     * will. Don't do it. You have been warned. */
-    if (paging.enabled && !use_dynamic_core_with_paging) {
-        if (paging_warning) {
-            LOG_MSG("Dynamic core warning: The guest OS/Application has just switched on 80386 paging, which is not supported by the dynamic core. The normal core will be used until paging is switched off again.");
-            paging_warning = false;
-        }
-
-        DRC_DH_FPU_FLUSH();
-        return CPU_Core_Normal_Run();
-    }
+    /* A page fault may switch to another task, and the faulting instruction has to be
+     * restarted later. The backends with DRC_PAGING_SAFE (x86, x86-64, ARMv8) leave the block
+     * and restart the instruction. The others take the fault in the middle of the block,
+     * where a task switch does not return to it: Windows 95 crashes sooner or later. With
+     * "use dynamic core with paging on=auto" they use the normal core for a booted guest
+     * system with paging. */
 
 #ifdef DRC_DH_FPU
 	// translate for the host FPU or the common FPU code as the control word asks
 	dh_fpu_mode_check();
 #endif
 
+	uint8_t * block_entry;
 	for (;;) {
+		// checked for each block: the last one may have switched paging on
+#ifdef DRC_PAGING_SAFE
+		const bool paging_allowed = use_dynamic_core_with_paging;
+#else
+		const bool paging_allowed = use_dynamic_core_with_paging && !(auto_determine_dynamic_core_paging && dos_kernel_disabled);
+#endif
+		if (paging.enabled && !paging_allowed) {
+			if (paging_warning) {
+				LOG_MSG("Dynamic core warning: The guest OS/Application has just switched on 80386 paging, which is not supported by the dynamic core. The normal core will be used until paging is switched off again.");
+				paging_warning = false;
+			}
+
+			/* the normal core can restart an instruction, whatever ran before it */
+			dosbox_allow_nonrecursive_page_fault = true;
+			DRC_DH_FPU_FLUSH();
+			return CPU_Core_Normal_Run();
+		}
 		dosbox_allow_nonrecursive_page_fault = false;
 		// Determine the linear address of CS:EIP
 		PhysPt ip_point=SegPhys(cs)+reg_eip;
@@ -296,7 +339,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 		// see if the current page is present and contains code
 		if (GCC_UNLIKELY(MakeCodePage(ip_point,chandler))) {
 			// page not present, throw the exception
-			CPU_Exception(cpu.exception.which,cpu.exception.error);
+			if (!CPU_ExceptionCatchReset(cpu.exception.which,cpu.exception.error)) return CBRET_NONE;
 			continue;
 		}
 
@@ -328,6 +371,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 				dh_fpu_mode_check();
 #endif
 				if (!nc_retcode) {
+					if (GCC_UNLIKELY(cpu_long.active)) return CBRET_NONE; // the guest just entered long mode
 					CPU_Cycles=old_cycles-1;
 					CPU_CycleLeft-=old_cycles;
 					/* the instruction raised an NMI (an I/O access the Ensoniq AudioPCI captures): take it now */
@@ -344,10 +388,13 @@ Bits CPU_Core_Dynrec_Run(void) {
 		dyn_dispatch_note((uint32_t)ip_point,block);
 
 run_block:
+		block_entry=block->cache.xstart;
+run_block_at:
 		cache.block.running=nullptr;
+		cache_cleared=0;
 		// now we're ready to run the dynamic code block
 //		BlockReturnDynRec ret=((BlockReturnDynRec (*)(void))(block->cache.start))();
-		BlockReturnDynRec ret=core_dynrec.runcode(block->cache.xstart);
+		BlockReturnDynRec ret=core_dynrec.runcode(block_entry);
 
         if (sizeof(CPU_Cycles) > 4) {
             // HACK: All dynrec cores for each processor assume CPU_Cycles is 32-bit wide.
@@ -379,6 +426,11 @@ run_block:
 			// modifying instruction (like ret) or some nontrivial cpu state
 			// changing instruction (for example switch to/from pmode),
 			// or the maximum number of instructions to translate was reached
+			if (GCC_UNLIKELY(cpu_long.active)) {
+				// the guest just entered long mode: another core goes on, with the EIP as it is now
+				CPU_EnterLongMode();
+				return CBRET_NONE;
+			}
 #if C_DEBUG
 #if C_HEAVY_DEBUG
 			if (DEBUG_HeavyIsBreakpoint()) return (Bits)debugCallback;
@@ -424,6 +476,32 @@ run_block:
 			if (block) goto run_block;
 			break;
 
+		case BR_CrossPage:
+			// The block continues on the next page, and the TLB does not have the page it was translated
+			// from there: the TLB was flushed, or the guest mapped another page or none. Nothing has run yet.
+			{
+				block=cache.block.running;
+				const PhysPt next_ip=(PhysPt)(((SegPhys(cs)+reg_eip)|0xfffu)+1u);
+				// only a look, the fault belongs to the instruction that gets there
+				const auto saved_cr2=paging.cr2;
+				const auto saved_which=cpu.exception.which;
+				const auto saved_error=cpu.exception.error;
+				CodePageHandlerDynRec * next_page=nullptr;
+				const bool fault=MakeCodePage(next_ip,next_page);
+				paging.cr2=saved_cr2;
+				cpu.exception.which=saved_which;
+				cpu.exception.error=saved_error;
+				// making a code page can release others, and the block with them
+				if (block->page.handler) {
+					if (!fault && next_page && block->crossblock && block->crossblock->page.handler==next_page) {
+						block_entry=block->cache.xbody;
+						goto run_block_at;
+					}
+					block->Clear();
+				}
+			}
+			break;
+
 		case BR_Trap:
 			// trapflag is set, switch to the trap-aware decoder
 	#if C_DEBUG
@@ -444,7 +522,8 @@ run_block:
 }
 
 Bits CPU_Core_Dynrec_Trap_Run(void) {
-	Bits oldCycles = CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
@@ -456,7 +535,8 @@ Bits CPU_Core_Dynrec_Trap_Run(void) {
 	// (allows hardware interrupts to be served without interaction)
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
 
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	// continue (either the trapflag was clear anyways, or the int1 cleared it)
 	cpudecoder = &CPU_Core_Dynrec_Run;
 

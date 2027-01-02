@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:English (United States)
 :DOSBOX-X:CODEPAGE:437
-:DOSBOX-X:VERSION:2026.12.01
+:DOSBOX-X:VERSION:2027.01.01
 :DOSBOX-X:REMARK:
 :AUTOEXEC_CONFIGFILE_HELP
 Lines in this section will be run at startup.
@@ -529,6 +529,10 @@ Directory %s does not exist.
 %s is not a directory
 
 .
+:PROGRAM_MOUNT_ERROR_TOO_LONG
+The path %s is too long to mount.
+
+.
 :PROGRAM_MOUNT_IMGMOUNT
 To mount image files, use the ←[34;1mIMGMOUNT←[0m command, not the ←[34;1mMOUNT←[0m command.
 
@@ -1032,14 +1036,22 @@ Booting from drive
 :PROGRAM_BOOT_UNSUPPORTED
 Unsupported boot mode
 .
-:PROGRAM_BOOT_SWAP_ALREADY
-Multiple disk images specified and another drive is already connected to the swap list
-.
 :PROGRAM_BOOT_NOT_SPECIFIED
 No images specified
 .
 :PROGRAM_BOOT_IS_PC88
 The D88 image appears to target PC-88 and cannot be booted.
+PC-88 disks boot with machine=pc98 and cputype=v20.
+
+.
+:PROGRAM_BOOT_PC88_ROM
+The file with the ROMs of a PC-8801 cannot be used: "pc-88 rom" in the [pc98]
+section has to be the path of a file of 112KB, or empty for the built-in ROMs.
+
+.
+:PROGRAM_BOOT_PC88
+Booting PC-88 disk from drive %c...
+
 .
 :PROGRAM_BOOT_BPS_TOOLARGE
 Bytes/sector too large
@@ -1100,6 +1112,7 @@ Must specify BIOS file to load.
 .
 :PROGRAM_BIOSTEST_OPEN_ERROR
 Can't open a file
+
 .
 :PROGRAM_BIOSTEST_TOO_LARGE
 BIOS File too large
@@ -1186,6 +1199,74 @@ To mount directories, use the ←[34;1mMOUNT←[0m command, not the ←[34;1mIMG
 Drive already mounted at that letter.
 
 .
+:PROGRAM_IMGMOUNT_SCSI_TYPES
+Only CD-ROM and hard disk images can be attached to the SCSI host adapter.
+
+.
+:PROGRAM_IMGMOUNT_SCSI_HDD_DRIVE
+A hard disk on the SCSI host adapter needs a drive letter or number too: IMGMOUNT 2 image -fs none -scsi 0
+
+.
+:PROGRAM_IMGMOUNT_SCSI_NO_ADAPTER
+There is no SCSI host adapter. Set the type in the [scsi] section of the configuration.
+
+.
+:PROGRAM_IMGMOUNT_SCSI_BAD_ID
+The SCSI ID of a drive is 0 to 6 (the host adapter has ID 7).
+
+.
+:PROGRAM_IMGMOUNT_SCSI_ID_USED
+SCSI ID %u is in use already.
+
+.
+:PROGRAM_IMGMOUNT_SATA_TYPES
+Only CD-ROM and hard disk images can be attached to the SATA controller.
+
+.
+:PROGRAM_IMGMOUNT_SATA_OR_SCSI
+A drive is attached to either the SCSI host adapter or the SATA controller.
+
+.
+:PROGRAM_IMGMOUNT_SATA_HDD_DRIVE
+A hard disk on the SATA controller needs a drive letter or number too: IMGMOUNT 2 image -fs none -sata 0
+
+.
+:PROGRAM_IMGMOUNT_SATA_NO_CONTROLLER
+There is no SATA controller. Set the type in the [sata] section of the configuration.
+
+.
+:PROGRAM_IMGMOUNT_SATA_BAD_PORT
+The SATA port of a drive is 0 to %u.
+
+.
+:PROGRAM_IMGMOUNT_SATA_PORT_USED
+SATA port %u is in use already.
+
+.
+:PROGRAM_IMGMOUNT_USB_TYPES
+Only CD-ROM and hard disk images can be attached to a USB controller.
+
+.
+:PROGRAM_IMGMOUNT_USB_ONLY
+A drive is attached to only one of the SCSI host adapter, the SATA controller and a USB controller.
+
+.
+:PROGRAM_IMGMOUNT_USB_HDD_DRIVE
+A hard disk on a USB controller needs a drive letter or number too: IMGMOUNT 2 image -fs none -usb 1:1
+
+.
+:PROGRAM_IMGMOUNT_USB_NO_CONTROLLER
+There is no USB controller. Set the type in the [usb1] or [usb2] section of the configuration.
+
+.
+:PROGRAM_IMGMOUNT_USB_BAD_PORT
+There is no such USB port. It is given as controller:port, both from 1, for example 1:2.
+
+.
+:PROGRAM_IMGMOUNT_USB_PORT_USED
+USB port %s is in use already.
+
+.
 :PROGRAM_IMGMOUNT_ALREADY_MOUNTED_NUMBER
 Drive number %d already mounted.
 
@@ -1208,10 +1289,6 @@ The image must be on a host, local or network drive.
 .
 :PROGRAM_IMGMOUNT_MULTIPLE_NON_CUEISO_FILES
 Using multiple files is only supported for cue/iso images.
-
-.
-:PROGRAM_IMGMOUNT_MULTIPLE_USED
-Multiple images given and another drive already uses multiple images
 
 .
 :PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED
@@ -1293,7 +1370,7 @@ Mounts floppy, hard drive and optical disc images.
 ←[32;1mIMGMOUNT←[0m ←[37;1mdrive←[0m ←[36;1mfile←[0m [-ro] [-t floppy] [-fs fat] [-size ss,s,h,c]
 ←[32;1mIMGMOUNT←[0m ←[37;1mdrive←[0m ←[36;1mfile←[0m [-ro] [-t hdd] [-fs fat] [-size ss,s,h,c] [-ide controller]
 ←[32;1mIMGMOUNT←[0m ←[37;1mdriveNum←[0m ←[36;1mfile←[0m [-ro] [-fs none] [-size ss,s,h,c] [-reservecyl #]
-←[32;1mIMGMOUNT←[0m ←[37;1mdrive←[0m ←[36;1mfile←[0m [-t iso] [-fs iso]
+←[32;1mIMGMOUNT←[0m ←[37;1mdrive←[0m ←[36;1mfile←[0m [-t iso] [-fs iso] [-scsi id|-sata port|-usb port]
 ←[32;1mIMGMOUNT←[0m ←[37;1mdrive←[0m [-t floppy] -bootcd cdDrive (or -el-torito cdDrive)
 ←[32;1mIMGMOUNT←[0m ←[37;1mdrive←[0m -t ram -size size
 ←[32;1mIMGMOUNT←[0m -u ←[37;1mdrive|driveNum←[0m (or ←[32;1mIMGMOUNT←[0m ←[37;1mdrive|driveNum←[0m ←[36;1mfile←[0m [options] -u)
@@ -1307,6 +1384,9 @@ Mounts floppy, hard drive and optical disc images.
  -fs none            Do not detect filesystem (auto-assumed for drive numbers).
  -reservecyl #       Report # number of cylinders less than actual in BIOS.
  -ide controller     Specify IDE controller (1m, 1s, 2m, 2s) to mount drive.
+ -scsi id            Attach a CD-ROM or hard disk image to the SCSI adapter with this ID (0-6).
+ -sata port          Attach a CD-ROM or hard disk image to this port (0-5) of the SATA controller.
+ -usb port           Attach a CD-ROM or hard disk image to this port of a USB controller, 1:1 to 2:8.
  -size size|ss,s,h,c Specify the size in KB, or sector size and CHS geometry.
  -bootcd cdDrive     Specify the CD drive to load the bootable floppy from.
  -o partidx=#        Specify a hard disk partition number to mount as drive.
@@ -2279,6 +2359,13 @@ Are you sure?
 :QUIT_GUEST_DISABLED
 You cannot quit DOSBox-X while running a guest system.
 .
+:USB_UNPLUG_CONFIRM
+The guest system uses the drive on USB port %s. As with a real one, data that
+it has not written yet are lost if the drive is unplugged now. Remove it safely
+in the guest system first.
+
+Unplug it now?
+.
 :QUIT_GUEST_CONFIRM
 You are currently running a guest system.
 Are you sure to quit anyway now?
@@ -2369,7 +2456,6 @@ is %s
 Path not found
 
 .
-
 :SHELL_ILLEGAL_PATH_NAME
 Path not found - %s
 
@@ -2406,6 +2492,10 @@ Invalid switch - %s
 .
 :SHELL_INVALID_PARAMETER
 Invalid parameter - %s
+
+.
+:SHELL_TOO_MANY_PARAMETERS
+Too many parameters - %s
 
 .
 :SHELL_MISSING_PARAMETER
@@ -2710,10 +2800,10 @@ You could also complete various tasks through the ←[33mdrop-down menus←[37m.
 ←[32mExample←[37m: Try select ←[33mTrueType font←[37m or ←[33mOpenGL perfect←[37m output option.
 .
 :SHELL_STARTUP_TEXT2_PC98
-To launch the ←[33mConfiguration Tool←[37m, use ←[31mhost+C←[37m. Host key is ←[32mF12←[37m.    
-To activate the ←[33mMapper Editor←[37m for key assignments, use ←[31mhost+M←[37m.    
-To switch between windowed and full-screen mode, use ←[31mhost+F←[37m.      
-To adjust the emulated CPU speed, use ←[31mhost+Plus←[37m and ←[31mhost+Minus←[37m.   
+To launch the ←[33mConfiguration Tool←[37m, use ←[31mhost+C←[37m. Host key is ←[32m{host}←[37m.
+To activate the ←[33mMapper Editor←[37m for key assignments, use ←[31mhost+M←[37m.
+To switch between windowed and full-screen mode, use ←[31mhost+F←[37m.
+To adjust the emulated CPU speed, use ←[31mhost+Plus←[37m and ←[31mhost+Minus←[37m.
 .
 :SHELL_STARTUP_INFO_PC98
 ←[36mDOSBox-X is now running in ←[32mJapanese NEC PC-98←[36m emulation mode.←[37m     
@@ -2737,9 +2827,9 @@ You can also complete various tasks in DOSBox-X through the ←[33mdrop-down men
 ←[36mUseful default shortcuts:                                                   ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- switch between windowed and full-screen mode with key combination ←[31mF12 ←[37m+ ←[31mF←[37m ←[37m
-- launch ←[33mConfiguration Tool←[37m using ←[31mF12 ←[37m+ ←[31mC←[37m←[37m, and ←[33mMapper Editor←[37m using ←[31mF12 ←[37m+ ←[31mM←[37m  ←[37m
-- increase or decrease the emulation speed with ←[31mF12 ←[37m+ ←[31mPlus←[37m←[37m or ←[31mF12 ←[37m+ ←[31mMinus←[37m   ←[37m
+- switch between windowed and full-screen mode with key combination ←[31m{host} ←[37m+ ←[31mF←[37m
+- launch ←[33mConfiguration Tool←[37m using ←[31m{host} ←[37m+ ←[31mC←[37m, and ←[33mMapper Editor←[37m using ←[31m{host} ←[37m+ ←[31mM←[37m
+- increase or decrease the emulation speed with ←[31m{host} ←[37m+ ←[31mPlus←[37m or ←[31m{host} ←[37m+ ←[31mMinus←[37m
 .
 :SHELL_STARTUP_DOSV
 ←[32mDOS/V mode←[37m is now active. Try also ←[32mTTF CJK mode←[37m for a general DOS emulation.
@@ -3428,7 +3518,7 @@ Decrease TTF font size
 Reset TTF color scheme
 .
 :MENU:mapper_pwrbutton
-APM power button
+APM/ACPI power button
 .
 :MENU:mapper_togmenu
 Hide/show menu bar
@@ -3712,6 +3802,9 @@ OpenGL perfect
 :MENU:output_ttf
 TrueType font
 .
+:MENU:output_vulkan
+Vulkan
+.
 :MENU:doublescan
 Doublescan
 .
@@ -3895,6 +3988,15 @@ Internal Voodoo card
 :MENU:3dfx_glide
 Glide passthrough
 .
+:MENU:3dfx_res_native
+Render at 3dfx video mode resolution
+.
+:MENU:3dfx_res_double
+Render at double 3dfx video mode resolution
+.
+:MENU:3dfx_res_display
+Render at display resolution
+.
 :MENU:load_glsl_shader
 Select OpenGL (GLSL) shader...
 .
@@ -3909,6 +4011,24 @@ Swap stereo
 .
 :MENU:mixer_mute
 Mute
+.
+:MENU:rec_microphone
+Record from the microphone
+.
+:MENU:RecordingSourceMenu
+Recording source
+.
+:MENU:rec_source_silence
+Silence
+.
+:MENU:rec_source_hiss
+Hiss
+.
+:MENU:rec_source_1khz
+1 kHz tone
+.
+:MENU:rec_source_microphone
+Microphone
 .
 :MENU:mixer_info
 Show sound mixer volumes
@@ -4900,6 +5020,537 @@ Boot from disk image
 :MENU:IDEDrive8s_saveimg
 Save to disk image
 .
+:MENU:SCSIDrive0
+SCSI 0
+.
+:MENU:SCSIDrive0_mountimg
+Mount a disk or CD image file
+.
+:MENU:SCSIDrive0_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SCSIDrive0_unmount
+Unmount drive
+.
+:MENU:SCSIDrive0_swap
+Swap disk
+.
+:MENU:SCSIDrive1
+SCSI 1
+.
+:MENU:SCSIDrive1_mountimg
+Mount a disk or CD image file
+.
+:MENU:SCSIDrive1_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SCSIDrive1_unmount
+Unmount drive
+.
+:MENU:SCSIDrive1_swap
+Swap disk
+.
+:MENU:SCSIDrive2
+SCSI 2
+.
+:MENU:SCSIDrive2_mountimg
+Mount a disk or CD image file
+.
+:MENU:SCSIDrive2_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SCSIDrive2_unmount
+Unmount drive
+.
+:MENU:SCSIDrive2_swap
+Swap disk
+.
+:MENU:SCSIDrive3
+SCSI 3
+.
+:MENU:SCSIDrive3_mountimg
+Mount a disk or CD image file
+.
+:MENU:SCSIDrive3_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SCSIDrive3_unmount
+Unmount drive
+.
+:MENU:SCSIDrive3_swap
+Swap disk
+.
+:MENU:SCSIDrive4
+SCSI 4
+.
+:MENU:SCSIDrive4_mountimg
+Mount a disk or CD image file
+.
+:MENU:SCSIDrive4_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SCSIDrive4_unmount
+Unmount drive
+.
+:MENU:SCSIDrive4_swap
+Swap disk
+.
+:MENU:SCSIDrive5
+SCSI 5
+.
+:MENU:SCSIDrive5_mountimg
+Mount a disk or CD image file
+.
+:MENU:SCSIDrive5_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SCSIDrive5_unmount
+Unmount drive
+.
+:MENU:SCSIDrive5_swap
+Swap disk
+.
+:MENU:SCSIDrive6
+SCSI 6
+.
+:MENU:SCSIDrive6_mountimg
+Mount a disk or CD image file
+.
+:MENU:SCSIDrive6_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SCSIDrive6_unmount
+Unmount drive
+.
+:MENU:SCSIDrive6_swap
+Swap disk
+.
+:MENU:SATADrive0
+SATA 0
+.
+:MENU:SATADrive0_mountimg
+Mount a disk or CD image file
+.
+:MENU:SATADrive0_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SATADrive0_unmount
+Unmount drive
+.
+:MENU:SATADrive0_swap
+Swap disk
+.
+:MENU:SATADrive1
+SATA 1
+.
+:MENU:SATADrive1_mountimg
+Mount a disk or CD image file
+.
+:MENU:SATADrive1_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SATADrive1_unmount
+Unmount drive
+.
+:MENU:SATADrive1_swap
+Swap disk
+.
+:MENU:SATADrive2
+SATA 2
+.
+:MENU:SATADrive2_mountimg
+Mount a disk or CD image file
+.
+:MENU:SATADrive2_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SATADrive2_unmount
+Unmount drive
+.
+:MENU:SATADrive2_swap
+Swap disk
+.
+:MENU:SATADrive3
+SATA 3
+.
+:MENU:SATADrive3_mountimg
+Mount a disk or CD image file
+.
+:MENU:SATADrive3_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SATADrive3_unmount
+Unmount drive
+.
+:MENU:SATADrive3_swap
+Swap disk
+.
+:MENU:SATADrive4
+SATA 4
+.
+:MENU:SATADrive4_mountimg
+Mount a disk or CD image file
+.
+:MENU:SATADrive4_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SATADrive4_unmount
+Unmount drive
+.
+:MENU:SATADrive4_swap
+Swap disk
+.
+:MENU:SATADrive5
+SATA 5
+.
+:MENU:SATADrive5_mountimg
+Mount a disk or CD image file
+.
+:MENU:SATADrive5_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:SATADrive5_unmount
+Unmount drive
+.
+:MENU:SATADrive5_swap
+Swap disk
+.
+:MENU:USBDrive1:1
+USB 1:1
+.
+:MENU:USBDrive1:1_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:1_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:1_unmount
+Unmount drive
+.
+:MENU:USBDrive1:1_swap
+Swap disk
+.
+:MENU:USBDrive1:1_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:1_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive1:2
+USB 1:2
+.
+:MENU:USBDrive1:2_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:2_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:2_unmount
+Unmount drive
+.
+:MENU:USBDrive1:2_swap
+Swap disk
+.
+:MENU:USBDrive1:2_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:2_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive1:3
+USB 1:3
+.
+:MENU:USBDrive1:3_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:3_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:3_unmount
+Unmount drive
+.
+:MENU:USBDrive1:3_swap
+Swap disk
+.
+:MENU:USBDrive1:3_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:3_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive1:4
+USB 1:4
+.
+:MENU:USBDrive1:4_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:4_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:4_unmount
+Unmount drive
+.
+:MENU:USBDrive1:4_swap
+Swap disk
+.
+:MENU:USBDrive1:4_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:4_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive1:5
+USB 1:5
+.
+:MENU:USBDrive1:5_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:5_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:5_unmount
+Unmount drive
+.
+:MENU:USBDrive1:5_swap
+Swap disk
+.
+:MENU:USBDrive1:5_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:5_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive1:6
+USB 1:6
+.
+:MENU:USBDrive1:6_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:6_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:6_unmount
+Unmount drive
+.
+:MENU:USBDrive1:6_swap
+Swap disk
+.
+:MENU:USBDrive1:6_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:6_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive1:7
+USB 1:7
+.
+:MENU:USBDrive1:7_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:7_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:7_unmount
+Unmount drive
+.
+:MENU:USBDrive1:7_swap
+Swap disk
+.
+:MENU:USBDrive1:7_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:7_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive1:8
+USB 1:8
+.
+:MENU:USBDrive1:8_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive1:8_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive1:8_unmount
+Unmount drive
+.
+:MENU:USBDrive1:8_swap
+Swap disk
+.
+:MENU:USBDrive1:8_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive1:8_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:1
+USB 2:1
+.
+:MENU:USBDrive2:1_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:1_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:1_unmount
+Unmount drive
+.
+:MENU:USBDrive2:1_swap
+Swap disk
+.
+:MENU:USBDrive2:1_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:1_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:2
+USB 2:2
+.
+:MENU:USBDrive2:2_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:2_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:2_unmount
+Unmount drive
+.
+:MENU:USBDrive2:2_swap
+Swap disk
+.
+:MENU:USBDrive2:2_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:2_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:3
+USB 2:3
+.
+:MENU:USBDrive2:3_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:3_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:3_unmount
+Unmount drive
+.
+:MENU:USBDrive2:3_swap
+Swap disk
+.
+:MENU:USBDrive2:3_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:3_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:4
+USB 2:4
+.
+:MENU:USBDrive2:4_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:4_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:4_unmount
+Unmount drive
+.
+:MENU:USBDrive2:4_swap
+Swap disk
+.
+:MENU:USBDrive2:4_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:4_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:5
+USB 2:5
+.
+:MENU:USBDrive2:5_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:5_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:5_unmount
+Unmount drive
+.
+:MENU:USBDrive2:5_swap
+Swap disk
+.
+:MENU:USBDrive2:5_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:5_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:6
+USB 2:6
+.
+:MENU:USBDrive2:6_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:6_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:6_unmount
+Unmount drive
+.
+:MENU:USBDrive2:6_swap
+Swap disk
+.
+:MENU:USBDrive2:6_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:6_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:7
+USB 2:7
+.
+:MENU:USBDrive2:7_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:7_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:7_unmount
+Unmount drive
+.
+:MENU:USBDrive2:7_swap
+Swap disk
+.
+:MENU:USBDrive2:7_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:7_usbplug
+Plug in USB drive
+.
+:MENU:USBDrive2:8
+USB 2:8
+.
+:MENU:USBDrive2:8_mountimg
+Mount a disk or CD image file
+.
+:MENU:USBDrive2:8_mountimgs
+Mount multiple disk/CD images
+.
+:MENU:USBDrive2:8_unmount
+Unmount drive
+.
+:MENU:USBDrive2:8_swap
+Swap disk
+.
+:MENU:USBDrive2:8_usbunplug
+Unplug USB drive
+.
+:MENU:USBDrive2:8_usbplug
+Plug in USB drive
+.
 :MENU:HelpMenu
 Help
 .
@@ -5065,6 +5716,9 @@ Simple core
 :MENU:mapper_full
 Full core
 .
+:MENU:mapper_kvm
+KVM core (experimental)
+.
 :MENU:cputype_auto
 Auto
 .
@@ -5073,6 +5727,12 @@ Auto
 .
 :MENU:cputype_8086_prefetch
 8086 with prefetch
+.
+:MENU:cputype_v20
+NEC V20
+.
+:MENU:cputype_v30
+NEC V30
 .
 :MENU:cputype_80186
 80186
@@ -5110,6 +5770,12 @@ Pentium
 :MENU:cputype_pentium_mmx
 Pentium MMX
 .
+:MENU:cputype_k6
+AMD K6
+.
+:MENU:cputype_k6_2
+AMD K6-2
+.
 :MENU:cputype_ppro_slow
 Pentium Pro
 .
@@ -5118,6 +5784,15 @@ Pentium II
 .
 :MENU:cputype_pentium_iii
 Pentium III
+.
+:MENU:cputype_pentium_4
+Pentium 4
+.
+:MENU:cputype_opteron
+AMD Opteron
+.
+:MENU:cputype_core_i7
+Core i7
 .
 :MENU:cputype_experimental
 Experimental
@@ -5151,6 +5826,12 @@ Swap floppy drive
 .
 :MENU:mapper_swapimgrev
 Swap floppy drive (prev)
+.
+:MENU:mapper_swapimga
+Swap disk in drive A
+.
+:MENU:mapper_swapimgb
+Swap disk in drive B
 .
 :MENU:mapper_swapcd
 Swap CD drive
@@ -5319,6 +6000,9 @@ CPU: full core
 .
 :MAPPER:incsize
 Increase TTF size
+.
+:MAPPER:kvm
+CPU: KVM core
 .
 :MAPPER:loadmap
 Load mapper file

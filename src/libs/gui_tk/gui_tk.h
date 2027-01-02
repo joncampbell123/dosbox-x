@@ -222,6 +222,50 @@ static inline unsigned int A(RGB val) { return ((val&Color::AlphaMask)>>Color::A
 
 }
 
+/** \brief Describes how the pixels of the memory that a Drawable draws to are stored.
+ *
+ *  Colors are always given as GUI::RGB. They are converted once, when the color is
+ *  selected, so that drawing itself only has to store the resulting pixel value.
+ */
+struct PixelFormat {
+	/// Bytes per pixel (2, 3 or 4).
+	unsigned int bytes;
+	/// Position of the lowest bit of each component.
+	unsigned int rshift, gshift, bshift, ashift;
+	/// Number of bits each component lacks to 8 bits. 8 means that there is no such component.
+	unsigned int rloss, gloss, bloss, aloss;
+
+	/// Default: identical to GUI::RGB.
+	PixelFormat() : bytes(4),
+		rshift(Color::RedShift), gshift(Color::GreenShift), bshift(Color::BlueShift), ashift(Color::AlphaShift),
+		rloss(0), gloss(0), bloss(0), aloss(0) {}
+
+	/// \c true if the pixels have an alpha component
+	bool hasAlpha() const { return aloss < 8; }
+
+	/// Convert a color to a pixel value
+	uint32_t map(RGB c) const {
+		return ((uint32_t)(Color::R(c) >> rloss) << rshift) | ((uint32_t)(Color::G(c) >> gloss) << gshift) |
+			((uint32_t)(Color::B(c) >> bloss) << bshift) | (hasAlpha() ? ((uint32_t)(Color::A(c) >> aloss) << ashift) : 0u);
+	}
+
+	/// Convert a pixel value to a color. Without alpha component the result is opaque.
+	RGB unmap(uint32_t p) const {
+		return Color::rgba(expand(p >> rshift, rloss), expand(p >> gshift, gloss), expand(p >> bshift, bloss),
+			hasAlpha() ? expand(p >> ashift, aloss) : 255u);
+	}
+
+private:
+	/// Extend a component to 8 bits, so that the highest value becomes 255
+	static unsigned int expand(uint32_t v, unsigned int loss) {
+		const unsigned int bits = 8u - loss;
+		unsigned int r = 0;
+		v &= 0xffu >> loss;
+		for (int s = (int)loss; s > -(int)bits; s -= (int)bits) r |= (s >= 0) ? (v << s) : (v >> -s);
+		return r & 0xffu;
+	}
+};
+
 struct Theme
     // TODO gather others colors
 {
@@ -291,6 +335,12 @@ struct ThemeWindows31
 };
 
 extern ThemeWindows31 DefaultTheme;
+
+/// The color for text that is drawn on the background of a window.
+RGB WindowTextColor();
+
+/// The given color, changed towards WindowTextColor() as far as needed to be readable on the background of a window.
+RGB WindowTextColor(RGB color);
 
 struct ThemeWindows31WindowsDefault : ThemeWindows31
 {
@@ -1261,7 +1311,7 @@ protected:
 	static void getString(String &dest, const std::string &src) {
 		Size strlen = (Size)src.length();
 		dest.resize(strlen);
-		for (Size i = 0; i< strlen; i++) dest[i] = (unsigned int)src[i];
+		for (Size i = 0; i< strlen; i++) dest[i] = (unsigned char)src[i];
 	}
 	static std::string& getNative(const String &src) {
 		Size strlen = (Size)src.size();
@@ -1310,6 +1360,8 @@ protected:
 	friend class TransientWindow;
 	friend class WindowInWindow;
 	friend class Menu;
+	friend class DropDownList;
+	friend class ScreenSDL;
 
 	/// Width of the window.
 	int width;
@@ -1431,6 +1483,9 @@ public:
 	/** By default, most windows are shown when created. Hidden windows do not receive any events. */
 	virtual void setVisible(bool v) { visible = !!v; parent->setDirty(); if (!visible) mouse_in_window = false; }
 
+	/// Returns \c true if this window always draws its entire area, so that nothing below it is visible.
+	virtual bool isOpaque() const { return false; }
+
 	/// Returns \c true if this window is visible.
 	virtual bool isVisible() const { return (!parent || parent->isVisible()) && visible; }
 
@@ -1534,11 +1589,10 @@ public:
 };
 
 /** \brief Timing service.
- *  Time is measured in ticks. A tick is about 10 msec.
+ *  Time is measured in ticks. A tick is about 1 msec.
  *
  *  Note that this is not suitable as a high-accuracy timing service. Timer
- *  events can be off by many ticks, and a tick may be slightly more or
- *  slightly less than 10 msec. Because of that, Timers are only intended for
+ *  events can be off by many ticks. Because of that, Timers are only intended for
  *  simple animation effects, input timeouts and similar things.
  *
  */
@@ -1556,9 +1610,9 @@ protected:
 	static std::multimap<Ticks,Timer_Callback*,ltuint> timers;
 
 public:
-	/// Advance time and check for expired timers.
-	static void check(Ticks ticks);
-	static void check_to(Ticks ticks);
+	/// Advance time and check for expired timers. Returns \c true if there were any.
+	static bool check(Ticks ticks);
+	static bool check_to(Ticks ticks);
 
 	/// Add a timed callback. \p ticks is a value relative to now().
 	/** \p cb is not copied. */
@@ -1593,6 +1647,10 @@ protected:
 public:
 	WindowInWindow(Window *parent, int x, int y, int w, int h) :
 		Window(parent,x,y,w,h) {}
+
+	/// Position of the content on the screen, which depends on how far it is scrolled.
+	int getScreenX() const override { return Window::getScreenX()-scroll_pos_x+(border?1:0); }
+	int getScreenY() const override { return Window::getScreenY()-scroll_pos_y+(border?1:0); }
 
     /// Mouse was moved while a button was pressed. Returns true if event was handled.
 	bool mouseDragged(int x, int y, MouseButton button) override;
@@ -1709,6 +1767,9 @@ protected:
 	/// Create a new screen from the given GUI::Drawable.
 	Screen(Drawable *d);
 
+	/// Create a new screen of the given size without a buffer, for subclasses that draw elsewhere.
+	Screen(Size width, Size height, Drawable *d);
+
 public:
 	/// Destructor.
 	virtual ~Screen();
@@ -1765,10 +1826,15 @@ public:
 #ifdef SDL_MAJOR_VERSION
 /** \brief An SDL surface adapter.
  *
- *  This screen type will draw on an SDL surface (honouring transparency if the
- *  surface is already filled) and react on SDL events. It does not provide an
- *  application event loop, you have to call update() and event() regularly until
- *  you decide to quit the application.
+ *  This screen type will draw on an SDL surface and react on SDL events. It draws
+ *  directly into the surface, in the pixel format of the surface, on top of the
+ *  background given with setBackground(). It does not provide an application event
+ *  loop, you have to call update() and event() regularly until you decide to quit
+ *  the application.
+ *
+ *  Nothing is drawn unless there was an event or a timer expired since the last
+ *  update, and then only the area that is or was covered by windows. updated()
+ *  tells which part of the surface has to be shown.
  *
  *  The implementation of this class could as well have been integrated into
  *  GUI::Screen. That might have been a little more efficient, but this way
@@ -1798,6 +1864,53 @@ protected:
     /// Integer scaling factor.
 	int scale;
 
+	/// What to show where there are no windows, or NULL for black.
+	SDL_Surface *background;
+
+	/// Used instead of the surface if its pixel format is not supported by GUI::Drawable
+	SDL_Surface *shadow;
+
+	/// \c true if something may have changed since the last update
+	bool redraw;
+
+	/// \c true if the entire surface must be drawn
+	bool redraw_all;
+
+	/// Time of the last update of the entire surface
+	Uint32 redraw_all_time;
+
+	/// Time when the surface or the window was changed
+	Uint32 changed_time;
+
+	/// \c true for a while after \a changed_time
+	bool changed;
+
+	/// Draw the entire surface now and repeatedly for a while.
+	/** The window system may need some time until it has applied a change of the
+	 *  window, what is drawn until then can be lost or be at the wrong place. */
+	void setChanged() { redraw_all = changed = true; changed_time = SDL_GetTicks(); }
+
+	/// Get the time until the entire surface must be drawn again, regardless of events
+	Uint32 redrawInterval() const { return changed ? 50u : 1000u; }
+
+	/// Get the number of ticks until update() has something to do, unless there is an event
+	Ticks nextUpdate() const;
+
+	/// The part of the surface that was covered by windows in the last update
+	SDL_Rect covered;
+
+	/// The part of the surface that was drawn by the last update
+	SDL_Rect drawn;
+
+	/// Convert an area of this screen to the part of the surface that shows it, which is empty if it is not visible
+	SDL_Rect getArea(int x1, int y1, int x2, int y2) const;
+
+	/// Draw a part of the background, or nothing if it is empty. The coordinates are those of the surface.
+	void drawBackground(SDL_Surface *target, int x1, int y1, int x2, int y2) const;
+
+	/// Get the part of the surface that is covered by windows
+	SDL_Rect getCovered() const;
+
 public:
 
 	/** Initialize SDL screen with a surface
@@ -1814,7 +1927,14 @@ public:
 	 *  the screen size will not change. This means that either the screen will
 	 *  not be displayed fully, or there will be borders around the screen.
 	 */
-	void setSurface(SDL_Surface *surface) { this->surface = surface; }
+	void setSurface(SDL_Surface *surface) { this->surface = surface; setChanged(); }
+
+	/** Set the picture to show where there are no windows, NULL for black
+	 *
+	 *  The picture is not copied and not freed. It should have the pixel format of the
+	 *  surface, otherwise it will be converted each time it is drawn.
+	 */
+	void setBackground(SDL_Surface *background) { this->background = background; redraw_all = true; }
 
 	/// Retrieve current surface.
 	SDL_Surface *getSurface() { return surface; }
@@ -1823,7 +1943,12 @@ public:
 	void paint(Drawable &d) const override;
 
 	/// Use this to update the SDL surface. The screen must not be locked.
+	/** \p ticks is the current time as returned by getTime(). Returns the number
+	 *  of ticks until it should be called again if there is no event before. */
 	Ticks update(Ticks ticks);
+
+	/// The part of the surface that was changed by the last update(). The width is 0 if there is none.
+	const SDL_Rect &updated() const { return drawn; }
 
 	/// Process an SDL event. Returns \c true if event was handled.
 	bool event(SDL_Event *ev) { return event(*ev); }
@@ -1833,6 +1958,12 @@ public:
 
 	/// Process an SDL event. Returns \c true if event was handled.
 	bool event(SDL_Event& event);
+
+protected:
+	/// Pass an event on to the windows.
+	bool handleEvent(SDL_Event &event);
+
+public:
 };
 #endif
 
@@ -1860,18 +1991,27 @@ class Drawable {
 protected:
 	friend Ticks Screen::update(void *, Ticks);
 	/// The actual pixel buffer.
-	RGB *const buffer;
-	/// Total width of buffer.
-	const int width;
-	/// Total height of buffer.
-	const int height;
+	uint8_t *const buffer;
+	/// Distance between two lines of the buffer in bytes.
+	const int pitch;
+	/// Format of the pixels in the buffer.
+	const PixelFormat format;
+	/// Each pixel is drawn as a block of scale * scale pixels in the buffer.
+	const int scale;
 	/// \c true if \a buffer must be freed by this instance.
 	const bool owner;
 
 	/// Current color.
 	RGB color;
+	/// Current color in the format of the buffer.
+	uint32_t pixel;
+	/// \c true if drawing with the current color changes nothing.
+	bool invisible;
 	/// Current font.
 	const Font *font;
+
+	/// Arrange text in columns where it has several spaces
+	bool columns = false;
 	/// Current line width.
 	int lineWidth;
 
@@ -1897,6 +2037,29 @@ protected:
 	/// Current position y coordinate.
 	int y;
 
+	/// Return the address of a pixel in the buffer
+	uint8_t *address(int x, int y) const {
+		return buffer + (ptrdiff_t)(y+ty)*scale*pitch + (ptrdiff_t)(x+tx)*scale*(int)format.bytes;
+	}
+
+	/// Fill a rectangle with the current color, which is clipped. The current position is neither used nor changed.
+	void fillBlock(int x, int y, int w, int h);
+
+	/// Draw every second pixel of a horizontal or vertical line of \p n pixels, those where x+y is even.
+	/** The current position is neither used nor changed. */
+	void drawDots(int x, int y, int n, bool vertical);
+
+	/// Draw the set bits of a bitmap that is 8 pixels wide with the current color, which is clipped.
+	/** The highest bit is the leftmost pixel. There are \p step bytes from one line to the next.
+	 *  The bits are inverted before if \p invert is set. The current position is neither used nor changed. */
+	void drawBitmap8(const unsigned char *bits, int step, int x, int y, int h, bool invert);
+
+	/// drawBitmap8() for a pixel type, after clipping
+	template <typename T> void drawBits(const unsigned char *bits, int step, int x, int y, int h, unsigned int invert, unsigned int mask);
+
+	friend class BitmapFont;
+	friend class SystemFont;
+
 public:
 	/// Create an empty drawable object with given dimensions.
 	/** Optionally, the area is cleared with a given color (default: fully transparent). */
@@ -1908,6 +2071,13 @@ public:
 	 *  directly to the source surface. If \p fill is not explicitly set, will
 	 *  copy the original surface's contents */
 	Drawable(Drawable &src, RGB clear = 0);
+
+	/// Create a drawable object for existing memory, which is neither cleared nor freed.
+	/** The dimensions are the ones seen by the user of the object. The memory must hold
+	 *  \p scale times as many pixels in both directions. If the format has no alpha
+	 *  component, drawing with a fully transparent color leaves the memory unchanged,
+	 *  all other colors are opaque. */
+	Drawable(void *pixels, int pitch, const PixelFormat &format, int w, int h, int scale = 1);
 
 	/// Shallow-copying copy constructor with clip & translate. See setClipTranslate(int x, int y, int w, int h).
 	Drawable(Drawable &src, int x, int y, int w, int h);
@@ -1923,9 +2093,12 @@ public:
 	    All drawing operations in this window will unconditionally overwrite
 	    earlier content of this window. Only when combining this window with
 	    it's parent, the alpha channel is fully honoured. */
-	void setColor(RGB c) { color = c; };
+	void setColor(RGB c) { color = c; pixel = format.map(c); invisible = !format.hasAlpha() && Color::A(c) == 0; };
 	/// Return the currently selected drawing color.
 	RGB getColor() { return color; };
+
+	/// Arrange text that is wrapped in columns where it has three or more spaces.
+	void setColumns(bool columns) { this->columns = columns; }
 
 	/// Change current drawing font.
 	void setFont(const Font *f) { font = f; };
@@ -1954,12 +2127,12 @@ public:
 	int getClipHeight() { return ch; }
 
 	/// Paint a single pixel at the current position.
-	void drawPixel() { if (x >= cx && x < cw && y >= cy && y < ch) buffer[x+tx+(y+ty)*width] = color; };
+	void drawPixel() { fillBlock(x,y,1,1); };
 	/// Paint a single pixel at the given coordinates.
 	void drawPixel(int x, int y) { gotoXY(x,y); drawPixel(); };
 
 	/// Return the pixel color at the current position.
-	RGB getPixel() { if (x >= cx && x < cw && y >= cy && y < ch) return buffer[x+tx+(y+ty)*width]; return Color::Transparent; };
+	RGB getPixel() const;
 	/// Return the pixel color at the given coordinates.
 	RGB getPixel(int x, int y) { gotoXY(x,y); return getPixel(); };
 
@@ -2071,7 +2244,9 @@ public:
  *  the relevant GUI item.
  *  \li \c default - used if a requested font was not found
  *  \li \c title - GUI::ToplevelWindow title
+ *  \li \c menu - GUI::Menubar and GUI::Menu
  *  \li \c input - GUI::Input
+ *  \li \c fixed - fixed-width font for tables and program text
  *
  */
 class Font {
@@ -2154,6 +2329,21 @@ public:
 		while (len--) width += getWidth(s[start++]);
 		return width;
 	}
+
+	/// Number of elements of \p s that make up the character at position \p start.
+	/** This is 1, unless the font knows characters that consist of two bytes. */
+	virtual Size charLength(const String &s, Size start) const { (void)s; (void)start; return 1; }
+
+	/// Return \c true if a line may not start with the character at position \p start.
+	/** Only used for characters of more than one element, between which lines can be wrapped. */
+	virtual bool noBreakBefore(const String &s, Size start) const { (void)s; (void)start; return false; }
+
+	/// Width of a text column in pixels, for text that is arranged in columns with spaces.
+	/** This is 0 for a fixed-width font, where nothing needs to be done. */
+	virtual int getColumnWidth() const { return 0; }
+
+	/// Distance between two tab stops in pixels.
+	virtual int getTabWidth() const { return getWidth()*8; }
 
 	/// Characters with special appearance or meaning.
 	enum SpecialChar { CR = '\r', LF = '\n', BS = '\b', Tab = '\t', Space = ' ', ESC = 27 };
@@ -2252,6 +2442,60 @@ public:
 	/// Convert a character to an equivalent character. See Font::fromSpecial(SpecialChar c).
 	Char fromSpecial(SpecialChar c) const override { if (special == NULL) return Font::fromSpecial(c); Char i = 0; while(special[i] != c) i++; return i; }
 
+};
+
+/** \brief The variable-width fonts of Windows 3.1: MS Sans Serif, or System if it is bold.
+ *
+ *  Text is encoded in the code page that DOSBox-X uses. A character that they do not
+ *  have comes from another font: the characters of two bytes (Chinese, Japanese and Korean)
+ *  from WenQuanYi Bitmap Song or the fonts built into DOSBox-X, everything else, such as
+ *  box drawing characters, from the VGA font.
+ */
+class SystemFont : public Font {
+protected:
+	struct Glyph {
+		/// Pixels to the next character
+		int width;
+		/// The highest bit is the leftmost pixel.
+		uint16_t rows[16];
+		/// Draw it twice to make it bold (System is a bold font already).
+		bool embolden;
+	};
+
+	/// Use System, and show the characters of other fonts in bold too.
+	const bool bold;
+
+	/// Glyphs of the single bytes, for code page \a codepage.
+	mutable Glyph single[256];
+	mutable unsigned int codepage;
+	mutable bool valid;
+
+	/// Glyphs of the characters of two bytes that were used so far.
+	mutable std::map<unsigned int,Glyph> dbl;
+
+	/// Prepare \a single for the current code page.
+	void update() const;
+
+	/// Return the glyph of a character of two bytes.
+	const Glyph &getDouble(unsigned int code) const;
+
+	/// Draw one glyph and advance the position
+	void drawGlyph(Drawable *d, const Glyph &g) const;
+
+	void drawChar(Drawable *d, const Char c) const override;
+	void drawString(Drawable *d, const String &s, Size start, Size len) const override;
+
+public:
+	SystemFont(bool bold = false);
+
+	int getHeight() const override;
+	int getAscent() const override;
+	int getWidth(Char c = 'M') const override;
+	int getWidth(const String &s, Size start = 0, Size len = (Size)-1) const override;
+	int getColumnWidth() const override { return 6; }
+	int getTabWidth() const override { return 64; }
+	Size charLength(const String &s, Size start) const override;
+	bool noBreakBefore(const String &s, Size start) const override;
 };
 
 class ActionEventSource;
@@ -2357,6 +2601,9 @@ public:
 
     bool allow_focus = false;
 
+    /// \c true if the label is not drawn on the background of a window, but on a button.
+    bool on_button = false;
+
 	/// Create a text label with given position, \p text, \p font and \p color.
 	/** If \p width is given, the resulting label is a word-wrapped multiline label */
 	template <typename STR> Label(Window *parent, int x, int y, const STR text, int width = 0, const Font *font = Font::getFont("default"), RGB color = CurrentTheme.TextColor) :
@@ -2385,6 +2632,7 @@ public:
 		else interpret = (w != 0);
 		Drawable d((w?w:1), 1);
 		d.setFont(font);
+		d.setColumns(true);
 		d.drawText(0, font->getAscent(), text, interpret, 0);
 		if (interpret) Window::resize(w, d.getY()-font->getAscent()+font->getHeight());
 		else Window::resize(d.getX(), font->getHeight());
@@ -2399,7 +2647,7 @@ public:
             tw = tw + CurrentTheme.FocusPaddingHorizontal * 2;
             tw = tw & 1 ? tw : tw + 1;
 
-            Window::resize(tw, static_cast<int>(CurrentTheme.ButtonContentHeight));
+            Window::resize(tw, imax(static_cast<int>(CurrentTheme.ButtonContentHeight), font->getHeight() | 1)); // must be odd
         }
     }
 
@@ -2409,9 +2657,13 @@ public:
     /// Paint label
     void paint(Drawable& d) const override
     {
-        d.setColor(color);
+        d.setColor((color == CurrentTheme.TextColor && !on_button) ? WindowTextColor() : color);
+        d.setFont(font);
 
-        d.drawText(CurrentTheme.FocusPaddingHorizontal + (width & 1), font->getAscent(), text, interpret, 0);
+        d.setColumns(true);
+        // multiline text has no focus rectangle, and only its first line would be moved
+        const int x = interpret ? 0 : CurrentTheme.FocusPaddingHorizontal + (width & 1);
+        d.drawText(x, font->getAscent(), text, interpret, 0);
 
         if(hasFocus())
         {
@@ -2430,6 +2682,9 @@ public:
  */
 class Input : public Window, public Timer_Callback, public ActionEventSource {
 protected:
+	/// How long the cursor is visible and invisible while blinking.
+	static const Ticks blink_time = 300;
+
 	/// The text entered.
 	String text;
 
@@ -2460,10 +2715,31 @@ protected:
     /// Allow user to type Tab into multiline
     bool enable_tab_input;
 
+	/// The Font used
+	const Font *font;
+
+	/// Space between the border and the text, less if the text would not fit otherwise
+	int padding() const { return font->getHeight() > height-9 ? 3 : 4; }
+
+	/// Position of the character before \p p, which can consist of more than one element
+	Size prevPos(Size p) const {
+		Size i = p;
+		while (i > 0 && font->toSpecial(text[i-1]) != Font::LF) i--;
+		if (i == p) return p>0?p-1:0;
+		for (;;) {
+			const Size n = i+font->charLength(text,i);
+			if (n >= p) return i;
+			i = n;
+		}
+	}
+
+	/// Position of the character after \p p
+	Size nextPos(Size p) const { return p < text.size() ? p+font->charLength(text,p) : p; }
+
 	/// Ensure that pos is visible.
 	void checkOffset() {
 		if (lastpos == pos) return;
-		const Font *f = Font::getFont("input");
+		const Font *f = font;
 		if (multi) {
 			Drawable d(width-6,1);
 			d.setFont(f);
@@ -2475,8 +2751,9 @@ protected:
 		} else {
 			posy = 0;
 			posx = f->getWidth(text,0,pos);
-			if (f->getWidth(text,0,pos+1)-offset > width-10) offset = f->getWidth(text,0,pos+1)-width+10;
-			if (f->getWidth(text,0,(pos>0?pos-1:0))-offset < 0) offset = f->getWidth(text,0,(pos>0?pos-1:0));
+			const Size next = pos<text.size()?nextPos(pos):pos+1;
+			if (f->getWidth(text,0,next)-offset > width-10) offset = f->getWidth(text,0,next)-width+10;
+			if (f->getWidth(text,0,prevPos(pos))-offset < 0) offset = f->getWidth(text,0,prevPos(pos));
 		}
 		lastpos = pos;
 		setDirty();
@@ -2486,8 +2763,8 @@ public:
 	/// Create an input with given position and width. If not set, height is calculated from the font and input is single-line.
 	Input(Window *parent, int x, int y, int w, int h = 0) :
 		Window(parent,x,y,w,(h?h:Font::getFont("input")->getHeight()+10)), ActionEventSource("GUI::Input"),
-		text(""), pos(0), lastpos(0), posx(0), posy(0), start_sel(0), end_sel(0), blink(true), insert(true), multi(h != 0), offset(0), enable_tab_input(false)
-	{ Timer::add(this,30); }
+		text(""), pos(0), lastpos(0), posx(0), posy(0), start_sel(0), end_sel(0), blink(true), insert(true), multi(h != 0), offset(0), enable_tab_input(false), font(Font::getFont("input"))
+	{ Timer::add(this,blink_time); }
 
 	~Input() {
 		Timer::remove(this);
@@ -2524,6 +2801,9 @@ public:
 	/// get character position corresponding to coordinates
 	Size findPos(int x, int y);
 
+	/// Set a new font.
+	void setFont(const Font *font) { this->font = font; setDirty(); }
+
 	/// Set text to be edited.
 	template <typename STR> void setText(const STR text) { this->text = text; setDirty(); }
 	/// Get the entered text. If you need it longer, copy it immediately.
@@ -2540,7 +2820,7 @@ public:
 
 	/// Timer callback function
 	Ticks timerExpired(Ticks time) override
-	{ (void)time; blink = !blink; setDirty(); return 30; }
+	{ (void)time; blink = !blink; setDirty(); return blink_time; }
 
 	/// Move the cursor to the end of the text field
 	virtual void posToEnd(void);
@@ -2609,6 +2889,7 @@ public:
 	void removeCloseHandler(ToplevelWindow_Callback *handler) { closehandlers.remove(handler); }
 
 	void paint(Drawable &d) const override;
+	bool isOpaque() const override { return true; }
 	bool mouseDown(int x, int y, MouseButton button) override;
 	bool mouseDoubleClicked(int x, int y, MouseButton button) override;
 	bool mouseUp(int x, int y, MouseButton button) override {
@@ -2761,6 +3042,13 @@ public:
 			last->focusChanged(false);
 		}
 		return true;
+	}
+
+	/// Give the focus back to the ToplevelWindow that this window belongs to
+	void raiseOwner() {
+		Window *w = realparent;
+		while (w->parent != NULL && w->parent != parent) w = w->parent;
+		w->raise();
 	}
 
 };
@@ -2933,19 +3221,8 @@ public:
 	}
 
 	/// Highlight current item.
-	bool mouseDragged(int x, int y, MouseButton button) override {
-		(void)button;//UNUSED	
-
-		if (visible) {
-			if (x >= 0 && x < width && y >= 0 && y < height)
-				firstMouseUp = false;
-
-			selectItem(x,y);
-			return true;
-		}
-
-		return false;
-	}
+	/** If this menu belongs to a Menubar, dragging to another name on it opens that menu. */
+	bool mouseDragged(int x, int y, MouseButton button) override;
 
 	bool mouseDown(int x, int y, MouseButton button) override {
 		(void)button;//UNUSED
@@ -2989,7 +3266,7 @@ public:
 	bool keyDown(const Key &key) override {
 		if (visible) {
 			if (key.special == Key::Up) {
-				if (selected == 0)
+				if (selected <= 0)
 					selected = (int)items.size() - 1;
 				else
 					selected--;
@@ -2998,10 +3275,8 @@ public:
 				if ((size_t)(++selected) == items.size())
 					selected = 0;
 			}
-			else if (key.special == Key::Enter) { execute(); return true; }
-			else if (key.special == Key::Escape) { setVisible(false); selected = -1; return true; }
-			else return true;
-			if (items[(unsigned int)selected].size() == 0 && items.size() > 1) return keyDown(key);
+			else return true; /* Enter and Escape: see keyUp() */
+			if ((items[(unsigned int)selected].size() == 0 || items[(unsigned int)selected] == "|") && items.size() > 1) return keyDown(key);
 			if (selected < 0) selected = (int)(items.size()-1);
 			if (selected >= (int)items.size()) selected = 0;
 			return true;
@@ -3010,6 +3285,17 @@ public:
 		return false;
 	}
 
+	/// Handle keyboard input.
+	/** The menu closes when the key is released, or else the window that has the focus next would get the release. */
+	bool keyUp(const Key &key) override {
+		if (visible) {
+			if (key.special == Key::Enter) execute();
+			else if (key.special == Key::Escape) { setVisible(false); selected = -1; }
+			return true;
+		}
+
+		return false;
+	}
 
 	/// Add a menu item at end. An empty string denotes a separator.
 	template <typename T> void addItem(const T item) {
@@ -3027,8 +3313,10 @@ public:
 	}
 
 	void setVisible(bool v) override {
-		if (!visible && v)
+		if (!visible && v) {
 			firstMouseUp = true;
+			selected = -1;
+		}
 
 		TransientWindow::setVisible(v);
 		if (v) {
@@ -3147,6 +3435,14 @@ protected:
 	/// List of Menus.
 	std::vector<Menu*> menus;
 
+	/// Index of the menu whose name is at the given position, or -1.
+	int menuAt(int x) const {
+		if (x < 0 || x >= lastx) return -1;
+		int i = (int)menus.size()-1;
+		while (i > 0 && menus[(unsigned int)i]->getX() > x) i--;
+		return i;
+	}
+
 public:
 	/// Create a menubar with given position and size
 	/** Height is autocalculated from font size */
@@ -3155,7 +3451,7 @@ public:
 	/// Add a Menu.
 	template <typename STR> void addMenu(const STR name) {
 		const String n(name);
-		menus.push_back(new Menu(this,lastx,height-2,n));
+		menus.push_back(new Menu(this,lastx,height-1,n));
 		menus.back()->addActionHandler(this);
 		lastx += Font::getFont("menu")->getWidth(n)+14;
 	}
@@ -3177,27 +3473,32 @@ public:
 		if (selected >= 0 && !menus[(unsigned int)selected]->isVisible()) oldselected = -1;
 		if (selected >= 0) menus[(unsigned int)selected]->setVisible(false);
 		if (x < 0 || x >= lastx) return true;
-		for (selected = (int)(menus.size()-1); menus[(unsigned int)selected]->getX() > x; selected--) {};
+		selected = menuAt(x);
 		if (oldselected == selected) selected = -1;
 		else menus[(unsigned int)selected]->setVisible(true);
 		return true;
 	}
 
-	/// Handle keyboard input.
-	bool keyDown(const Key &key) override {
-        if (key.special == Key::Tab)
-            return false;
+	/// While a menu is open, open the menu at the given position instead. Returns true if the menu was changed.
+	bool switchMenu(int x, int y) {
+		if (selected < 0 || !menus[(unsigned int)selected]->isVisible()) return false;
+		if (y < 0 || y >= height) return false;
+		const int i = menuAt(x);
+		if (i < 0 || i == selected) return false;
+		menus[(unsigned int)selected]->setVisible(false);
+		selected = i;
+		menus[(unsigned int)selected]->setVisible(true);
+		return true;
+	}
 
-        return true;
-    }
+	/// Follow the mouse if a menu is open.
+	bool mouseMoved(int x, int y) override { return switchMenu(x,y); }
 
-    /// Handle keyboard input.
-    bool keyUp(const Key &key) override {
-        if (key.special == Key::Tab)
-            return false;
+	/// The keyboard focus stays where it was, so that keys still work after a menu was used.
+	bool raise() override { return false; }
 
-        return true;
-    }
+	/// The menus stay open as long as the window has the focus.
+	bool hasFocus() const override { return parent->hasFocus(); }
 
 	void actionExecuted(ActionEventSource *src, const String &arg) override {
 		std::list<ActionEventSource_Callback*>::iterator i = actionHandlers.begin();
@@ -3209,6 +3510,129 @@ public:
 			c->actionExecuted(src,arg);
 		}
 	}
+};
+
+class DropDownList;
+
+/// A drop-down list (a combo box without text input)
+/** Shows the selected item. The list of all items opens if the user clicks on it or presses F4 or Alt+Down.
+ *  The action handlers are called with the text of the item if the user selected another one.
+ */
+class DropDown : public Window, public ActionEventSource {
+protected:
+	friend class DropDownList;
+
+	/// All items.
+	std::vector<String> items;
+
+	/// The selected item, or -1.
+	int selected;
+
+	/// The list, which is created when it is opened for the first time and deleted with the ToplevelWindow.
+	DropDownList *list;
+
+	/// Show the list.
+	void openList(bool by_mouse);
+
+	/// Item to select if \p key is pressed while \p current is selected, or -1 if the key has no function.
+	int findItem(int current, const Key &key, int page) const;
+
+	/// Select an item and call the action handlers if it is another one.
+	void changeSelected(int index);
+
+public:
+	/// Create a drop-down list with given position and size
+	DropDown(Window *parent, int x, int y, int w, int h = static_cast<int>(CurrentTheme.ButtonHeight)) :
+		Window(parent,x,y,w,h), ActionEventSource("GUI::DropDown"), selected(-1), list(NULL) {}
+
+	/// Add an item at the end.
+	template <typename STR> void addItem(const STR text) { items.push_back(String(text)); setDirty(); }
+
+	/// Select an item by its index. Nothing is selected if it is -1.
+	void setSelected(int index) { selected = index; setDirty(); }
+
+	/// Get the index of the selected item, or -1.
+	int getSelected() const { return selected; }
+
+	/// Paint the selected item and the button.
+	void paint(Drawable &d) const override;
+
+	/// Open the list.
+	bool mouseDown(int x, int y, MouseButton button) override;
+
+	/// Select another item or open the list.
+	bool keyDown(const Key &key) override;
+};
+
+/// The list of a DropDown while it is open. Do not use it directly.
+class DropDownList : public TransientWindow, public Timer_Callback {
+protected:
+	friend class DropDown;
+
+	/// Paints the items. It is as large as all of them.
+	class Items : public Window {
+	public:
+		const DropDownList *list;
+		Items(Window *parent, const DropDownList *list) : Window(parent,0,0,1,1), list(list) {}
+		void paint(Drawable &d) const override;
+	};
+
+	/// More items than this need a scroll bar.
+	static const int max_items = 10;
+
+	/// Interval of scrolling while the mouse is above or below the list, in ticks.
+	static const Ticks scroll_time = 50;
+
+	DropDown *owner;
+	WindowInWindow *view;
+	Items *content;
+
+	/// Highlighted item, or -1.
+	int current;
+
+	/// Number of visible items.
+	int rows;
+
+	/// Direction of scrolling by the timer, or 0.
+	int autoscroll;
+
+	/// The mouse button was pressed on the DropDown and is still down.
+	bool held;
+
+	/// The mouse was dragged over the items since the button was pressed.
+	bool entered;
+
+	/// The scroll bar is being used.
+	bool scrollbar;
+
+	/// When the list was closed by pressing the mouse button outside of it.
+	Ticks closed_time;
+	bool closed_outside;
+
+	DropDownList(DropDown *owner);
+
+	static int itemHeight() { return Font::getFont("default")->getHeight(); }
+
+	/// Item at a vertical position, limited to the first and the last one.
+	int itemAt(int y) const;
+	bool inItems(int x, int y) const;
+	void highlight(int index);
+	/// Align the scroll position to whole items.
+	void scrollToItem();
+	void open(bool by_mouse);
+	void close(bool accept);
+
+public:
+	~DropDownList();
+
+	void setVisible(bool v) override;
+	bool mouseDown(int x, int y, MouseButton button) override;
+	bool mouseDragged(int x, int y, MouseButton button) override;
+	bool mouseUp(int x, int y, MouseButton button) override;
+	bool mouseDownOutside(MouseButton button) override;
+	bool keyDown(const Key &key) override;
+	bool keyUp(const Key &key) override;
+	Ticks timerExpired(Ticks time) override;
 };
 
 /// A checkbox
@@ -3580,13 +4004,14 @@ template <typename STR> ToplevelWindow::ToplevelWindow(Screen *parent, int x, in
 }
 
 template <typename STR> Button::Button(Window *parent, int x, int y, const STR text, int w, int h) :
-	BorderedWindow(parent,x,y,w,h,6,4,6,4), ActionEventSource(text), pressed(0)
+	BorderedWindow(parent,x,y,w,h,6,3,6,3), ActionEventSource(text), pressed(0)
 {
 
 	Label *l = new Label(this,0,0,text);
     l->allow_focus = true;
+    l->on_button = true;
 	if (width < 0) resize(l->getWidth()+border_left+border_right+10,height);
-	if (height < 0) resize(width,l->getHeight()+border_top+border_bottom+6);
+	if (height < 0) resize(width,l->getHeight()+border_top+border_bottom+8);
 	l->move((width-border_left-border_right-l->getWidth())/2,
 		(height-border_top-border_bottom-l->getHeight())/2);
 }

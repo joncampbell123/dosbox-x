@@ -43,7 +43,7 @@ template <typename B> static void dyn_fpu_exit_after(B branch)
 	if (!cpu.code.big)
 		save_info_dynrec[used_save_info_dynrec].eip_change &= 0xffff;
 	save_info_dynrec[used_save_info_dynrec].type = normal;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 }
 
 static void dyn_fpu_check_irqrequest()
@@ -60,28 +60,25 @@ static void dyn_fpu_check_irqrequest()
 
 #ifdef DRC_DH_FPU
 static void dh_emit_mode_exit(void);
+static bool dh_fpu_block(void);
 #endif
 
-// dh_mode: the block is translated for the host FPU (dyn_fpu_dh.h), and this instruction
-// ran in the common FPU code and may have unmasked an exception
-static void dyn_fpu_post_instruction(uint16_t opcode,bool dh_mode=false)
+// after an x87 store that a function did: it may have changed the instructions after it
+static void dyn_fpu_check_code_changed(const unsigned int esc)
 {
-#ifdef DRC_INLINE_FPU_CHECKS
-	// FPU_NumericExceptionWithContext does nothing unless an unmasked exception is
-	// pending: (sw & ~cw & 3Fh) != 0
-	gen_im_memop(0x8b,HOST_EAX,&fpu.cw.reg,0,0,0x66);	// mov ax,[fpu.cw]
-	cache_addw(0xd0f7);					// not eax
-	gen_im_memop(0x23,HOST_EAX,&fpu.sw.reg,0,0,0x66);	// and ax,[fpu.sw]
-	cache_addb(0xa8);cache_addb(FPUStatusWord::exceptionMask);	// test al,3Fh
-	cache_addw(0x0074);					// jz over the call
-	uint8_t* none=cache.pos-1;
-#endif
-	gen_call_function_II(FPU_NumericExceptionWithContext,
-	                     decode.op_start - decode.code_start, opcode);
-	dyn_check_exception(FC_RETOP);
-#ifdef DRC_INLINE_FPU_CHECKS
-	gen_im_fill(none);
-#endif
+	bool write;
+	if (decode.modrm.mod==3 ||
+	    !FPU_EAOperandSize(esc,decode.modrm.reg,!decode.big_op,CPU_HasFISTTP(),write) ||
+	    !write) return;
+	gen_mov_word_to_reg(FC_RETOP,(void*)&cache_cleared,true);
+	dyn_fpu_exit_after(gen_create_branch_long_nonzero(FC_RETOP, true));
+}
+
+// dh_mode: the block is translated for the host FPU (dyn_fpu_dh.h), and this instruction
+// ran in the common FPU code and may have unmasked an exception. An exception of the
+// instruction comes at the next one that waits (dyn_fpu_wait)
+static void dyn_fpu_post_instruction(bool dh_mode=false)
+{
 #ifdef DRC_DH_FPU
 	if (dh_mode) dh_emit_mode_exit();
 #else
@@ -97,13 +94,30 @@ static void dyn_fpu_post_wait()
 	dyn_fpu_check_irqrequest();
 }
 
+// an exception of an earlier x87 instruction, before one that waits for it (dyn_fpu_get_modrm)
+static void dyn_fpu_wait()
+{
+#ifdef DRC_DH_FPU
+	// all exceptions are masked in these blocks
+	if (dh_fpu_block()) return;
+#endif
+#ifdef DRC_INLINE_FPU_CHECKS
+	// FPU_NumericException does nothing unless an unmasked exception is
+	// pending: (sw & ~cw & 3Fh) != 0
+	uint8_t* none=gen_fpu_no_unmasked_exception();
+#endif
+	gen_call_function_raw(FPU_NumericException);
+	dyn_check_exception(FC_RETOP);
+#ifdef DRC_INLINE_FPU_CHECKS
+	gen_im_fill(none);
+#endif
+}
+
 static void dyn_fpu_pre_instruction()
 {
 #ifdef DRC_INLINE_FPU_CHECKS
 	// FPU_CoprocessorException does nothing unless CR0.EM or CR0.TS is set
-	gen_im_memop(0xf6,0,&cpu.cr0,1,CR0_FPUEMULATION|CR0_TASKSWITCH);	// test byte [cpu.cr0],EM|TS
-	cache_addw(0x0074);					// jz over the call
-	uint8_t* none=cache.pos-1;
+	uint8_t* none=gen_fpu_no_coprocessor_exception();
 #endif
 	gen_call_function_raw(FPU_CoprocessorException);
 	dyn_check_exception(FC_RETOP);
@@ -123,18 +137,108 @@ static void dyn_fpu_pre_instruction()
 				break;												\
 			}														\
 			dyn_fpu_esc##n();										\
-			dyn_fpu_post_instruction((n << 8) | (decode.modrm.mod << 6) | \
-			                         (decode.modrm.reg << 3) | decode.modrm.rm); \
+			dyn_fpu_check_code_changed(n);							\
+			dyn_fpu_post_instruction();								\
 			break;
 #else
 #define DYN_FPU_ESC(n,p6)											\
 			if (!enable_fpu) goto let_normal_core_handle_it;		\
 			if (p6 && dyn_fpu_is_p6_instruction(n)) goto let_normal_core_handle_it; \
+			decode.media_ready&=~MEDIA_READY_MMX;					\
 			dyn_fpu_pre_instruction();								\
 			dyn_fpu_esc##n();										\
-			dyn_fpu_post_instruction((n << 8) | (decode.modrm.mod << 6) | \
-			                         (decode.modrm.reg << 3) | decode.modrm.rm); \
+			dyn_fpu_check_code_changed(n);							\
+			dyn_fpu_post_instruction();								\
 			break;
+#endif
+
+#if C_FPU
+#include "media_insn.h"
+
+#ifdef DRC_DH_FPU
+// before an instruction that uses the XMM registers with SSE2, and the MMX registers without it
+static void dh_fpu_flush_no_sse2(void) {
+	if (!CPU_SSE2()) dh_fpu_flush();
+}
+#endif
+
+/* An MMX or SSE instruction that stores a register. If that changed the code of the block it is in, the rest of the
+ * block is out of date: leave it, the normal core does the store once more and goes on from there. */
+static bool dynrec_media_store(uint32_t insn,PhysPt ea,const CacheBlockDynRec * block) {
+	if (CPU_MediaInsn(insn,ea)) return true;
+	if (GCC_LIKELY(block->page.handler!=nullptr)) return false;
+	cpu.exception.which=SMC_CURRENT_BLOCK;
+	return true;
+}
+
+#ifdef DRC_MEDIA_NEON
+#include "dyn_media_neon.h"
+#endif
+
+/* MMX, 3DNow! and SSE instructions, 0F op: a call of CPU_MediaInsn, which has the checks (CPU type, CR0, CR4,
+ * segment limit, alignment) and raises the exceptions. False if they are left to the normal core. */
+static bool dyn_media(uint8_t op) {
+	if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) return false;
+	// two prefixes that select an instruction: only the normal core knows which one was the last
+	const bool prefix66=(decode.big_op!=cpu.code.big);
+	if (prefix66 && decode.rep!=REP_NONE) return false;
+	MediaDecoded in;
+	in.prefix=prefix66 ? MP_66 : (decode.rep==REP_NZ) ? MP_F2 : (decode.rep==REP_Z) ? MP_F3 : MP_NONE;
+	in.first=in.op=op;
+	if (op==0x38 || op==0x3a) {
+		if (!CPU_HasSSE4()) return false;
+		in.map=(op==0x38) ? MEDIA_MAP_0F38 : MEDIA_MAP_0F3A;
+		in.op=decode_fetchb();
+	}
+	uint8_t modrm=0,imm=0,seg=0,ea_seg=DRC_EA_SEG_NONE;
+	bool memory=false;
+	if (in.HasModRM()) {
+		dyn_get_modrm();
+		modrm=(uint8_t)((decode.modrm.mod<<6)|(decode.modrm.reg<<3)|decode.modrm.rm);
+		memory=(decode.modrm.mod<3);
+		// FXSAVE, FXRSTOR and what came later: rare, and they use the whole FPU state
+		if (in.first==0xae && (decode.modrm.reg<2 || decode.modrm.reg==4)) return false;
+		if (memory) {
+			dyn_fill_ea(FC_ADDR);
+			seg=ea_seg=decode.ea_seg;
+			decode.ea_seg=DRC_EA_SEG_NONE;
+		}
+		if (in.HasImm8()) imm=decode_fetchb();
+	}
+
+#ifdef DRC_DH_FPU
+	if (drc_dh.active) {
+		// the MMX registers are in the host FPU
+		const MediaDecoded::MMXUse mmx=in.UsesMMX();
+		if (mmx==MediaDecoded::MEDIA_MMX_YES) gen_call_function_raw(dh_fpu_flush);
+		else if (mmx==MediaDecoded::MEDIA_MMX_UNLESS_SSE2) gen_call_function_raw(dh_fpu_flush_no_sse2);
+	}
+#endif
+	if (in.ChangesFlags()) AcquireFlags(FMASK_TEST);
+
+	const uint32_t insn=MediaInsn(in.op,modrm,imm,in.map,in.prefix,decode.big_op,seg);
+#ifdef DRC_MEDIA_NEON
+	uint8_t* const done=dyn_media_neon(in,imm,memory,ea_seg);
+#endif
+	if (memory) {
+		if (in.IsStore()) gen_call_function_IRA(dyn_pf(dynrec_media_store),insn,FC_ADDR,(DRC_PTR_SIZE_IM)decode.block);
+		else gen_call_function_IR(dyn_pf(CPU_MediaInsn),insn,FC_ADDR);
+		dyn_check_pagefault();
+	}
+	else gen_call_function_II(CPU_MediaInsn,insn,0);
+	dyn_check_exception(FC_RETOP);
+#ifdef DRC_MEDIA_NEON
+	if (done) {
+		gen_im_fill(done);
+		// also after the call: it did the same checks
+		decode.media_ready|=dyn_media_needs(in,memory);
+	}
+	else if (op==0x77 || op==0x0e) decode.media_ready&=~MEDIA_READY_MMX;	// EMMS, FEMMS
+#else
+	(void)ea_seg;
+#endif
+	return true;
+}
 #endif
 
 #include "lock.h"
@@ -162,6 +266,7 @@ static bool dyn_fpu_is_p6_instruction(const unsigned int esc) {
 
 static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,PhysPt start,Bitu max_opcodes) {
 	cache_remap_rw();
+	perf_jit_block_start();
 
 	// initialize a load of variables
 	decode.code_start=start;
@@ -177,17 +282,38 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 
 	InitFlagsOptimization();
 
+#ifdef DRC_PAGING_SAFE
+	decode.pf_safe=true;
+#else
+	decode.pf_safe=false;
+#endif
+	decode.pf_abort=false;
+	decode.pf_restore=0;
+	decode.pf_eip_set=false;
+	decode.insn_cache_pos=nullptr;
+	decode.insn_save_info=0;
+
 	// every codeblock that is run sets cache.block.running to itself
 	// so the block linking knows the last executed block
+#ifndef DRC_LINK_PATCH
 	gen_mov_direct_ptr(&cache.block.running,(DRC_PTR_SIZE_IM)decode.block);
+#endif
 
 	// start with the cycles check
 	gen_mov_word_to_reg(FC_RETOP,&CPU_Cycles,true);
 	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_leqzero(FC_RETOP);
 	save_info_dynrec[used_save_info_dynrec].type=cycle_check;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 
 	decode.cycles=0;
+	decode.media_ready=0;
+	dyn_fpu_last_forget();
+	decode.insn_fpu_last=decode.fpu_last;
+#ifdef DYN_IDLE_SKIP
+	dyn_idle.next=0;
+	dyn_idle.active=dyn_idle_scan(start,true);
+	if (dyn_idle.active) gen_mov_direct_ptr(&dyn_idle_slowread,(DRC_PTR_SIZE_IM)0);
+#endif
 	// Stop while the largest opcodes seen and the stubs owed still fit the cache block; the
 	// reserve is an estimate from this block's own opcodes, not a proof.
 	bool started=false,sti_shadow=false;
@@ -197,9 +323,13 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	const Bitu sti_run_max=32;
 	Bitu op_bytes_max=0,op_stubs_max=0,op_stubs=0;
 	const uint8_t* op_pos=nullptr;
+#ifdef DRC_INLINE_LAZYFLAGS
+	drc_lazy_jcc_at=0;
+#endif
 	while (max_opcodes--) {
-		// an opcode adds at most three saved entries (an x87 escape's two checks and its irq)
-		if (used_save_info_dynrec + 4 > 512) break;
+		// an opcode adds at most four saved entries (an x87 escape's two checks, its irq and the
+		// page fault check of its helper call)
+		if (used_save_info_dynrec + 5 > 512) break;
 		if (started) {
 			const Bitu bytes=(Bitu)(cache.pos-op_pos);
 			if (bytes>op_bytes_max) op_bytes_max=bytes;
@@ -207,8 +337,14 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 			if (stubs>op_stubs_max) op_stubs_max=stubs;
 			const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
 			// the opcode after an STI is always decoded: the interrupt it enables waits for it
-			if (!sti_shadow && used+3*op_bytes_max+(used_save_info_dynrec+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
+			if (!sti_shadow && used+256/*dyn_check_crosspage*/+3*op_bytes_max+(used_save_info_dynrec+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
 		}
+		if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
+		decode.pf_restore=0;
+		decode.pf_eip_set=false;
+		decode.insn_cache_pos=cache.pos;
+		decode.insn_save_info=used_save_info_dynrec;
+		decode.insn_fpu_last=decode.fpu_last;
 		sti_shadow=false;
 		op_pos=cache.pos;
 		op_stubs=used_save_info_dynrec;
@@ -222,6 +358,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		decode.ea_seg=DRC_EA_SEG_NONE;
 		decode.cycles++;
 		decode.op_start=decode.code;
+#ifdef DYN_IDLE_SKIP
+		dyn_idle_next(decode.op_start,decode.code_start);
+#endif
 restart_prefix:
 		Bitu opcode;
 		if (!decode.page.invmap) opcode=decode_fetchb();
@@ -330,9 +469,15 @@ restart_prefix:
 			switch (dual_code) {
 				case 0x00:
 					if ((reg_flags & FLAG_VM) || (!cpu.pmode)) goto illegalopcode;
+					dyn_get_modrm();
+					// LLDT and LTR check the CPL, which blocks are not keyed on; /6 and /7 are undefined
+					if (decode.modrm.reg==2 || decode.modrm.reg==3 || decode.modrm.reg>5) goto illegalopcode;
 					dyn_grp6();
 					break;
 				case 0x01:
+					dyn_get_modrm();
+					// LGDT, LIDT and INVLPG check the CPL too; /5 and the other register forms are undefined
+					if (decode.modrm.reg!=4 && decode.modrm.reg!=6 && (decode.modrm.reg>1 || decode.modrm.mod==3)) goto illegalopcode;
 					if (dyn_grp7()) goto finish_block;
 					break;
 /*				case 0x02:
@@ -344,7 +489,39 @@ restart_prefix:
 					dyn_larlsl(false);
 					break; */
 
-				// hinting NOPs
+#if C_FPU
+				// MMX, 3DNow! and SSE. Not MASKMOVQ (F7), which writes to EDI
+				case 0x0e:case 0x0f:
+				case 0x10:case 0x11:case 0x12:case 0x13:case 0x14:case 0x15:case 0x16:case 0x17:
+				case 0x28:case 0x29:case 0x2a:case 0x2b:case 0x2c:case 0x2d:case 0x2e:case 0x2f:
+				case 0x38:case 0x3a:
+				case 0x50:case 0x51:case 0x52:case 0x53:case 0x54:case 0x55:case 0x56:case 0x57:
+				case 0x58:case 0x59:case 0x5a:case 0x5b:case 0x5c:case 0x5d:case 0x5e:case 0x5f:
+				case 0x60:case 0x61:case 0x62:case 0x63:case 0x64:case 0x65:case 0x66:case 0x67:
+				case 0x68:case 0x69:case 0x6a:case 0x6b:case 0x6c:case 0x6d:case 0x6e:case 0x6f:
+				case 0x70:case 0x71:case 0x72:case 0x73:case 0x74:case 0x75:case 0x76:case 0x77:
+				case 0x7c:case 0x7d:case 0x7e:case 0x7f:
+				case 0xae:case 0xb8:case 0xc2:case 0xc3:case 0xc4:case 0xc5:case 0xc6:
+				case 0xd0:case 0xd1:case 0xd2:case 0xd3:case 0xd4:case 0xd5:case 0xd6:case 0xd7:
+				case 0xd8:case 0xd9:case 0xda:case 0xdb:case 0xdc:case 0xdd:case 0xde:case 0xdf:
+				case 0xe0:case 0xe1:case 0xe2:case 0xe3:case 0xe4:case 0xe5:case 0xe6:case 0xe7:
+				case 0xe8:case 0xe9:case 0xea:case 0xeb:case 0xec:case 0xed:case 0xee:case 0xef:
+				case 0xf0:case 0xf1:case 0xf2:case 0xf3:case 0xf4:case 0xf5:case 0xf6:
+				case 0xf8:case 0xf9:case 0xfa:case 0xfb:case 0xfc:case 0xfd:case 0xfe:
+					if (!dyn_media((uint8_t)dual_code)) goto illegalopcode;
+					break;
+#endif
+
+				// PREFETCH, PREFETCHW (AMD)
+				case 0x0d:
+					if (!CPU_Has3DNow()) goto illegalopcode;
+					dyn_get_modrm();
+					if (decode.modrm.mod==3) goto illegalopcode;
+					dyn_fill_ea(FC_ADDR,false);
+					break;
+
+				// PREFETCHh and hinting NOPs
+				case 0x18:
 				case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
 					if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
 					dyn_get_modrm();	// NOP Ev: decode the operand bytes, access nothing
@@ -362,11 +539,57 @@ restart_prefix:
 					goto finish_block;
 
 				// conditional byte set instructions
-/*				case 0x90:case 0x91:case 0x92:case 0x93:case 0x94:case 0x95:case 0x96:case 0x97:	
-				case 0x98:case 0x99:case 0x9a:case 0x9b:case 0x9c:case 0x9d:case 0x9e:case 0x9f:	
+				case 0x90:case 0x91:case 0x92:case 0x93:case 0x94:case 0x95:case 0x96:case 0x97:
+				case 0x98:case 0x99:case 0x9a:case 0x9b:case 0x9c:case 0x9d:case 0x9e:case 0x9f:
 					dyn_set_byte_on_condition((BranchTypes)(dual_code&0xf));
-					AcquireFlags(FMASK_TEST);
-					break; */
+					break;
+
+				// conditional moves
+				case 0x40:case 0x41:case 0x42:case 0x43:case 0x44:case 0x45:case 0x46:case 0x47:
+				case 0x48:case 0x49:case 0x4a:case 0x4b:case 0x4c:case 0x4d:case 0x4e:case 0x4f:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
+					dyn_cmov_gvev((BranchTypes)(dual_code&0xf));
+					break;
+
+				// byte swaps
+				case 0xc8:case 0xc9:case 0xca:case 0xcb:case 0xcc:case 0xcd:case 0xce:case 0xcf:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_bswap(dual_code&7);
+					break;
+
+				// CMPXCHG
+				case 0xb0:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_cmpxchg_ebgb();
+					break;
+				case 0xb1:
+					if (CPU_ArchitectureType<(decode.big_op ? CPU_ARCHTYPE_486NEW : CPU_ARCHTYPE_486OLD)) goto illegalopcode;
+					dyn_cmpxchg_evgv();
+					break;
+
+				// XADD
+				case 0xc0:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_xadd_ebgb();
+					break;
+				case 0xc1:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_xadd_evgv();
+					break;
+
+				// bit tests
+				case 0xa3:dyn_bit_test(0,false);break;
+				case 0xab:dyn_bit_test(1,false);break;
+				case 0xb3:dyn_bit_test(2,false);break;
+				case 0xbb:dyn_bit_test(3,false);break;
+				case 0xba:
+					// the ModR/M byte on the next page is left to the normal core, so this look-ahead cannot fault
+					if (decode.page.index>=4096) goto illegalopcode;
+					if ((mem_readb(decode.code) & 0x20) == 0) goto illegalopcode;	// /0-/3 are invalid
+					dyn_bit_test(0,true);
+					break;
+				case 0xbc:dyn_bit_scan(false);break;
+				case 0xbd:dyn_bit_scan(true);break;
 
 				// push/pop segment registers
 				case 0xa0:dyn_push_seg(DRC_SEG_FS);break;
@@ -429,12 +652,16 @@ restart_prefix:
 			break;
 
 		case 0x60:
-			if (decode.big_op) gen_call_function_raw(dynrec_pusha_dword);
-			else gen_call_function_raw(dynrec_pusha_word);
+			if (decode.big_op) gen_call_function_raw(dyn_pf(dynrec_pusha_dword));
+			else gen_call_function_raw(dyn_pf(dynrec_pusha_word));
+			dyn_check_pagefault();
+			dyn_check_exception(FC_RETOP);
 			break;
 		case 0x61:
-			if (decode.big_op) gen_call_function_raw(dynrec_popa_dword);
-			else gen_call_function_raw(dynrec_popa_word);
+			if (decode.big_op) gen_call_function_raw(dyn_pf(dynrec_popa_dword));
+			else gen_call_function_raw(dyn_pf(dynrec_popa_word));
+			dyn_check_pagefault();
+			dyn_check_exception(FC_RETOP);
 			break;
 
 //		case 0x62: BOUND missing
@@ -443,6 +670,8 @@ restart_prefix:
 		case 0x66:decode.big_op=!cpu.code.big;goto restart_prefix;
 		case 0x67:decode.big_addr=!cpu.code.big;goto restart_prefix;
 		case 0xf0:	// lock
+			// the look-ahead must not fault: near the end of the page the normal core runs it
+			if (decode.page.index >= 4096-16) goto illegalopcode;
 			if (CPU_ArchitectureType >= CPU_ARCHTYPE_80186 &&
 				!CPU_LockPrefixValid(decode.code, LockPrefixRead))
 				goto illegalopcode;
@@ -536,11 +765,11 @@ restart_prefix:
 
 		case 0x9c:	// pushf
 			AcquireFlags(FMASK_TEST);
-			gen_call_function_I(CPU_PUSHF,decode.big_op);
+			{ gen_call_function_I(dyn_pf(CPU_PUSHF),decode.big_op); dyn_check_pagefault(); }
 			dyn_check_exception(FC_RETOP);
 			break;
 		case 0x9d:	// popf
-			gen_call_function_I(CPU_POPF,decode.big_op);
+			{ gen_call_function_I(dyn_pf(CPU_POPF),decode.big_op); dyn_check_pagefault(); }
 			dyn_check_exception(FC_RETOP);
 			dyn_check_trapflag();
 			InvalidateFlags();
@@ -565,7 +794,7 @@ restart_prefix:
 			break;
 
 
-//		case 0xa6 to 0xaf string operations, some missing
+//		case 0xa4 to 0xaf string operations
 
 		// movsb/w/d
 		case 0xa4:dyn_string(STR_MOVSB);break;
@@ -578,6 +807,12 @@ restart_prefix:
 		// lodsb/w/d
 		case 0xac:dyn_string(STR_LODSB);break;
 		case 0xad:dyn_string(decode.big_op ? STR_LODSD : STR_LODSW);break;
+
+		// cmpsb/w/d, scasb/w/d
+		case 0xa6:dyn_string_compare(STR_CMPSB);break;
+		case 0xa7:dyn_string_compare(decode.big_op ? STR_CMPSD : STR_CMPSW);break;
+		case 0xae:dyn_string_compare(STR_SCASB);break;
+		case 0xaf:dyn_string_compare(decode.big_op ? STR_SCASD : STR_SCASW);break;
 
 
 		// 'test reg8/16/32,imm8/16/32'
@@ -744,6 +979,8 @@ restart_prefix:
 			break;
 
 		case 0xfe:
+			dyn_get_modrm();
+			if (decode.modrm.reg>1 && decode.modrm.reg!=7) goto illegalopcode;	// undefined
 			if (dyn_grp4_eb()) goto finish_block;
 			break;
 		case 0xff:
@@ -767,18 +1004,21 @@ restart_prefix:
 			goto illegalopcode;
 		}
 	}
+	if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
 	// link to next block because the maximum number of opcodes has been reached
 	dyn_set_eip_end();
 	dyn_reduce_cycles();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.xstart));
+	dyn_jmp_link(0,decode.code);
 	dyn_closeblock();
     goto finish_block;
 core_close_block:
+	if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
 	dyn_reduce_cycles();
 	dyn_return(BR_Normal);
 	dyn_closeblock();
 	goto finish_block;
 illegalopcode:
+	if (GCC_UNLIKELY(decode.pf_abort)) dyn_pf_drop_insn();
 	// some unhandled opcode has been encountered
 	dyn_set_eip_last();
 	dyn_reduce_cycles();

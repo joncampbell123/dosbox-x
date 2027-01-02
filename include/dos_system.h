@@ -397,6 +397,7 @@ public:
 	virtual void Activate(void) {};
 	virtual void SaveState( std::ostream& stream );
 	virtual void LoadState( std::istream& stream );
+	static void SkipState( std::istream& stream );
 	virtual void UpdateDPB(unsigned char dos_drive) { (void)dos_drive; };
 
 	// INT 25h/INT 26h
@@ -423,6 +424,10 @@ void DOS_DelMultiplexHandler(MultiplexHandler * handler);
 void DOS_AddDevice(DOS_Device * adddev);
 /* DelDevice destroys the device that is pointed to. */
 void DOS_DelDevice(DOS_Device * dev);
+
+void DOS_SetupDeviceChain(void);
+void DOS_ReadClock(uint8_t (&record)[6]);
+bool DOS_WriteClock(const uint8_t (&record)[6]);
 bool DOS_DeviceNameExists(const char* name);
 
 void VFILE_Register(const char * name,uint8_t * data,uint32_t size,const char *dir = "");

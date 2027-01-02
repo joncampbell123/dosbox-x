@@ -43,12 +43,12 @@ extern bool ignore_opcode_63;
 #define LoadMb(off) mem_readb(off)
 #define LoadMw(off) mem_readw(off)
 #define LoadMd(off) mem_readd(off)
-#define LoadMq(off) ((uint64_t)((uint64_t)mem_readd(off+4)<<32 | (uint64_t)mem_readd(off)))
+#define LoadMq(off) mem_readq(off)
 
 #define SaveMb(off,val) mem_writeb(off,val)
 #define SaveMw(off,val) mem_writew(off,val)
 #define SaveMd(off,val) mem_writed(off,val)
-#define SaveMq(off,val) {mem_writed(off,val&0xffffffff);mem_writed(off+4,(val>>32)&0xffffffff);}
+#define SaveMq(off,val) {mem_writeq(off,(uint64_t)(val));}
 
 #include "lock.h"
 static INLINE uint8_t LockPrefixRead(HostPt address) {
@@ -157,6 +157,7 @@ static INLINE uint32_t Fetchd() {
 bool CPU_RDMSR();
 bool CPU_WRMSR();
 extern bool enable_msr;
+extern bool enable_syscall;
 bool CPU_SYSENTER();
 bool CPU_SYSEXIT();
 
@@ -171,23 +172,24 @@ bool CPU_SYSEXIT();
  *      Because of this, the simple core cannot be used to execute directly
  *      from ROM provided by an adapter since that requires memory I/O callbacks. */
 Bits CPU_Core_Simple_Run(void) {
-	HostPt safety_limit;
+	uint64_t safety_limit;
 
 	/* simple core is incompatible with paging */
 	if (paging.enabled)
 		return CPU_Core_Normal_Run();
 
-	safety_limit = (HostPt)((size_t)MemBase + ((size_t)MEM_TotalPages() * (size_t)4096) - (size_t)16384); /* safety margin */
+	/* Compare guest addresses, not host pointers: in a 32-bit program MemBase + FFFFFFF0h (where a 386
+	 * starts after reset) wraps around to an address below MemBase, which would pass as low enough */
+	safety_limit = (uint64_t)MEM_TotalPages() * 4096u - 16384u; /* safety margin */
 
-	LOADIP;
-	if (core.cseip >= safety_limit) /* beyond the safety limit, use the normal core */
+	if ((uint64_t)SegBase(cs) + reg_eip >= safety_limit) /* beyond the safety limit, use the normal core */
 		return CPU_Core_Normal_Run();
 
 	while (CPU_Cycles-->0) {
-		LOADIP;
-
 		/* Simple core optimizes for non-paged linear memory access and can break (segfault) if beyond end of memory */
-        if (core.cseip >= safety_limit) break;
+        if ((uint64_t)SegBase(cs) + reg_eip >= safety_limit) break;
+
+		LOADIP;
 
         last_prefix=MP_NONE;
         core.opcode_index=cpu.code.big*0x200u;
@@ -231,13 +233,15 @@ decode_end:
 }
 
 Bits CPU_Core_Simple_Trap_Run(void) {
-    Bits oldCycles = CPU_Cycles;
+    const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+    CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
     CPU_Cycles = 1;
     cpu.trap_skip = false;
 
     Bits ret=CPU_Core_Simple_Run();
     if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
-    CPU_Cycles = oldCycles-1;
+    CPU_CycleLeft -= rest;
+    CPU_Cycles = rest;
     cpudecoder = &CPU_Core_Simple_Run;
 
     return ret;

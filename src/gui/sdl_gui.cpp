@@ -97,7 +97,7 @@ extern unsigned char        GFX_Bshift;
 
 extern unsigned int         maincp;
 extern int                  aspect_ratio_x, aspect_ratio_y;
-extern int                  statusdrive, swapInDisksSpecificDrive;
+extern int                  statusdrive;
 extern bool                 ttfswitch, switch_output_from_ttf, loadlang;
 extern bool                 dos_kernel_disabled, swapad, confres, font_14_init;
 extern Bitu                 currentWindowWidth, currentWindowHeight;
@@ -247,13 +247,28 @@ void RebootLanguage(std::string filename, bool confirm=false) {
 
 /* Prepare screen for UI */
 void GUI_LoadFonts(void) {
-    GUI::Font::addFont("default",new GUI::BitmapFont(font_14_init&&dos.loaded_codepage&&dos.loaded_codepage!=437?int10_font_14_init:int10_font_14,14,10));
+    auto vgaFont = []() {
+        return new GUI::BitmapFont(font_14_init&&dos.loaded_codepage&&dos.loaded_codepage!=437?int10_font_14_init:int10_font_14,14,10);
+    };
+    const Section_prop *section = static_cast<Section_prop *>(control->GetSection("dosbox"));
+    const bool fixed = section != NULL && !strcmp(section->Get_string("configuration tool font"),"monospace");
+
+    GUI::Font::addFont("fixed",vgaFont());
+    if (fixed) {
+        GUI::Font::addFont("default",vgaFont());
+        GUI::Font::addFont("title",vgaFont());
+        GUI::Font::addFont("menu",vgaFont());
+    } else {
+        GUI::Font::addFont("default",new GUI::SystemFont());
+        GUI::Font::addFont("title",new GUI::SystemFont(true));
+        GUI::Font::addFont("menu",new GUI::SystemFont(true));
+    }
 }
 
 static void getPixel(Bits x, Bits y, int &r, int &g, int &b, int shift)
 {
     if (x >= (Bits)render.src.width) x = (Bits)render.src.width-1;
-    if (y >= (Bits)render.src.height) x = (Bits)render.src.height-1;
+    if (y >= (Bits)render.src.height) y = (Bits)render.src.height-1;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
 
@@ -302,6 +317,7 @@ static GUI::ScreenSDL *UI_Startup(GUI::ScreenSDL *screen) {
     in_gui = true;
 
     GFX_EndUpdate(nullptr);
+    GFX_MenuPopupClose();
     GFX_SetTitle(-1,-1,-1,true);
     if(!screen) { //Coming from DOSBox. Clean up the keyboard buffer.
         KEYBOARD_ClrBuffer();//Clear buffer
@@ -313,7 +329,7 @@ static GUI::ScreenSDL *UI_Startup(GUI::ScreenSDL *screen) {
     if (dos_kernel_disabled&&maincp) dos.loaded_codepage = maincp;
     Section_prop *section = static_cast<Section_prop *>(control->GetSection("dosbox"));
     LoadMessageFile(section->Get_string("language"));
-    if (font_14_init) GUI_LoadFonts();
+    GUI_LoadFonts();
     dos.loaded_codepage = cpbak;
 
     // Comparable to the code of intro.com, but not the same! (the code of intro.com is called from within a com file)
@@ -572,8 +588,23 @@ static GUI::ScreenSDL *UI_Startup(GUI::ScreenSDL *screen) {
     }
 #endif
 
+    if (background != NULL) {
+        /* it is drawn often, avoid that it must be converted each time */
+        const SDL_PixelFormat *bf = background->format, *sf = sdlscreen->format;
+
+        if (bf->BytesPerPixel != sf->BytesPerPixel || bf->Rmask != sf->Rmask || bf->Gmask != sf->Gmask || bf->Bmask != sf->Bmask) {
+            SDL_Surface *converted = SDL_ConvertSurface(background, sdlscreen->format, SDL_SWSURFACE);
+
+            if (converted != NULL) {
+                SDL_FreeSurface(background);
+                background = converted;
+            }
+        }
+    }
+
     if (screen) screen->setSurface(sdlscreen);
     else screen = new GUI::ScreenSDL(sdlscreen, scale); // CONF:SCALE
+    screen->setBackground(background);
 
     saved_bpp = (int)render.src.bpp;
     render.src.bpp = 0;
@@ -639,6 +670,7 @@ static void UI_Shutdown(GUI::ScreenSDL *screen) {
     if (mousetoggle) GFX_CaptureMouse();
     SDL_ShowCursor(cursor);
     if (background != NULL) {
+        screen->setBackground(NULL);
         SDL_FreeSurface(background);
         background = NULL;
     }
@@ -950,6 +982,44 @@ public:
     }
 };
 
+bool CodePageHostToGuestUTF8(char *d/*CROSS_LEN*/,const char *s/*CROSS_LEN*/);
+bool CodePageGuestToHostUTF8(char *d/*CROSS_LEN*/,const char *s/*CROSS_LEN*/);
+
+static bool IsASCII(const std::string &s) {
+    return std::all_of(s.begin(), s.end(), [](char c) { return (unsigned char)c < 0x80; });
+}
+
+/* Convert between UTF-8 and the code page of the GUI. Returns false if that is not possible. */
+static bool ConvertText(std::string &out, const std::string &in, bool from_utf8) {
+    char buf[CROSS_LEN+8] = { 0 };
+    /* one byte can become three */
+    if (in.size() >= (from_utf8 ? CROSS_LEN : CROSS_LEN/3)) return false;
+    const auto cpbak = dos.loaded_codepage;
+    if (dos_kernel_disabled&&maincp) dos.loaded_codepage = maincp;
+    const bool ok = from_utf8 ? CodePageHostToGuestUTF8(buf,in.c_str()) : CodePageGuestToHostUTF8(buf,in.c_str());
+    dos.loaded_codepage = cpbak;
+    if (ok) out = buf;
+    return ok;
+}
+
+/* The text to show for a setting. It is only converted if it can be converted back without loss. */
+static std::string SettingToText(const std::string &value) {
+    std::string text, back;
+    if (IsASCII(value) || !ConvertText(text,value,true) || !ConvertText(back,text,false) || back != value) return value;
+    return text;
+}
+
+/* The setting for a text that was entered. If the old value was not UTF-8, the new one is not either. */
+static std::string TextToSetting(const std::string &text, const std::string &old) {
+    std::string value;
+    if (IsASCII(text)) return text;
+#if defined(WIN32)
+    if (IsASCII(old)) return text; /* most settings are used with the ANSI functions */
+#endif
+    if (!IsASCII(old) && SettingToText(old) == old) return text;
+    return ConvertText(value,text,false) ? value : text;
+}
+
 class PropertyEditorString : public PropertyEditor {
 protected:
     GUI::Input *input;
@@ -965,7 +1035,7 @@ public:
             SetupUI(opts, input, infoButton);
         }
         std::string temps = prop->GetValue().ToString();
-        input->setText(stringify(temps));
+        input->setText(SettingToText(temps));
         label = new GUI::Label(this, 0, 5, prop->propname);
 	scan_tabbing = true;
 
@@ -997,13 +1067,62 @@ public:
 
     bool prepare(std::string &buffer) override {
         std::string temps = prop->GetValue().ToString();
-        if (input->getText() == GUI::String(temps)) return false;
-        buffer.append(static_cast<const std::string&>(input->getText()));
+        if (input->getText() == GUI::String(SettingToText(temps))) return false;
+        buffer.append(TextToSetting(static_cast<const std::string&>(input->getText()), temps));
         return true;
     }
 
     /// Paint label
 	void paint(GUI::Drawable &d) const override {
+        paintVisGuideLineBetween(d,label,input,this);
+    }
+};
+
+/* A setting that is limited to a list of values */
+class PropertyEditorList : public PropertyEditor {
+protected:
+    GUI::DropDown *input;
+    GUI::Label *label;
+    std::vector<Value> values;
+
+    /* index of the current value, or -1 */
+    int current() const {
+        const std::string value = prop->GetValue().ToString();
+        for (size_t i = 0; i < values.size(); i++)
+            if (!strcasecmp(values[i].ToString().c_str(), value.c_str())) return (int)i;
+        return -1;
+    }
+public:
+    PropertyEditorList(Window *parent, int x, int y, Section_prop *section, Property *prop, bool opts) :
+        PropertyEditor(parent, x, y, section, prop, opts), values(prop->GetValues()) {
+        const int inputWidth = 235;
+        input = new GUI::DropDown(this, GetHostWindowWidth() - RightMarginText - static_cast<int>(GUI::CurrentTheme.DefaultSpacing) - inputWidth, 0, inputWidth);
+        for (const auto &value : values) input->addItem(SettingToText(value.ToString()));
+        input->setSelected(current());
+        label = new GUI::Label(this, 0, 5, prop->propname);
+        scan_tabbing = true;
+        input->first_tabbable = true;
+        input->last_tabbable = true;
+        input->raise();
+    }
+
+    /* Returns true if the setting only accepts the values of its list */
+    static bool isLimited(Property *prop) {
+        if (dynamic_cast<Prop_multival*>(prop) || dynamic_cast<Prop_double*>(prop) || dynamic_cast<Prop_bool*>(prop)) return false;
+        for (const auto &value : prop->GetValues())
+            if (value.ToString() == "%u") return false; /* any number */
+        return true;
+    }
+
+    bool prepare(std::string &buffer) override {
+        const int i = input->getSelected();
+        if (i < 0 || i == current()) return false;
+        buffer.append(values[(size_t)i].ToString());
+        return true;
+    }
+
+    /// Paint label
+    void paint(GUI::Drawable &d) const override {
         paintVisGuideLineBetween(d,label,input,this);
     }
 };
@@ -1351,6 +1470,7 @@ public:
     LogWindow(GUI::Screen *parent, int x, int y) :
         MessageBox3(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("LOGGING_OUTPUT"));
+        message->setFont(GUI::Font::getFont("fixed"));
         getlogtext(str);
         setText(str.size()?str:"No logging output available.");
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
@@ -1384,6 +1504,7 @@ public:
     CodeWindow(GUI::Screen *parent, int x, int y) :
         MessageBox3(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("CODE_OVERVIEW"));
+        message->setFont(GUI::Font::getFont("fixed"));
         getcodetext(str);
         setText(str);
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
@@ -1581,6 +1702,7 @@ public:
 
             PropertyEditor *p;
             if (pbool) p = new PropertyEditorBool(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
+            else if (opts && PropertyEditorList::isLimited(prop)) p = new PropertyEditorList(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
             else if (phex) p = new PropertyEditorHex(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
             else if (pint) p = new PropertyEditorInt(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
             else if (pdouble) p = new PropertyEditorFloat(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
@@ -1780,6 +1902,7 @@ public:
 
         new GUI::Label(this, 5, button_row_y-height, MSG_Get(title=="Config"?"ADDITION_CONTENT":"CONTENT"));
         content = new GUI::Input(this, 5, button_row_y-height+20, 510 - border_left - border_right, height-25);
+        content->setFont(GUI::Font::getFont("fixed"));
         content->setText(extra_data);
 
         GUI::Button *b = new GUI::Button(this, button_row_cx, button_row_y, MSG_Get("PASTE_CLIPBOARD"), button_w*2);
@@ -1804,6 +1927,7 @@ public:
 
             PropertyEditor *p;
             if (pbool) p = new PropertyEditorBool(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
+            else if (opts && PropertyEditorList::isLimited(prop)) p = new PropertyEditorList(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
             else if (phex) p = new PropertyEditorHex(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
             else if (pint) p = new PropertyEditorInt(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
             else if (pdouble) p = new PropertyEditorFloat(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
@@ -1954,6 +2078,7 @@ public:
         setTitle(tmp1);
         new GUI::Label(this, 5, 10, MSG_Get("CONTENT"));
         content = new GUI::Input(this, 5, 30, 550 - 10 - border_left - border_right, 185);
+        content->setFont(GUI::Font::getFont("fixed"));
         content->setText(section->data);
         (pasteButton = new GUI::Button(this, 5, 220, MSG_Get("PASTE_CLIPBOARD")))->addActionHandler(this);
         int last = 25 + pasteButton->getWidth();
@@ -2522,10 +2647,10 @@ public:
             trim(t2);
             new GUI::Label(this, 5, 10, "Prepend text in title bar:");
             title1 = new GUI::Input(this, 5, 30, 390);
-            title1->setText(t1);
+            title1->setText(SettingToText(t1));
             new GUI::Label(this, 5, 60, "Append text in title bar:");
             title2 = new GUI::Input(this, 5, 80, 390);
-            title2->setText(t2);
+            title2->setText(SettingToText(t2));
             (new GUI::Button(this, 100, 110, MSG_Get("OK"), 90))->addActionHandler(this);
             (new GUI::Button(this, 200, 110, MSG_Get("CANCEL"), 90))->addActionHandler(this);
             move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
@@ -2537,9 +2662,9 @@ public:
     void actionExecuted(GUI::ActionEventSource *b, const GUI::String &arg) override {
         (void)b;//UNUSED
         if (arg == MSG_Get("OK")) {
-            dosbox_title = trim(title1->getText());
+            dosbox_title = TextToSetting(trim(title1->getText()), static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("title"));
             SetVal("dosbox", "title", dosbox_title);
-            SetVal("sdl", "titlebar", trim(title2->getText()));
+            SetVal("sdl", "titlebar", TextToSetting(trim(title2->getText()), static_cast<Section_prop *>(control->GetSection("sdl"))->Get_string("titlebar")));
             GFX_SetTitle(-1,-1,-1,false);
         }
         close();
@@ -2592,7 +2717,7 @@ public:
             int r=0;
             if (in)	for (std::string line; std::getline(in, line); ) {
                 r+=25;
-                new GUI::Label(this, 40, r, line.c_str());
+                (new GUI::Label(this, 40, r, line.c_str()))->setFont(GUI::Font::getFont("fixed"));
             }
             (new GUI::Button(this, 140, r+30, MSG_Get("CLOSE"), 70))->addActionHandler(this);
             resize(350, r+110);
@@ -2768,13 +2893,13 @@ public:
                     readonly=true;
                 }
                 if (path=="") path="-";
-                new GUI::Label(this, 40, 25, "Drive root: "+std::string(root));
-                new GUI::Label(this, 40, 50, "Drive type: "+type);
-                new GUI::Label(this, 40, 75, "Mounted as: "+path);
-                new GUI::Label(this, 40, 100, "Overlay at: "+overlay);
-                new GUI::Label(this, 40, 125, "Disk label: "+std::string(name));
-                new GUI::Label(this, 40, 150, "Read only : "+std::string(readonly?"Yes":"No"));
-                new GUI::Label(this, 40, 175, "Swap slot : "+swappos);
+                (new GUI::Label(this, 40, 25, "Drive root: "+std::string(root)))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 50, "Drive type: "+type))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 75, "Mounted as: "+path))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 100, "Overlay at: "+overlay))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 125, "Disk label: "+std::string(name)))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 150, "Read only : "+std::string(readonly?"Yes":"No")))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 175, "Swap slot : "+swappos))->setFont(GUI::Font::getFont("fixed"));
             }
             dos.dta(save_dta);
             (new GUI::Button(this, 165, 205, MSG_Get("CLOSE"), 70))->addActionHandler(this);
@@ -2799,15 +2924,9 @@ public:
         std::string str;
 		for (int index = 0; index < MAX_DISK_IMAGES; index++) {
 			if (imageDiskList[index]) {
-                int swaps=0;
-                if (swapInDisksSpecificDrive == index) {
-                    for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++)
-                        if (diskSwap[si] != NULL)
-                            swaps++;
-                }
-                if (!swaps) swaps=1;
+                const unsigned int swaps = DiskSwap_Count(index);
                 if (index<2)
-                    str = "Swap position: " + std::to_string(swaps==1?1:swapPosition+1) + "/" + std::to_string(swaps) + " - " + (dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[index])!=NULL?"El Torito floppy drive":imageDiskList[index]->diskname);
+                    str = "Swap position: " + std::to_string(swaps ? DiskSwap_Position(index)+1u : 1u) + "/" + std::to_string(swaps ? swaps : 1u) + " - " + (dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[index])!=NULL?"El Torito floppy drive":imageDiskList[index]->diskname);
                 else {
                     str = GetIDEPosition(index);
                     str = "IDE controller: " + (str.size()?str:"NA") + " - " + imageDiskList[index]->diskname;
@@ -2882,6 +3001,30 @@ public:
             confres=true;
         if (arg == MSG_Get("NO"))
             confres=false;
+        close();
+        if (shortcut) running = false;
+    }
+};
+
+/* the hard disk images are not as they were when the state was saved. Closing the window means no. */
+class ShowDiskWarning : public GUI::ToplevelWindow {
+public:
+    ShowDiskWarning(GUI::Screen *parent, int x, int y, const std::vector<std::string> &lines) :
+        ToplevelWindow(parent, x, y, 600, 100 + 20 * (int)lines.size(), MSG_Get("WARNING")) {
+            int dy = 20;
+            for (const std::string &line : lines) {
+                new GUI::Label(this, 20, dy, line.c_str());
+                dy += 20;
+            }
+            (new GUI::Button(this, 220, dy + 10, MSG_Get("YES"), 70))->addActionHandler(this);
+            (new GUI::Button(this, 310, dy + 10, MSG_Get("NO"), 70))->addActionHandler(this);
+            move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
+            confres = false;
+    }
+
+    void actionExecuted(GUI::ActionEventSource *b, const GUI::String &arg) override {
+        (void)b;//UNUSED
+        confres = arg == MSG_Get("YES");
         close();
         if (shortcut) running = false;
     }
@@ -3162,6 +3305,7 @@ public:
     ShowHelpPRT(GUI::Screen *parent, int x, int y) :
         MessageBox2(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("PRINTER_LIST"));
+        message->setFont(GUI::Font::getFont("fixed"));
         setText(prtlist);
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
     };
@@ -3188,6 +3332,7 @@ public:
     ShowHelpNIC(GUI::Screen *parent, int x, int y) :
         MessageBox2(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("NETWORK_LIST"));
+        message->setFont(GUI::Font::getFont("fixed"));
         setText(niclist);
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
     };
@@ -3265,7 +3410,7 @@ public:
             int r=0;
             if (in)	for (std::string line; std::getline(in, line); ) {
                 r+=25;
-                new GUI::Label(this, 40, r, line.c_str());
+                (new GUI::Label(this, 40, r, line.c_str()))->setFont(GUI::Font::getFont("fixed"));
             }
             (new GUI::Button(this, 350, r+40, MSG_Get("CLOSE"), 70))->addActionHandler(this);
             resize(750, r+120);
@@ -3695,17 +3840,15 @@ public:
 /*********************************************************************************************************************/
 /* UI control functions */
 
-static void UI_Execute(GUI::ScreenSDL *screen) {
-    SDL_Surface *sdlscreen;
+/* Run the user interface until it is closed. The screen is only drawn after events and
+ * when timers expire, for example to let the cursor blink. */
+static void UI_EventLoop(GUI::ScreenSDL *screen) {
+    const Uint32 min_frame_time = 10; /* ms, not more than 100 frames per second */
     SDL_Event event;
-    GUI::String configString = GUI::String(MSG_Get("CONFIG_TOOL"));
 
-    sdlscreen = screen->getSurface();
-    auto *cfg_wnd = new ConfigurationWindow(screen, 40, 10, configString);
-    cfg_wnd->raise();
-
-    // event loop
     while (running) {
+        const Uint32 start = SDL_GetTicks();
+
         while (SDL_PollEvent(&event)) {
             switch (event.type) {
 #if defined(_WIN32) && !defined(HX_DOS)
@@ -3739,37 +3882,49 @@ static void UI_Execute(GUI::ScreenSDL *screen) {
             }
         }
 
-        //Selecting keyboard will create a new surface.
-        screen->watchTime();
-        sdlscreen = screen->getSurface();
-
-        if (background)
-            SDL_BlitSurface(background, NULL, sdlscreen, NULL);
-        else
-            SDL_FillRect(sdlscreen, nullptr, 0);
-
-        screen->update(screen->getTime());
-
 #if defined(C_SDL2)
+        /* the surface is replaced if the size of the window changed */
         SDL_Window* GFX_GetSDLWindow(void);
-        SDL_UpdateWindowSurface(GFX_GetSDLWindow());
-#else
-        SDL_UpdateRect(sdlscreen, 0, 0, 0, 0);
+        SDL_Surface *sdlscreen = SDL_GetWindowSurface(GFX_GetSDLWindow());
+        if (sdlscreen != NULL && sdlscreen != screen->getSurface()) screen->setSurface(sdlscreen);
 #endif
 
-        SDL_Delay(40);
+        screen->watchTime();
+        const GUI::Ticks next = screen->update(screen->getTime());
+
+        if (screen->updated().w != 0) {
+            SDL_Rect r = screen->updated();
+#if defined(C_SDL2)
+            SDL_UpdateWindowSurfaceRects(GFX_GetSDLWindow(), &r, 1);
+#else
+            //Selecting keyboard will create a new surface.
+            SDL_UpdateRect(screen->getSurface(), r.x, r.y, (Uint32)r.w, (Uint32)r.h);
+#endif
+        }
+
+        /* wait for the next event or timer */
+        const Uint32 spent = SDL_GetTicks() - start;
+
+        if (spent < min_frame_time) SDL_Delay(min_frame_time - spent);
+        while (running && SDL_PollEvent(NULL) == 0 && (Uint32)(SDL_GetTicks() - start) < next) SDL_Delay(5);
     }
 }
 
+static void UI_Execute(GUI::ScreenSDL *screen) {
+    GUI::String configString = GUI::String(MSG_Get("CONFIG_TOOL"));
+
+    auto *cfg_wnd = new ConfigurationWindow(screen, 40, 10, configString);
+    cfg_wnd->raise();
+
+    UI_EventLoop(screen);
+}
+
 static void UI_Select(GUI::ScreenSDL *screen, int select) {
-    SDL_Surface *sdlscreen = NULL;
     Section_line *section2 = NULL;
     Section_prop *section = NULL;
     Section *sec = NULL;
-    SDL_Event event;
     GUI::String configString = GUI::String(MSG_Get("CONFIG_TOOL"));
 
-    sdlscreen = screen->getSurface();
     switch (select) {
         case 0:
             new GUI::MessageBox2(screen, 200, 150, 280, "", "");
@@ -3905,6 +4060,28 @@ static void UI_Select(GUI::ScreenSDL *screen, int select) {
             auto *np7 = new ShowLoadWarning(screen, 150, 120, "Are you sure to remove the state in this slot?");
             np7->raise();
             } break;
+        case 45: {
+            extern std::string loadstate_detail_saved;
+            const size_t width = 68;
+            std::vector<std::string> lines;
+            std::istringstream problems(loadstate_detail_saved);
+            std::string line;
+            while (lines.size() < 8 && std::getline(problems, line)) {
+                /* the end of a long path says more than its start */
+                if (line.size() > width) {
+                    const size_t p = line.find(": ") + 2;
+                    if (p < width) line = line.substr(0, p) + "..." + line.substr(line.size() - (width - p - 3));
+                }
+                lines.push_back(line);
+            }
+            lines.push_back("");
+            lines.push_back("The state only fits the disk as it was when the state was saved.");
+            lines.push_back("The guest system may crash and damage the files on the disk.");
+            lines.push_back("");
+            lines.push_back("Load the state anyway?");
+            auto *np7 = new ShowDiskWarning(screen, 150, 120, lines);
+            np7->raise();
+            } break;
         case 28: {
             auto *np7 = new SetSensitivity(screen, 90, 100, "Set mouse sensitivity...");
             np7->raise();
@@ -3979,55 +4156,7 @@ static void UI_Select(GUI::ScreenSDL *screen, int select) {
             break;
     }
 
-    // event loop
-    while (running) {
-        while (SDL_PollEvent(&event)) {
-            switch (event.type) {
-#if defined(_WIN32) && !defined(HX_DOS)
-                case SDL_SYSWMEVENT : {
-                    switch ( event.syswm.msg->
-#if defined(C_SDL2)
-                    msg.win.
-#endif
-                    msg ) {
-                        case WM_COMMAND:
-# if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
-                            if (GetMenu(GetHWND())) {
-# if defined(C_SDL2)
-                                if (guiMenu.mainMenuWM_COMMAND((unsigned int)LOWORD(event.syswm.msg->msg.win.wParam)))
-# else
-                                if (guiMenu.mainMenuWM_COMMAND((unsigned int)LOWORD(event.syswm.msg->wParam)))
-# endif
-                                    return;
-                            }
-# endif
-                            break;
-                    }
-                } break;
-#endif
-                default:
-                    break;
-            }
-
-            if (!screen->event(event)) {
-                if (event.type == SDL_QUIT) running = false;
-            }
-        }
-
-        if (background)
-            SDL_BlitSurface(background, NULL, sdlscreen, NULL);
-        else
-            SDL_FillRect(sdlscreen, nullptr, 0);
-
-        screen->update(4);
-#if defined(C_SDL2)
-        SDL_Window* GFX_GetSDLWindow(void);
-        SDL_UpdateWindowSurface(GFX_GetSDLWindow());
-#else   
-        SDL_UpdateRect(sdlscreen, 0, 0, 0, 0);
-#endif
-        SDL_Delay(20);
-    }
+    UI_EventLoop(screen);
 }
 
 int sel = -1;

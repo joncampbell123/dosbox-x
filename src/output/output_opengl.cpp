@@ -1087,9 +1087,11 @@ void OUTPUT_OPENGL_EndUpdate(const uint16_t *changedLines)
                     OPENGL_PixelType(),
                     (uint8_t *)sdl_opengl.framebuf);
             }
-            CheckManagement();
-            glCallList(sdl_opengl.displaylist);
-            SDL_GL_SwapBuffers();
+            if (!GFX_MenuPopupPresent()) {
+                CheckManagement();
+                glCallList(sdl_opengl.displaylist);
+                SDL_GL_SwapBuffers();
+            }
         }
         else
 #endif /*C_XBRZ*/
@@ -1146,6 +1148,11 @@ void OUTPUT_OPENGL_EndUpdate(const uint16_t *changedLines)
             }
         } else
             return;
+
+        if (GFX_MenuPopupPresent()) {
+            if (!menu.hidecycles && !sdl.desktop.fullscreen) frames++;
+            return;
+        }
 
         CheckManagement();
         if (sdl_opengl.program_object) {
@@ -1402,12 +1409,14 @@ void OUTPUT_OPENGL_PresentExternal(void)
 {
     if (!sdl_opengl.inited || !OUTPUT_OPENGL_HasExternalTexture() || !OUTPUT_OPENGL_Active()) return;
 
-    GFX_OpenGL_MakeCurrent();
-    CheckClearing();
-    if (sdl_opengl.clear_countdown > 0) sdl_opengl.clear_countdown--;
-    OUTPUT_OPENGL_DrawExternal();
-    CheckMenuDrawing();
-    SDL_GL_SwapBuffers();
+    if (!GFX_MenuPopupPresent()) {
+        GFX_OpenGL_MakeCurrent();
+        CheckClearing();
+        if (sdl_opengl.clear_countdown > 0) sdl_opengl.clear_countdown--;
+        OUTPUT_OPENGL_DrawExternal();
+        CheckMenuDrawing();
+        SDL_GL_SwapBuffers();
+    }
 
     if (!menu.hidecycles && !sdl.desktop.fullscreen) frames++;
 }

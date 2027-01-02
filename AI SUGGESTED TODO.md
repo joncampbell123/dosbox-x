@@ -23,6 +23,9 @@ EMSTEST and so on) were small ad-hoc programs and are not in the repository.
   them is in master in any form (`git cherry` finds no equivalents).
 - To bring this document up to date after more work on `main-ai`, list the commits after
   `a0d427709` with `git log --no-merges a0d427709..main-ai` and describe those.
+- Of the later commits, only fixes for bugs that `master` has as well are described so far
+  (2026-12-28), in the last two sections. New features and the later work on the KVM core and the
+  dynamic cores are missing.
 
 ## Provenance of the commits
 
@@ -72,6 +75,12 @@ subsections with prerequisites first.
 8. **KVM CPU core.**
 9. **Multisession CD images** (CUE and CloneCD) and two CloneCD fixes. Independent of everything
    above; subsections 1 and 2 are stand-alone bug fixes that can be ported first.
+10. **Fixes for bugs that master has too (December 2026).** Drive Z: with a large `drivez` folder,
+    files beyond 4 GB on DVD images, and the byte order of the timer chip. They need nothing from
+    the other sections and are good candidates to do first.
+11. **More fixes for bugs that master has too (October to December 2026).** Short descriptions of
+    about 40 fixes: exits and crashes, CPU, video, timer and keyboard, sound, CD-ROM, DOS, save
+    states and the build. They are independent of each other.
 
 Dependencies between sections:
 - **3dfx work:**
@@ -4484,3 +4493,1396 @@ MDS and CHD images are still read as single-session; single-file multisession BI
 the gap inside (Aaru's convention) are misplaced; the real MSCDEX with a real ATAPI driver in the
 guest was not tried.
 
+## Fixes for bugs that master has too (December 2026)
+
+These four fixes were made on `main-ai`, but the bugs are in `master` as well. They were checked
+against `master` at `9f9a12ae5` on 2026-12-28: the tests below fail there, and pass with the
+changes described here (Linux, SDL 1 build; not built for Windows or macOS). They are independent
+of the rest of this document. Subsection 2 builds on subsection 1.
+
+### 1. Drive Z: `[autoexec]` does not run with many files in the `drivez` folder
+
+(ea7086c71, issue #6097)
+
+**What.** The file table of the virtual drive (`src/dos/drive_virtual.cpp`) grows as needed instead
+of ending at 500 entries, and the files of the host's `drivez` folder can't take the entries that
+the built-in files need.
+
+**Why.** The `[autoexec]` section runs as the virtual file `Z:\AUTOEXEC.BAT`, which is registered
+last. The files of the `drivez` folder come first. `VFILE_Register()` returns without a message when
+`vfpos` reaches `MAX_VFILES` (500), so with more than about 360 files in `drivez` the
+`AUTOEXEC.BAT` is missing, and with more files also INTRO and other built-in programs. DOSBox-X then
+starts with `Bad command or filename - "AUTOEXEC.BAT"`. Since `4e7761d39` the files in all levels of
+subfolders count too, so the limit is reached sooner. This explains the message in issue #6097, but
+nobody has confirmed yet that the reporters have a large `drivez` folder.
+
+**How.**
+1. Replace the fixed arrays `vfnames` and `vfsnames` with containers that grow. `VFILE_Block` keeps
+   pointers to the names, so the text of a name must not move when the container grows: allocate
+   each name separately. Index 0 stays the root folder.
+2. Raise the limit to 65535. It can't be higher, because the index of a folder goes into the 16-bit
+   directory ID of the DTA.
+3. Reserve entries for the built-in files (2000 on `main-ai`). In `drivezRegister()`
+   (`src/dos/drive_local.cpp`), stop before the reserved entries are reached, in the loop over the
+   files and in the loop over the subfolders, and log that files are missing.
+4. Log a message in `VFILE_Register()` when the table is full, instead of returning silently.
+5. The searches by name go through all entries, some of them with a loop inside a loop: the short
+   name generation (`VFILE_Generate_SFN()`), the search for the parent folder and the check for
+   duplicates in `VFILE_Register()`, and the folder search in `Virtual_Drive::FindFirst()`. With
+   thousands of files that makes the start slow. `main-ai` uses two hash tables, for long and for
+   short names, with the lower case name and the index of the parent folder as the key. If a name
+   is found more than once, the lowest index has to win, as before.
+6. Put the emptying of the table into one function, for `VFILE_Shutdown()` and
+   `Virtual_Drive::EmptyCache()`. It also has to clear the parent folder that `VFILE_Register()`
+   remembers from its last call (`last_normalized_dir`, `last_resolved_onpos`). These are static
+   variables inside the function now, so after a rescan they can name an index of the old table.
+7. `VFILE_Remove()` has to remove the names from the hash tables as well.
+
+**Testing.** Make a `drivez` folder with 600 small files in the working directory, and an
+`[autoexec]` section that writes a file to a mounted folder. Before the change the file is not
+written. After it, the file is there, `DIR Z:\SYSTEM\INTRO.COM` finds the program, and the last of
+the 600 files can be read, also after `RESCAN Z:`. Repeat with 20 files as a comparison.
+
+CHANGELOG: "Drive Z: is no longer limited to 500 files. With more than about 360 files in the
+"drivez" folder, AUTOEXEC.BAT was missing on drive Z:, so that DOSBox-X started with 'Bad command or
+filename - "AUTOEXEC.BAT"' and did not run the [autoexec] section. (Issue #6097)"
+
+### 2. Drive Z: the files of the `drivez` folder stay in memory after a rescan
+
+(92c50319d; do subsection 1 first)
+
+**What.** The memory with the contents of a `drivez` file is freed when its entry is removed.
+
+**Why.** `drivezRegister()` allocates memory for each file, reads the file into it and hands it to
+`VFILE_Register()`. Nothing frees it when the drive is emptied. The folder is therefore in memory
+twice after the start, and once more after each `RESCAN`.
+
+**How.**
+1. The entry of such a file has to own its data. The data of built-in files must not be freed,
+   because it is static or belongs to someone else. So `VFILE_Block` needs an owner that can be
+   empty, and `drivezRegister()` needs its own way to register a file whose data is handed over.
+2. A file can be open during a rescan; a running batch file on drive Z: is the usual case. The open
+   file (`Virtual_File`) has to share the ownership, so that the memory is freed only when the
+   entry is gone and the last handle is closed. A shared pointer with `free` as its deleter does
+   this. Freeing the memory in `EmptyCache()` directly would leave such a handle with a dangling
+   pointer.
+3. If registering fails (table full, name already there), the data has to be freed too. With a
+   shared pointer that happens by itself.
+
+**Testing.** Put some large files into `drivez`, run `RESCAN Z:` several times and watch the memory
+use of the process: it must not grow by the size of the folder each time. Run a batch file from
+drive Z: that calls `RESCAN Z:` and then has further commands: they must still run. A build with
+AddressSanitizer is useful here. (The memory use was not measured on `master`.)
+
+CHANGELOG: "The files of the "drivez" folder no longer stay in memory a second time after the start,
+and once more after each RESCAN."
+
+### 3. Mounted DVD images: wrong data from files beyond 4 GB, and wrong seeks with UDF
+
+(97e2b62a6)
+
+**What.** Two fixes in the class `isoFile` in `src/dos/drive_iso.cpp`, which reads files of a mounted
+CD or DVD image for DOSBox-X's own DOS.
+
+**Why.**
+- `isoFile` keeps its positions (`fileBegin`, `filePos`, `fileEnd`) as byte positions on the disc in
+  32 bits. `isoDrive::FileOpen()` calculates the beginning as the sector times 2048, which overflows
+  for a file that begins beyond 4 GB. Programs then get data from another place of the disc, without
+  an error. For a file that crosses the 4 GB position, `fileEnd` overflows, and reads return a wrong
+  length or nothing.
+- With UDF, `isoFile::Read()` sets `filePos` to the number of bytes that it has just read instead of
+  adding it. The next seek relative to the current position goes to the wrong place. This does not
+  need a large image. UDF is used with DOS version 7.10 or higher, or with `-o udf`.
+
+**How.**
+1. Store the first sector of the file, the position within the file, and the size of the file. None
+   of them needs more than 32 bits.
+2. Pass the sector from `FileOpen()` to the constructor, without the multiplication. The UDF branch
+   passes 0, as it does not use it.
+3. In `Read()`, limit the size with "size minus position" and not with "position plus count", which
+   can overflow for a file of almost 4 GB. Do it before the UDF branch, so that it holds for both.
+   The sector to read is the first sector plus the position divided by 2048.
+4. In the UDF branch of `Read()`, add the number of bytes read to the position.
+5. In `Seek()`, calculate with positions within the file. A position beyond the end, or before the
+   beginning (which wraps around to a large number), becomes the end of the file, as before. With
+   UDF, take the position that `UDFextent_seek()` returns.
+6. `GetSeekPos()` returns the position within the file.
+
+**Testing.** `src/tools/isotest/isobig.py` on `main-ai` makes an image with files before, across and
+beyond the first 4 GB, one of them with 4 GB - 1 bytes. It reads them in DOS with ISO 9660 and with
+UDF. The image has holes and needs only a few MB on the disk. On `master`, 378 of 634 results are
+wrong with ISO 9660 and 300 of 634 with UDF; after the change all are right. By hand: mount an image
+of a full DVD, copy a file from its end, and compare it with the original.
+
+CHANGELOG: "Mounted CD and DVD images: files beyond the first 4 GB of a DVD image had wrong data in
+DOS, without an error." and "Mounted CD and DVD images with UDF (DOS version 7.10 or higher, or -o
+udf): seeking relative to the current position in a file went to the wrong place after a read."
+
+### 4. Timer (PIT): bytes of the count in the wrong order after an interrupted read
+
+(b2cadc43d)
+
+**What.** In `src/hardware/timer.cpp`, a latch command (counter latch or read-back) makes the next
+reads start with the low byte, unless half of an already latched count is still to be read.
+
+**Why.** A counter in the mode "low byte, then high byte" returns the two bytes in turn. Suppose a
+program sends a latch command, and an interrupt handler or another thread reads the same counter
+before the program reads its two bytes. The program then reads one byte too many, of a count that is
+not latched, and `read_state` stays at "high byte next". The following latch commands did not change
+that, so the program got the bytes of all later counts in the wrong order, not only of the one that
+was disturbed. The clock of the HX DOS extender (`GetTickCount()` with more than one thread) was up to
+27 ms wrong because of it.
+
+**How.**
+1. Add a flag to `PIT_Block` that says that the count was latched by a command and is not read
+   completely yet.
+2. Use a new function for the latch commands in `write_p43()`: for the counter latch command and for
+   the three counters of the read-back command. If `read_state` is "high byte next" (0) and the flag
+   is not set, set `read_state` back to "low byte first" (3). Then set the flag and call
+   `counter_latch()` as before.
+3. Leave the other callers of `counter_latch()` alone, for example the one for reads without a latch
+   command.
+4. In `read_latch()`, clear the flag where the last byte of the count is read: after the high byte in
+   the low/high mode, and after the only byte in the two modes with one byte.
+5. If the flag is set and `read_state` is 0, the program is in the middle of reading a latched count.
+   The order must not start again there.
+6. Save states contain `PIT_Block` as it is in memory. On `main-ai` the flag is at the end of the
+   struct, in what was padding, so that the size stays the same and old save states still load.
+   Check the size of the struct before and after the change.
+
+**Testing.** `src/tools/pittest/pitlatch.c` on `main-ai` is a DOS program that shows the order of the
+bytes in 8 cases. On `master` 2 of them differ (normal and dynamic core), after the change none. Its
+expected results come from the data sheet and from another emulation of the chip; **it has not been
+run on a real PC yet**, which would be worth doing first. Also check programs that depend on the
+timer, for example the Doom II timedemo and games that play digitized sound through the PC speaker.
+
+CHANGELOG: "Timer (PIT): a program and an interrupt handler or thread that both read a counter no
+longer get the low and high byte of the count in the wrong order from then on."
+
+## More fixes for bugs that master has too (October to December 2026)
+
+A selection from the `main-ai` commits after `a0d427709`: bugs in code that `master` has as well.
+**How they were checked:** the code of `master` at `43e7ccbd5` was compared with each fix on
+2026-12-28, and it still has the old behaviour. Unlike the four fixes of the previous section,
+they were not built or run on `master` unless the text says so. "Seen with" and the tests are from
+`main-ai`. The fixes do not depend on each other unless the text says so. Test programs named with
+a path are on `main-ai`.
+
+Not covered: new features, the KVM core, and fixes that need code that only `main-ai` has.
+
+### 1. Crashes and exits caused by the guest
+
+**IRET to a descriptor that is not a code segment** (37510ab94, `CPU_IRET()` in
+`src/cpu/cpu.cpp`).
+- Why: DOSBox-X ends with "IRET:Illegal descriptor type". The CPU raises #GP with the selector.
+  Windows 95 does such an IRET while it shuts down, because the code selector of a 16-bit program
+  was freed already, and its fault handler deals with it.
+- How: in the default case of the switch over the descriptor type, raise #GP with the return
+  selector without its RPL bits as the error code, and return.
+- Test: shut down Windows 95 after running a 16-bit program.
+
+**IRET with the VM flag at CPL 1 to 3** (c47cac1fd, same function).
+- Why: DOSBox-X ends with "IRET from pmode to v86 with CPL!=0". Only at CPL 0 does the flag lead
+  to virtual 8086 mode. At other levels the CPU does an ordinary protected mode return and does
+  not load the flag. Seen with Gravis MEGA-EM 2.07, which still does not run after this fix alone.
+- How: remove the exit and let the code go on to the protected mode return. Check that the flag
+  masks used there leave VM out, as they do now.
+
+**INT 21h AH=53h** (part of 5f7ed396d, `src/dos/dos.cpp`).
+- Why: the call (translate a BIOS parameter block to a drive parameter block) ends DOSBox-X. SETUP
+  of Windows 1.01 uses it after formatting a floppy disk.
+- How: read the BPB at DS:SI (the fields of the boot sector from offset 0Bh) and fill in the DPB
+  at ES:BP. Use the layout that AH=32h has for the reported DOS version: from 4.0 on the number of
+  sectors per FAT is a word, and the fields after it move by one byte. A 16-bit sector count of 0
+  means that the 32-bit count is valid (DOS 4.0+). Calculate the first data sector, the highest
+  cluster number and the shift count. Leave the drive and unit number, the device header and the
+  link to the next DPB alone.
+
+**A picture height of 4 billion lines** (6b86e9851, `VGA_SetupDrawing()` in
+`src/hardware/vga_draw.cpp`).
+- Why: if the vertical blanking covers the whole picture, `vblank_skip` is larger than `vdend`,
+  and the subtraction wraps around. The table for the aspect ratio then uses up the memory of the
+  host.
+- How: before the subtraction, limit `vblank_skip` to `vdend` - 1 (0 if `vdend` is 0).
+
+**Exit while AUTOTYPE is typing** (ce5a9eada, `src/gui/sdl_mapper.cpp`).
+- Why: `MAPPER_Shutdown()` deletes the key events while the thread of AUTOTYPE can still press
+  one. The thread is stopped only in the destructor of a static object, which runs later. 6 of 6
+  exits during a fast sequence crashed.
+- How: stop the thread and wait for its end at the beginning of `MAPPER_Shutdown()`. Let the
+  thread wait on a condition variable instead of sleeping, so that the exit does not have to wait
+  up to 30 seconds. A key that is pressed has to be released before the thread ends.
+
+**Unmounting D: releases hard disk 3** (7dc6f7cc4, `src/dos/dos_programs.cpp`).
+- Why: `UnmountHelper()` releases `imageDiskList[i_drive]`, but from C: on the index of a drive
+  letter has nothing to do with the number of a BIOS hard disk. If another letter uses that disk,
+  the next access crashes. IMGMOUNT deletes an entry in the same way.
+- How: release the entry with the same index only for A: and B:, or if the user gave a number
+  instead of a letter. In IMGMOUNT, only for indexes below 2.
+- Test: mount hard disk images as drive number 3 and as another letter, unmount D:, and read from
+  the other letter.
+
+**Log files of gigabytes** (9a73c90a1, `default_handler()` in `src/cpu/callback.cpp`).
+- Why: a guest that is stuck in a loop through an interrupt vector that nobody has set writes a
+  line to the log at every pass: 1.2 GB in 50 seconds.
+- How: count the calls for each vector, log the first 8, and say in the eighth line that further
+  calls are not logged. The counter must not wrap around.
+
+**Log files of gigabytes in PC-98 mode** (b58200dc0, `pc98_default_stop_handler()` in
+`src/ints/bios.cpp`).
+- Why: INT 06h has its own handler on PC-98 (STOP key), which writes a line at every call too. A
+  game that runs into nowhere wrote 900 MB in 30 seconds.
+- How: log the first 8 calls, and say in the eighth line that further calls are not logged.
+
+**Loading PROTMAN.DOS with DEVICE ends DOSBox-X** (0335934d4, GitHub issue #6784,
+`src/builtin/device_com.cpp`).
+- Why: "Corrupt MCB chain". The protocol manager of Windows for Workgroups 3.1 moves itself to the
+  end of conventional memory and cuts a block for that from the first MCB. While MS-DOS processes
+  CONFIG.SYS, that one covers all of the memory. In DOSBox-X it is a small one.
+- How: while DEVICE.COM calls the interrupt routine of the driver for the initialization, let the
+  word at offset -2 of the List of Lists (INT 21h AH=52h) name the last MCB in conventional memory.
+  To find it, follow the chain until the block with 'Z', or until the next one would be at or after
+  the end of conventional memory (INT 12h). Put the old value back afterwards.
+- Test: the files of the issue: `device C:\protman.dos /i:C:\`, then MEM.
+
+### 2. CPU emulation
+
+**CMPXCHG sets only ZF** (921206306, `core_normal/prefix_0f.h`, `core_normal/prefix_66_0f.h`,
+`core_full/op.h`).
+- Why: the CPU sets CF, PF, AF, SF, ZF and OF as CMP of the accumulator with the destination does.
+  The dynamic_x86 core does that already for words and dwords.
+- How: set the lazy flags as CMP does, with the accumulator as the first and the destination as
+  the second operand. Do it after the write to memory, so that a page fault leaves the flags
+  unchanged, and before the accumulator is changed. CMPXCHG8B changes only ZF and is right.
+- Test: compare the flags with those of CMP for equal, less, greater and overflow, starting from
+  inverted flags. The write also has to happen when the values differ.
+
+**PF and OF depend on when they are read** (c2be3653f and a part of b0c3a46f6,
+`src/cpu/flags.cpp`).
+- Why: conditional jumps read the flags with `get_PF()` and `get_OF()`, PUSHF and interrupts with
+  `FillFlags()`, and the two differ. A condition gives another result if an interrupt comes in
+  between.
+- How:
+  1. `get_PF()`: PF is the parity of the low 8 bits of the result for every operand size. Now it
+     takes the parity of all 16 or 32 bits for ADD, SUB, AND, SHL and others.
+  2. `get_OF()` for SHL: the top bit of the result XOR CF, as `FillFlags()` has it.
+  3. `get_OF()` for SHR by 1: the top bit of the original value. The comparison with 80h (8000h,
+     80000000h) is "greater" now and has to be "greater or equal".
+- Test: for each instruction and many operands, compare each condition read directly with the same
+  condition after PUSHF and POPF.
+
+**Writes across a page boundary are done by half** (014efd161, `src/cpu/paging.cpp`,
+`src/hardware/memory.cpp`).
+- Why: a word or dword that crosses into another page is written byte by byte. If the second page
+  faults, the bytes in the first one are written already, and the instruction starts again with
+  half changed data. The CPU checks both pages first. The loader of Windows XP relocates DLLs with
+  ADD to memory, and copy-on-write pages got a part of the value twice: the first start stopped at
+  "Please wait...".
+- How: add a function that checks whether a write to an address would fault and raises (or for the
+  "checked" functions prepares) the same page fault, without writing. It uses the page tables as
+  the page handlers do, including 4 MB pages, and returns at once if the TLB has the page as
+  writable. Call it for both pages in the unaligned write functions before the first byte. In the
+  mode in which the page fault is handled recursively, check again after the handler has returned.
+- Test: at ring 0, ADD and MOV across a boundary into a read-only and into a not present page, on
+  all cores.
+
+**Page faults although the page tables allow the access** (0bf8a1e14, `ExceptionPageHandler` in
+`src/cpu/paging.cpp`).
+- Why: before the CPU reports a page fault, it reads the page tables again. A guest may therefore
+  give a page more rights (read-only to writable, supervisor to user) without INVLPG. AMD documents
+  this, Intel allows a page fault there, but it is rare. DOSBox-X uses the old TLB entry.
+  `hack_check()` looks at the page tables again, but only for writes of words and without PSE: it
+  was made for First Encounters. Windows 10 on `main-ai` makes pages of its compressed memory
+  writable and writes to them at once. It stopped with the blue screen
+  PAGE_FAULT_IN_NONPAGED_AREA (50h) on both dynamic cores, and restarted.
+- Checked on `master` with a build of 2026-12-24: `TLBUP` (see below) with `core=dynamic_x86`
+  raises page faults in all cases with more rights, with 4 KB and 4 MB pages.
+- How:
+  1. Do the check for reads and writes of all sizes, in the normal and in the "checked" functions,
+     and with PSE. For a 4 MB page compare the access bits of the page directory entry.
+  2. If the page tables give other rights than the TLB entry, or the page is not present any more,
+     clear the TLB and repeat the access. It then goes through the handler that reads the page
+     tables, and that raises the right page fault if there still is one.
+  3. In the "checked" functions repeat the access with the "checked" function and return its
+     result. `writew_checked()` uses `mem_writew()` now, which cannot report a page fault.
+  4. If the rights are the same, raise the page fault as now. This also prevents an endless loop.
+- Test: `src/tools/cputest/tlbup.asm`. The first three lines of each part must fault, the others
+  only where the new entry does not allow the access. A page fault with a 4 MB page ends DOSBox-X
+  on the normal core of `master` ("PSE and Exception not yet supported"): see 55a4b223e in
+  subsection 8. First Encounters was not tested.
+
+**A block exit loses the carry of EIP** (e6a84abd4, `core_dyn_x86/decoder.h`,
+`core_dynrec/decoder_basic.h`, `core_dynrec/decoder_opcodes.h`).
+- Why: the code at the end of a block adds to EIP with the operand size of the last opcode
+  (`decode.big_op`). With a 66h prefix in 32-bit code that is 16 bits, and a carry over a 64 KB
+  boundary is lost. An interrupted REP string instruction then goes on 64 KB too low. Windows XP
+  stopped at some starts with 7Eh because of it.
+- How: use the size of the code segment (`cpu.code.big`) for an interrupted string instruction,
+  for the exits with trap and with an opcode for the normal core, for the EIP of an instruction
+  that can fault, and for a branch that is not taken. For a branch that is taken the operand size
+  counts: leave it.
+- Test: `src/tools/cputest/eipcarry.asm`.
+
+**Hint NOPs run their operand as code** (84c73614b, issue #6792, all cores).
+- Why: 0F 19 to 0F 1F (and 0F 18 before the Pentium III) skip only the opcode. The ModR/M byte,
+  SIB and displacement are then executed as instructions.
+- How: decode the operand with its full length, but do not access the memory and do not check the
+  segment limit. Below the Pentium Pro raise #UD, in dynamic_rec too. On the Pentium III all forms
+  of 0F 18 decode the operand and do nothing. The full core needs an entry for it in the 16-bit
+  and in the 32-bit table.
+- Test: 16-bit and 32-bit addressing, SIB, all displacement sizes, prefixes, addresses beyond the
+  limit.
+
+**MOV to segment register 6 or 7** (8ac523837, `core_dyn_x86/decoder.h`, opcode 8Eh).
+- Why and how: there are no such registers, and the CPU raises #UD. The decoder rejects only CS.
+  Treat every register above GS like CS. dynamic_rec: see 319ca4cf2 in subsection 8.
+
+**RDMSR and WRMSR** (5f6575e67, `CPU_RDMSR()`, `CPU_WRMSR()` and the opcodes in the cores).
+- Why: a failing instruction raises #UD, but the CPU raises #GP(0). Windows Server 2003 with
+  `cputype=pentium` stops at MSR 8Bh, which it writes and reads on every Intel CPU.
+- How: #UD only if the CPU has no MSRs ("enable msr" off). #GP(0) outside of ring 0 and for an MSR
+  that the CPU does not have; "ignore undefined msr" still applies to the latter. On a Pentium
+  ignore writes to 8Bh and return 0 for it. Return the time stamp counter for MSR 10h. Correct the
+  help text of "ignore undefined msr".
+
+**EDX after a CPU reset** (813b0b779, issue #6951, `src/cpu/cpu.cpp`, `src/hardware/memory.cpp`).
+- Why: from the 386 on, a reset leaves family, model and stepping in EDX. Programs use that to
+  identify a 386 or 486. DOSBox-X has ABCDh there.
+- How: move the values that CPUID leaf 1 returns in EAX into one function for all CPU types, with
+  0308h for the 386 and 0402h or 0422h (without FPU) for the 486 types without CPUID. Use it for
+  CPUID, for `On_Software_286_reset_vector()` and for `On_Software_CPU_Reset()`. Keep ABCDh below
+  the 386.
+
+**DS and ES swapped after a reset with shutdown code 09h** (b3b56a0b6,
+`On_Software_286_int15_block_move_return()` in `src/hardware/memory.cpp`).
+- Why: the AT BIOS pushes all registers, then ES, then DS. DS therefore has to be popped first.
+  The code has a FIXME for this order. OS/2 1.0 reads the wrong byte and leaves the keyboard
+  interrupt disabled.
+- How: swap the two pops. Windows 3.1 in standard mode with `cputype=286` still has to work.
+
+**Dynamic cores: old code runs after memory was written directly** (1cc9b21eb, 56c186ebc,
+`src/hardware/memory.cpp`, `src/hardware/dma.cpp`, `src/cpu/callback.cpp`, `cache.h` of both
+dynamic cores).
+- Why: a page with translated code has a page handler that discards the translation when the guest
+  writes there. `phys_write*()` and writes through `MemBase` go around it. If a DMA transfer loads
+  other code to a place where code has run before, the old code runs again. The same happens to
+  callbacks that are written over others.
+- Checked on `master` with a build of 2026-12-24: `DMACODE` (see below) fails on `dynamic_x86` and
+  `dynamic_rec`, and passes on the normal core.
+- How:
+  1. Add a virtual function to `PageHandler` that does nothing by default and gets the first and
+     last offset in the page. The code page handlers of both cores discard all blocks that touch
+     the range. Return early if `write_map` is 0 for the whole range. Do not use `InvalidateRange()`
+     for a whole page: it adds up `write_map` for the range again in each step.
+  2. Add a function in `memory.cpp` that takes a physical address and a length, goes through the
+     pages, and calls the function above for each page whose handler has `PFLAG_HASCODE`.
+  3. Call it after a DMA transfer to memory (with decrementing addresses the range lies below the
+     start address), and after writing or removing a callback.
+  4. Call it at the other places that write code directly: LOADROM, BIOSTEST and PCjr cartridges,
+     the code blocks of IPX and VCPI, BOOT when it clears memory, and the BIOS at a reboot. Page
+     tables, fonts and sound buffers do not need it.
+- Test: `src/tools/cputest/dmacode/run.sh` with the path of the binary, line `DMACODE`. A Sound
+  Blaster DMA write changes an instruction that has run before.
+
+**Dynamic cores: the code cache is too small for Windows** (553c1824d, 6dd9d1093, 733034332,
+`core_dyn_x86.cpp`, `core_dynrec.cpp`, `cache.h` of both cores). Do the fix above first: with a
+larger cache old translations live longer, and Windows 98 then ended DOSBox-X at 64 MB.
+- Why: when the cache is full, each new block pushes out an older one. With 8 MB, one start of
+  Windows 98 filled the cache about 140 times, and nearly 90% of the translated blocks had been
+  translated before. Windows 10 does the same with 32 MB.
+- How:
+  1. On 64-bit hosts, 32 MB (`CACHE_TOTAL`), 2048 code pages (`CACHE_PAGES`, 512 are not enough
+     either) and four times the block records (`CACHE_BLOCKS`). Keep 8 MB on 32-bit hosts: address
+     space is short there, and ARM branches reach 32 MB.
+  2. Make block records and page handlers when they are needed first, and let `cache_reset()` clear
+     only the used ones. Else each reset gets four times as expensive, and some programs cause
+     thousands of them. Allocate the records with `calloc()`, so that unused ones take no memory.
+  3. For guests with more than 256 MB of memory, 256 MB on x86-64 hosts, with pages and records in
+     proportion. The cache is allocated before the guest's memory, so take the size from the
+     `memsize` and `memsizekb` settings. This uses up to about 350 MB more memory.
+  4. ARM64 hosts: direct branches reach 128 MB, for the cache and the helper functions together.
+     64 MB should fit, but this is not tested, and `main-ai` still has 32 MB there.
+- Results on `main-ai`: Windows 98 start to power-off 7 to 10% less host time with 32 MB
+  (`dynamic_x86`). Windows 10, time to the desktop with 256 instead of 32 MB: `dynamic_x86` 7:38 and
+  8:09 minutes instead of 12:44 and 14:10, `dynamic_rec` 6:33 instead of 7:52. No difference in Doom
+  and Quake. Other changes on `main-ai` play a part in these times, so measure again on `master`.
+- Test: the tests in `src/tools/cputest`, Windows 98 from start to power-off, and all of it once
+  more with a very small cache (0.5 MB, 24 pages), which makes errors in pushing out blocks show up.
+
+**`fpu=false` is ignored by `core=full`, and WAIT does not wait** (ed38ded43, issue #6988,
+`src/cpu/core_full/op.h`, `src/cpu/core_normal/prefix_none.h`).
+- Why: the normal core and the dynamic cores look at `enable_fpu` before they run an x87
+  instruction, the full core does not: with a 386 or later `fpu=false` has no effect there. (With an
+  8086 or 286 the full core is not used.) Also, a typical 8086 PC without an 8087 stays at a WAIT
+  instruction for ever, because nobody pulls down the BUSY line that it waits for. DOSBox-X goes on,
+  so a program that needs the 8087 prints wrong numbers instead of stopping.
+- How: in the full core, skip the x87 instruction if `enable_fpu` is off. That has to come after the
+  mod/rm byte was decoded, so that the instruction pointer is right, and after the check for CR0.EM
+  and CR0.TS, which is in `load.h` already. For WAIT: if `enable_fpu` is off, start the same
+  instruction again, so that interrupts are still taken and return to it. Only in the 8086 cores
+  (`CPU_CORE` tells): from the 286 on, WAIT ends at once if there is no coprocessor. Write one
+  message to the log, or users will think that DOSBox-X has crashed.
+- Not a bug: most compilers have floating point routines that take over if there is no FPU (Open
+  Watcom with `-fpi`, the default), so many programs with floating point work with `fpu=false`.
+- Test: `fpu=false`, set two words in memory, run FNINIT, FNSTCW and FNSTSW to them: they must not
+  change. For WAIT, let a timer interrupt handler change its return address to get behind it. On
+  `main-ai`: NOFPU in `src/tools/cputest`.
+
+**A single stepped program reads the wrong time** (2a38e1865, `CPU_..._Trap_Run()` in
+`src/cpu/core_normal.cpp`, `core_normal_286.cpp`, `core_normal_8086.cpp`, `core_prefetch.cpp`,
+`core_prefetch_286.cpp`, `core_prefetch_8086.cpp`, `core_simple.cpp`, `core_dynrec.cpp` and
+`core_dyn_x86.cpp`).
+- Why: with the trap flag set, these functions run one instruction by setting `CPU_Cycles` to 1, and
+  put the old value back afterwards. The emulated time within a millisecond is what is left in
+  `CPU_CycleLeft` and `CPU_Cycles` together (`PIC_TickIndexND()`), so during that instruction the
+  rest of the time slice counts as used. If the instruction reads a timer, it gets a time that is up
+  to a millisecond too late, and the next read without the trap flag is earlier again. This can
+  matter for debuggers and for programs that trace their own code and look at the timer, but no
+  program is known that fails because of it.
+- How: before the instruction, add the rest of the slice (all cycles but the one) to
+  `CPU_CycleLeft`. After it, take it away there again and put it back into `CPU_Cycles`. The sum
+  stays right all the time. The dynamic cores do the same already where they give an instruction to
+  the normal core. If a guest page fault leaves the function as a C++ exception, nothing has to be
+  put back: the rest is in `CPU_CycleLeft`, where `PIC_RunQueue()` finds it. Before, it was lost.
+- `main-ai` has the same change in code that `master` does not have: the V20 core, the breakpoints
+  in the debug registers (`CPU_Debug_Run()`) and the KVM core.
+- Test: with interrupts off, let channel 0 of the PIT count down in mode 2. Latch and read it
+  without the trap flag, with it, and without it again, some thousand times. The three counts must
+  come in this order. On `main-ai`: STEPTIME in `src/tools/cputest`. Before the fix about 1900 of
+  3000 reads were too late, on all of these cores; after it none. The other tests there gave the
+  same results as before. Not run on `master`.
+
+**Page fault in a callback: the guest goes on after the callback** (f360a6f14, `PageFaultCore()` and
+`InitPageCheckPresence()` in `src/cpu/paging.cpp`).
+- Why: if DOSBox-X's own code (BIOS, DOS and so on) causes a page fault in a callback, the guest's
+  handler runs in a nested machine loop. `PageFaultCore()` ends that loop when the guest is back at
+  the CS:EIP of the fault and the page is present. But a handler may return with the page still not
+  present: a real CPU repeats the instruction, and it faults again. Windows 98 does this now and
+  then, after it has switched to another task. The loop does not notice this return. CS:EIP is
+  already behind the callback instruction, so the guest goes on with the IRET there, and the call
+  ends without having done its work.
+- Seen with: a program that waits for a key with INT 16h AH=00h in a DOS box of Windows 98. The call
+  returned about 10 times in a minute, with AX unchanged and no key pressed. Each time a nested
+  loop, and an entry in `pf_queue`, stays behind for good. At 80 of them DOSBox-X ends with "PF
+  queue overrun".
+- How: note SS and ESP at the time of the fault too. End the loop if CS:EIP is that of the fault, and
+  either the page is present, as now, or SS:ESP is the same as well (compare only SP with a 16-bit
+  stack). Without the stack, another DOS box that waits at the same address could be taken for it.
+- `PAGING_NewPageFault()` needs nothing else, its callers go back to `initpage_retry` and cause the
+  next fault. `InitPageCheckPresence()` has to do the same after `PAGING_PageFault()`: read both
+  entries again from the start, instead of ending DOSBox-X with "Pagefault didn't correct table" or
+  "page".
+- If SS and ESP are added to `PF_Entry`, the size of `pf_queue` in save states changes. `main-ai`
+  has them in an array of their own, which is not saved.
+- Test: PFAGAIN in `src/tools/cputest` on `main-ai` calls INT 16h 200 times in V86 mode while the
+  page of the BIOS data area is not present. Its handler maps the page only at every second fault.
+  Before the fix DOSBox-X ended with "PF queue overrun" on all cores. The other tests there gave the
+  same results as before, and Windows 3.1, 95, 98 and 2000 start.
+- Only the code of master was compared, it was not tried there.
+
+**FPU: 32-bit Visual Studio builds crash with FSINCOS and FPTAN** (8998e88e4,
+`src/fpu/fpu_x86_assembly.h`, issue #6980).
+- Why: the `__asm` macros for Visual Studio change EBX. The compiler saves EBX for the caller, but
+  in a function that has a variable with an alignment of 16 (`FPU_Reg_80`) it also keeps the stack
+  pointer of the caller in EBX, and the function ends with `mov esp,ebx`, `pop ebx`, `ret`. In the
+  Win32 programs of 2026.12.01 these are `FPU_FSINCOS()` and `FPU_FPTAN()`. EBX is the offset of an
+  FPU register there (0 to 70h), so DOSBox-X crashes at the return. Wolfenstein 3D uses FSINCOS 900
+  times at startup. The dynamic core runs FPU instructions on the host as long as the guest masks
+  all exceptions, but the game does not (control word 1372h), and since 2026.12.01 that core calls
+  `FPU_FSINCOS()` then, too. Builds for x64 and ARM and builds with GCC or Clang are not affected.
+  Which functions are hit can change with the compiler and with every new variable.
+- How: use EDX instead of EBX in all macros of the Visual Studio half of the file. None of them
+  uses EDX yet, and an `__asm` block may change EAX, ECX and EDX. Add a comment that EBX must not
+  be used.
+- Test: a Win32 Release build, SDL1 and SDL2. Start Wolfenstein 3D with `fpu=true`: the title
+  screen has to appear. In the disassembly no function may have both `mov ebx,esp` at its start and
+  another change of EBX. Until then, `fpu=false` avoids the crash.
+
+**core=simple hangs at startup in 32-bit builds** (e02ae528e, `src/cpu/core_simple.cpp`).
+- Why: after a reset a 386 starts with a CS base of FFFF0000h and IP FFF0h. `CPU_Core_Simple_Run()`
+  adds that to `MemBase` and compares the host pointer with the end of the emulated memory, to
+  leave such addresses to the normal core. In a 32-bit program the sum wraps around to 10h bytes
+  below `MemBase`, so the check passes and the core executes what is there. The Win32 program of
+  2026.12.01 hangs at startup with `core=simple`. The 64-bit builds are not affected. A 32-bit
+  MinGW build of main-ai started, but the comparison is wrong there, too.
+- How: compare guest addresses instead of host pointers. The limit is the size of the memory minus
+  the safety margin of 16384, the address is the base of CS plus EIP, both in 64 bits so that
+  nothing wraps around. Do it at both places, before the loop and in the loop, and there before
+  the host pointer is computed.
+- Test: a Win32 Release build with `core=simple` has to start and run DOS commands. On Linux the
+  results of 19 CPU test programs did not change with this.
+
+**Visual Studio builds: the dynamic core loses the x87 and MMX registers** (8073e4b15,
+`dh_fpu_copy_to_common()` and `dh_fpu_copy_from_common()` in `src/cpu/core_dyn_x86.cpp`).
+- Why: dynamic_x86 has the x87 registers in the host's FPU and copies them when it changes to the
+  normal core and back. Without `HAS_LONG_DOUBLE` (Visual Studio, 32-bit and 64-bit), a register is
+  either a double in `fpu.regs` or an 80-bit value in `fpu.regs_80`, and `fpu.use80` says which.
+  The copy leaves `use80` as it is. The normal core then calculates with the double of before, and
+  the dynamic core gets an old 80-bit value. A program that adds 2 and 3 does not get 5 if the core
+  changes in between.
+- How: to the common FPU: set `use80` for each register that is copied, unless `HAS_LONG_DOUBLE` is
+  defined. From it: in builds that calculate with doubles (neither `HAS_LONG_DOUBLE` nor
+  `C_FPU_X86`), read each register with `FPU_GetRegister80()` instead of copying the memory.
+- Test: `src/tools/cputest/fpuswtch.asm` of main-ai prints PASSED with core=dynamic_x86 in a Visual
+  Studio build, not "FAIL in step 1".
+
+**Dynamic core: invalid MMX shifts end DOSBox-X** (48f1f5f3a, `src/cpu/core_dyn_x86/decoder.h` and
+`dyn_mmx.h`, `src/cpu/core_normal/prefix_0f_mmx.h`).
+- Why: for 0F 71, 0F 72 and 0F 73 (shifts by a constant), dynamic_x86 gives the ModR/M byte of the
+  program to the host CPU without a check. If it has a memory operand or a /reg value that does not
+  exist, the host raises an illegal instruction exception, and DOSBox-X ends.
+- How: look at the ModR/M byte before code is generated, and leave the invalid ones to the normal
+  core. There, raise #UD for them. Leave 0F D4 (PADDQ, SSE2) to the normal core too.
+- Test: `src/tools/cputest`, program MMX of main-ai, cputype=pentium_mmx, core=dynamic_x86.
+
+**Visual Studio builds read the higher port first** (fe5249a08, `IO_ReadDefault()` in
+`src/hardware/iohandler.cpp`, `Tandy_TransferInProgress()` in `src/ints/bios.cpp`).
+- Why: a 16-bit or 32-bit read from 8-bit ports is split into two reads within one expression.
+  C++ leaves their order to the compiler. GCC and Clang read the lower port first, as real
+  hardware does. Visual Studio (x86, x64, ARM64) reads the higher one first. That gives wrong
+  values if one read changes the next, as on the VGA palette ports (3C8h, 3C9h). The Tandy code
+  reads the DMA count from one port twice in the same way, so its two bytes can be swapped.
+- How: read the lower port in a statement of its own, then combine it with the second read. In the
+  Tandy code, do the same with the low byte.
+- Test: `src/tools/cputest`, program IOS of main-ai, in a Visual Studio build: the output has to be
+  the same as on Linux.
+
+**Dynamic cores: code that changes itself across a page boundary** (79f37dc4a,
+`InvalidateRange()` in `src/cpu/core_dyn_x86/cache.h` and `src/cpu/core_dynrec/cache.h`).
+- Why: if a program writes to an instruction further on in the block that is running, the block has
+  to be left. The function finds out by comparing CS:EIP with the block in the page that is
+  written. If the block started in the page before, that is only its second part, and the old
+  instruction runs. The decompressor of Martian Memorandum does this: with a Sound Blaster its
+  music is unpacked wrongly and overwrites other memory, and DOSBox-X ends with "Corrupt MCB
+  chain" when it is closed.
+- How: for the second part of a block that crosses a page (`hash.index` is 0, `crossblock` points
+  to the first part), also report the current block if the first part is `cache.block.running`.
+- Test: `src/tools/cputest/smccross.asm` of main-ai prints FFEFFFEFFFEF, not 1234FFEFFFEF.
+
+### 3. Video
+
+**MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
+`VGA_SetupDrawing()`).
+- Why: `vga.draw.blocks` is not set for `M_VGA`, so it has the value of the last mode, and that is
+  0 after text mode.
+- How: set it so that the line length (4 times this value) is 320 bytes.
+
+**Port 3DAh bit 0** (a7fce17b6, `vga_read_p3da()` in `src/hardware/vga_misc.cpp`, `vga_draw.cpp`).
+- Why: on EGA and VGA the bit is the inverted display enable signal: it is set from the end of the
+  active display to the end of the line. DOSBox-X sets it only during the horizontal blanking. In
+  mode 0Dh that leaves a gap at the end of the line. Commander Keen 4 to 6 then miss the vertical
+  blanking and change the start address in the middle of the picture.
+- How: calculate `vga.draw.delay.hdend` for EGA and VGA as well (the other machines have it), and
+  set the bit whenever the time in the line is at or after it. The vertical part stays as it is.
+- Test: Commander Keen 4 with `machine=vgaonly`: the scrolling has to be steady. Check other
+  programs that wait for the horizontal retrace.
+
+**Black screen on MDA and Hercules with `-fastlaunch`** (ee9da89c8, `INT10_Startup()` in
+`src/ints/int10.cpp`).
+- Why: the start sets mode 3, which leaves the CRTC of a monochrome card without values.
+- How: use mode 7 for `MCH_HERC` and `MCH_MDA`, in both calls (`INT10_SetVideoMode()`,
+  `SetTrueVideoMode()`).
+
+**normal3x, normal4x and normal5x in 320 pixel wide modes** (d5a3565f6, `src/gui/render.cpp`,
+`vga_draw.cpp`).
+- Why: with doublescan, 320x200 comes as 320x400. That counts as low resolution only horizontally,
+  and the scaler that only doubles the width is used: 640x400 whatever scaler is selected.
+- How: if one of these scalers is selected, set up modes that are low resolution in both
+  directions as with `doublescan=false`. Set the mode up again if a change of the scaler changes
+  this. Leave 640x200 and modes with 400 real lines alone.
+
+**PCI video cards: the linear framebuffer does not move with the base address register**
+(88e8e9a1a, `src/hardware/pci_bus.cpp`, `VGA_StartUpdateLFB()` in `src/hardware/vga_memory.cpp`).
+- Why: the guest can write another address to base address register 0 of the S3 cards and of the
+  DOSBox Integrated Device, but the framebuffer stays at `S3_LFB_BASE`. Linux with its driver s3fb
+  shows garbage when it has to move the card. On an S3 the register is common with CR59 and CR5A.
+- How: after a write to the register is complete (not after each of its bytes), put the address into
+  `S3_LFB_BASE`, which the VESA BIOS reports, on an S3 also into the bits of `la_window` that the
+  register has, and map the framebuffer again. Hide it while bit 1 of the command register is 0, and
+  while the address is over the main memory or at the end of the 4 GB: guests write all ones to read
+  the size. A reset of the machine puts the register back.
+- Test: `src/tools/lfbmove` of main-ai. Linux with `reserve=0xE0000000,0x4000000` and s3fb.
+
+**machine=svga_dosbox has no linear framebuffer with -fastlaunch** (673bfdf71, `src/ints/bios.cpp`).
+- Why: only the start screen of the BIOS calls `VGA_StartUpdateLFB()` for this card, and
+  `-fastlaunch` leaves before that.
+- How: call it in `FinishSetMode_DOSBoxIG()` in `src/hardware/vga.cpp`, at every mode set.
+- Test: with `-fastlaunch`, set VESA mode 4101h and write to the address the VESA BIOS reports.
+
+**Scalers read past the end of the frame buffer** (b58200dc0, `scalerFrameCacheAlloc()` in
+`src/gui/render_scalers.cpp`).
+- Why: advmame, advinterp, hq2x, hq3x, 2xsai, super2xsai and supereagle look at the pixels around
+  each pixel, up to two lines below it. The buffer ends with the last line, so they read other
+  memory of the host there, which can crash and can show wrong pixels at the lower edge. Found with
+  AddressSanitizer.
+- How: allocate four more lines and clear them.
+- Test: build with `-fsanitize=address` and set several video modes with each scaler and `forced`.
+
+**machine=jega: the list of video modes has no end** (b58200dc0, `ModeList_JEGA` in
+`src/ints/int10_modes.cpp`).
+- Why: the entry with mode FFFFh is missing. The search for a mode that the machine does not have
+  goes on in the memory after the list.
+- How: add the end entry, as in the other lists.
+
+### 4. Timer, keyboard, clock and ports
+
+**PIT: IRQ 0 comes too late after a control word** (4f2af90e3, `write_p43()` in
+`src/hardware/timer.cpp`).
+- Why: OUT takes the first state of the new mode as soon as the control word is written. The code
+  reads OUT before it sets `new_mode`, so OUT is calculated from the old count with the new mode,
+  and the edge can move to the write of the count. The music of Corncob 3D 3.42 and the game then
+  wait 3 minutes.
+- How: set `new_mode` before the output is read for IRQ 0.
+
+**Keyboard: a key replaces an answer of the controller** (93a6b94fc, `src/hardware/keyboard.cpp`).
+- Why: port 60h holds one byte, but a waiting scan code is put over an answer that the guest has
+  not read yet. Windows 2000 and XP then take a key pressed during the start for the command byte,
+  write it back, and keyboard and PS/2 mouse stay dead.
+- How:
+  1. Remember whether the unread byte in port 60h is an answer. While it is, do not transfer
+     anything over it. An answer may still replace an unread scan code, because programs that poll
+     expect it. Leave the PCjr as it is.
+  2. Continue with the next byte when port 60h is read, also if only answers are waiting.
+  3. Send the answers also if the mouse port is disabled. Now they stay in the buffer until it is
+     full. Check the length of the buffer for "full", not the read position.
+  4. After a keyboard reset send only AAh. The 00h after it belongs to the mouse.
+  5. If the command byte enables IRQ 1 or 12 while a byte is waiting, raise that interrupt.
+- Test: press keys all the time while Windows 2000 or XP starts. `src/tools/kbdtest`.
+
+**Keyboard controller command D3h** (2d2a7e4bb, `write_p60()`).
+- Why: after its data byte the command stays active. The next bytes for the keyboard come back as
+  mouse data.
+- How: set the command back to `CMD_NONE` in the case of `CMD_WRITEAUXOUT`, as the others do.
+
+**RTC: too many periodic interrupts** (fbe1b7bfd, `cmos_timerevent()` in `src/hardware/cmos.cpp`).
+- Why: the time to the next event is calculated from the time now, but `PIC_AddEvent()` counts
+  from the time that the current event was meant for. After a late event the next one is too
+  early, and an extra one follows.
+- How: use the time that the event was meant for, and schedule the next one after exactly one
+  period. `PIC_GetCurrentEventTime()` returns that time. Check periodic rates that are not 1024 Hz
+  as well.
+
+**INT 1Ah: Windows 98 starts with the clock an hour fast** (d39c72b65, `src/ints/bios.cpp`).
+- Why: `InitRtc()` sets the daylight saving bit (bit 0) of RTC register B. AH=02h returns it in
+  DL, and IO.SYS of Windows 98 adds an hour then.
+- How: do not set the bit. Two more errors are next to it: the mask in `InitRtc()` keeps bit 2
+  (binary mode) although the comment says that it is cleared, and AH=03h takes the daylight saving
+  bit from DH (the seconds) instead of DL.
+
+**INT 17h AH=01h waits in host time** (99c5f7add, `RunIdleTime()` in
+`src/hardware/parport/parport.cpp`).
+- Why: the half second is waited in a loop on the clock of the host. In turbo mode that is up to
+  19 seconds for the guest. Windows 95 and 98 do this at every start.
+- How: wait for the emulated time (`PIC_FullIndex()`) with interrupts running. Keep the host time
+  for devices outside of the emulation (`reallpt`, external programs).
+
+**32-bit builds: I/O delays become negative** (6f527332c, `IO_USEC_read_delay()` and
+`IO_USEC_write_delay()` in `src/hardware/iohandler.cpp`, the same for video memory in
+`src/hardware/vga_memory.cpp`).
+- Why: cycles times nanoseconds times 3 is calculated in 32 bits and overflows above about 700000
+  cycles. A port write then gives the guest cycles instead of taking them, and games run too fast.
+- How: calculate the four products in 64 bits.
+
+**-time-limit: starts over at each restart of the guest** (51d5f2eb1, `TIMER_AddTick()`
+in `src/hardware/pic.cpp`).
+- Why: the limit is compared with `PIC_Ticks`, which a reset of the guest sets to 0. A guest that
+  crashes and restarts again and again is never stopped, which automatic tests rely on. Loading a
+  save state sets `PIC_Ticks` to the value of the state, so the limit comes too early or too late.
+- How: count the calls of `TIMER_AddTick()` in a variable of its own, which nothing else changes, and
+  compare that. The limit stays in emulated time; say so in the help text of the option
+  (`src/gui/sdlmain.cpp`).
+- Test: `-time-limit 10` with a program that jumps to FFFF:0000 every three seconds. On `main-ai`:
+  `src/tools/timelimit`. Only the code of master was compared, it was not tried there.
+
+**PCI BIOS: wrong return values** (03fb9e723, `INT1A_Handler()` in `src/ints/bios.cpp`,
+AH=B1h).
+- Why: a function that is not supported sets the carry flag, but leaves AH at B1h, which is not a
+  return code of the PCI BIOS. A search (AL=02h) for a device FFFFh of vendor FFFFh succeeds and
+  returns an empty slot, because that reads as FFFFFFFFh.
+- How: return AH=81h (function not supported) in the default case. In the search, return AH=83h
+  (bad vendor ID) with the carry flag set if DX is FFFFh, before looking at the bus.
+- Test: call AX=B10Eh, B17Fh, and B102h with DX=FFFFh from a DOS program. On `main-ai`:
+  `src/tools/pcibios`. No program is known that has trouble with it.
+- Only the code of master was compared, it was not tried there.
+
+**PCI BIOS: the protected mode entry point crashes the guest** (92851398a,
+`PCI_PM_Handler()` in `src/hardware/pci_bus.cpp`, `INT1A_Handler()` in `src/ints/bios.cpp`).
+- Why: INT 1Ah AX=B101h returns the address of an entry point for 32-bit programs in EDI, as the PCI
+  BIOS 2.0c of Intel does. The handler behind it only writes to the log. Its callback is of the type
+  `CB_IRETD`, whose prefix makes it a 16-bit IRET in 32-bit code: it returns to a wrong address, and
+  the guest gets a triple fault.
+- How: put the functions of INT 1Ah AH=B1h into a function of their own that returns whether the
+  call failed, and use it for both. INT 1Ah sets the carry flag on the stack with `CALLBACK_SCF()`,
+  the entry point is reached with a far call and sets it in `reg_flags`. Its callback has to be of
+  the type `CB_RETF`, which is a 32-bit return in 32-bit code.
+- Add a setting to turn the entry point off, in case it causes problems: on `main-ai` it is
+  `pci bios protected mode entry point` in [dosbox], default true. If it is off, leave EDI as it is,
+  like later versions of the PCI BIOS.
+- Do not add a BIOS32 directory with it: Linux would use that instead of the direct access to the
+  PCI bus, which works.
+- Test: `src/tools/pcibios` on `main-ai` calls each function in both ways and compares. No program is
+  known that uses the entry point. Only the code of master was compared, it was not tried there.
+
+**A beep or a disk delay takes a whole host CPU** (eac0bf8d2, 0cae43099 and f25703cbe,
+`src/cpu/callback.cpp`, `src/ints/int10_char.cpp`, `src/dos/dev_con.h`, `src/dos/dos.cpp`).
+- Why: the beep (character 07h) and `diskio_delay()` call `CALLBACK_Idle()` until the time is up.
+  Each call runs a few instructions, so the loop goes around thousands of times in a millisecond. 40
+  beeps (13 s) took 11.7 s of host CPU time at `cycles=max` on `main-ai`, and 0.6 s after the change.
+- How: add a function that waits until a given time and halts the emulated CPU meanwhile, on the
+  first NOP of the stub that `CALLBACK_Idle()` uses. An event of the PIC at the end time moves EIP
+  past that NOP if the CPU is still halted there. An interrupt ends the halt earlier, so the caller
+  repeats it until the time is reached. Less than one cycle left counts as reached, else the loop
+  never ends. Do not add a callback for it: that would renumber the later ones, which save states
+  keep in memory. The event has to be added at the end of the table in `src/hardware/pic.cpp`.
+- Test: beeps from a DOS program have to take the same time and give the same number of timer ticks,
+  also with EMM386 (V86 mode).
+- Only the code of master was compared, it was not tried there.
+
+**Some keys do not end the wait after the Pause key** (0bf4bbbf3, `IRQ1_Handler()` in
+`src/ints/bios_keyboard.cpp`).
+- Why: after the Pause key the BIOS waits in the keyboard interrupt until bit 3 of the byte at
+  0040:0018 is cleared, which the end of the handler does for any key that is pressed. But the
+  handler first gives the key to the DOS keyboard layout, and returns at once if the layout has
+  translated it. The bit stays set then, and the program stays stopped. Which keys do this depends
+  on the layout: E, U, I, O, A and space with `us`, 19 of 54 keys with `gr`, 32 with `fr`. Another
+  key lets the program go on, so it looks as if the Pause key works only sometimes. DOSBox-X loads a
+  layout that fits the host, so this happens with the default settings too.
+- How: do not call `DOS_LayoutKey()` while the pause bit is set. The key then goes through the rest
+  of the handler. It is not entered, because `BIOS_AddKeyToBuffer()` ignores keys during a pause, and
+  the end of the handler clears the bit.
+- Test: in a program that prints something all the time, press Pause, then space. By program:
+  PAUSEKEY in `src/tools/kbdtest` on `main-ai` sends the scan codes with command D2h of the keyboard
+  controller, and needs no key to be pressed. Run it with several layouts.
+- Only the code of master was compared, it was not tried there.
+
+**Waiting for a key or a serial port takes a whole host CPU** (1c62be565, `INT16_Handler()` in
+`src/ints/bios_keyboard.cpp`, `INT18_PC98_Handler()`, `INT14_Wait()` and INT 15h AH=86h in
+`src/ints/bios.cpp`, `src/hardware/serialport/serialport.cpp`, `src/cpu/callback.cpp`).
+- Why: a program that waits in INT 16h AH=00h or 10h (INT 18h AH=00h on PC-98) goes through the
+  callback again and again until a key comes. INT 15h AH=86h, INT 14h, the COM devices and the wait
+  after the Pause key call `CALLBACK_Idle()` in a loop. At `cycles=max` that is most of a host CPU.
+- Results on `main-ai`, host CPU while waiting for a key at `cycles=max`: 4.8 s of 6 s before, 0.2 s
+  after, on the normal and the dynamic core. In a DOS box of Windows 98: 92% before, 4% after.
+- How, for the loops: use the function that is described above for the beep and the disk delay ("A
+  beep or a disk delay takes a whole host CPU"), which halts the CPU until a given time or the next
+  interrupt. Steps of 1 ms do for INT 15h and the Pause key, because an interrupt ends them. For the
+  serial port take 0.05 ms, because nothing announces its state.
+- How, for INT 16h and INT 18h: do not run a machine loop inside the callback, or a multitasker
+  could not switch to another task. The handler moves IP to the NOPs behind the IRET, which jump
+  back to the callback. Halt the CPU on the first of them and return. An interrupt ends the halt,
+  and so does an event of the PIC after 1 ms, which moves EIP past the NOP if the CPU is still
+  halted there. Not if interrupts are disabled.
+- Test: `src/tools/waittest` on `main-ai` measures the emulated time and the host time of these
+  waits. The emulated time must not change. Also try a DOS box in Windows, and saving a state during
+  a wait for a key.
+- Only the code of master was compared, it was not tried there.
+
+### 5. Sound
+
+**Sound Blaster: sample rate after a DSP reset** (d1696efe2, issue #6839, `DSP_Reset()` in
+`src/hardware/sblaster.cpp`).
+- Why: the reset sets 22050 Hz, but leaves `timeconst` at 0. The old playback commands use that
+  and play at 3906 Hz if the program has not sent command 40h. Blood on the Floor (1997) does not
+  find the card.
+- How: set `timeconst` to 211 (22.2 kHz). The other field, `time_constant`, is not used anywhere.
+
+**Sound Blaster 16: a 16-bit recording is partly heard from the speakers** (25964edaf, the
+recording part of `GenerateDMASound()` in `src/hardware/sblaster.cpp`).
+- Why: with `listen to recording source` off, the recorded input is overwritten with silence
+  before it goes to the mixer. If 16-bit sound uses an 8-bit DMA channel (`DSP_DMA_16_ALIASED`,
+  always the case in PC-98 mode), only half of each block is muted. `gen_input_silence()` expects
+  the size in bytes in this mode and halves it, but the two calls for 16-bit sound (stereo and
+  mono) pass the number of samples, which is already half of that. The recorded data is right.
+- How: pass the size in bytes in these two calls when the mode is `DSP_DMA_16_ALIASED`. Leave the
+  variable `read` as it is, it is needed as the number of samples after that. The 8-bit modes and
+  `DSP_DMA_16` are right.
+- Test: `machine=pc98`, `sbtype=sb16`, `recording source=1khz tone`, record 16-bit sound and capture
+  the output: it has to be silent. On `main-ai`: `src/tools/pc98sound/pc98sound.py`, tests sb-5-3
+  and sb-10-0. PC mode with `hdma` set to an 8-bit channel was not tested.
+- Compared with master at `2b09a4d99` on 2026-12-30, not tried there.
+
+**Sound Blaster: an interrupt without a reason after a DSP reset** (20ad241c1, the last part of
+`DSP_Reset()` in `src/hardware/sblaster.cpp`).
+- Why: the reset lowers the IRQ first and then calls `DSP_ChangeMode(MODE_NONE)`, which brings the
+  playback up to date. If a block ends in that moment, the IRQ is raised again. The pending flags
+  are cleared after that, but the IRQ stays: the guest gets an interrupt for which mixer register
+  82h shows nothing.
+- How: lower the IRQ once more after the two pending flags have been cleared. Keep the first one.
+- Test: play with auto-init DMA and short blocks (256 bytes, 44100 Hz, 16-bit stereo), reset the DSP
+  after 3 to 7 ms, 200 times, and count the interrupts with bits 0 and 1 of 82h clear. On `main-ai`
+  it was 78 before the change and 0 after it. `src/tools/sbduplex/sbduplex.py` there has this test.
+  Its full duplex checks fail on master, which does not have that feature.
+- Compared with master at `468fb44ad` on 2026-12-30, not tried there.
+
+**CS4231 (Gravis Ultrasound MAX, Windows Sound System)** (c3f1c4460, 7a81f2467, 80cb242ac,
+`src/hardware/cs4231.cpp`).
+- `AuxVol()`: bits 4-0 of the AUX registers are a gain: 00h is +12 dB, 08h is 0 dB, 1Fh is -34.5
+  dB. The code takes them as attenuation and converts dB as power (divided by 10) instead of
+  amplitude (divided by 20). The GF1 of a GUS MAX is much too quiet because of it.
+- `Reset()`: the four AUX registers have to start with 88h (muted, 0 dB) and not 80h.
+- `ReadDmaByte()`: do not read from a masked DMA channel, treat it as no data. Now each sample
+  writes a warning to the log.
+- The first two belong together.
+
+**PC speaker: wrong sound while other sound cards play** (bffdb3b6d, `PCSPEAKER_CallBack()` in
+`src/hardware/pcspeaker.cpp`).
+- Why: the function assumes that each call is for one whole millisecond. It moves the timer of the
+  speaker to `1.0 + PIC_TickIndex()` and squeezes all changes of the output into the samples it was
+  asked for. But other cards render the mixer up to the present at any time, for example before
+  each AdLib register write. Then the timer of the speaker runs ahead: tones become too high,
+  digitized sound becomes noisy, and with `sample accurate=true` nothing can be recognized. The
+  comment above the function already describes this.
+- How:
+  - Use absolute times (`PIC_FullIndex()`) for the queue entries and for `last_index`, also where
+    the functions for the port writes turn the channel on and set `last_index` to 0 now.
+  - The callback moves the timer to the present and no further. It keeps the time of the next
+    sample to render, and each sample takes `1000 / rate` ms. Entries later than the last sample
+    stay in the queue. The code that subtracts 1.0 from the entries that are left has to go.
+  - Render about four samples behind the present, because the mixer can ask for up to two more than
+    the time has. If the time to render is ahead of the present, or more than about 1 ms too far
+    behind, start it again from the present.
+  - The time can jump: the guest is reset, a save state is loaded, or the channel was off. If the
+    new time is before `last_index` or much later, take over the level of the last entry, empty the
+    queue, and go on from the present. Otherwise entries with a time in the future block the
+    speaker. Do the same after loading a save state: older ones have times from 0 to 1.
+- Test: play a 600 Hz tone and write to an AdLib register about every 2 ms, capture the sound and
+  measure the time between the edges. On `main-ai` 1279 of 1582 half periods were wrong before the
+  change and none after it. `src/tools/spktest/spktest.py` there tests this, digitized sound, the
+  beep of a PC-98, a reset and save states.
+- `pcspeaker.cpp` of master at `72a22f6fc` is the same as that of `main-ai` before the fix. It was
+  not tried on master.
+
+**PC speaker: an edge is lost or added in square waves** (bffdb3b6d, `CheckPITSynchronization()` in
+`src/hardware/pcspeaker.cpp`).
+- Why: the function compares the place of the speaker in the half period with that of the timer.
+  Near an edge, one of them can be past it and the other not yet. The difference is then almost a
+  half period although both agree. Only one of the two directions is corrected for that. After
+  that, if the difference is still over the limit, the place is set to that of the timer, which is
+  on the other side of the edge.
+- How: in mode 3, correct the difference in both directions, so that it is at most half of a half
+  period to either side. Then subtract it from the place of the speaker instead of copying the
+  place of the timer. Leave the other modes as they are.
+- Test: with the fix above but without this one, the PC-98 beep with writes to the FM board lost
+  one half period in each run, always the same one (`spktest.py --only pc98-opl`). Do this one
+  after the fix above, whose fault is much larger and hides it.
+
+**PC-9801-86: "FIFO full" never comes** (part of 025c37117, `pcm86_ia466()` in
+`src/hardware/snd_pc98/cbus/pcm86io.c`).
+- Why: bit 7 of A466h is set if `realbuf` is at least `PCM86_REALBUFSIZE`. But the write to A46Ch
+  takes away 4 bytes as soon as `realbuf` reaches that number, so it is always lower when the guest
+  reads the status. A program that writes until the FIFO is full never stops, and overwrites the
+  sound that has not been played yet.
+- How: compare with `PCM86_LOGICALBUF` there. That is 32 KB, the size of the real FIFO; the bit
+  means that it is exactly full. Leave the limit in the write as it is: the buffer of the emulation
+  is larger, for programs that write more.
+- Test: play a tone with 16 bits, stereo and 11025 Hz, and write to A46Ch whenever bit 7 is clear.
+  On `main-ai` the tone could not be recognized before the change and was right after it.
+  `src/tools/pc98sound/pc98sound.py --only vol` there does this, but it also tests the volumes and
+  the mute of the board, which master does not have.
+- Compared with master at `31b1e62da` on 2026-12-30, not tried there.
+
+**PC-9801-86: an intermittent tone in DOOM and DOOM II** (bc051028e, `pcm86gen_checkbuf()` in
+`src/hardware/snd_pc98/sound/pcm86c.c`, `fmport_a()` and `fmport_b()` in `fmtimer.c` there).
+- Why: while the FIFO is at or below the threshold, the IRQ is requested again on each step of the
+  mixer, also when the handler of the guest is already running and has sent its EOI. The handler
+  of DOOM allows interrupts while it mixes. It is entered a second time and then writes 1 KB of a
+  pattern of 4 bytes, a tone of 45 ms. With a slow CPU (12000 cycles) this happens almost always.
+- How:
+  - Request the IRQ once when the FIFO gets to the threshold, and not again while `irqflag` is set.
+    The guest clears that with bit 4 of A468h; if the FIFO is still low then, request it again.
+  - Remember when `realbuf` was above the threshold. After that, request the IRQ the next time even
+    if `irqflag` is still set, for guests that never clear it. The field `_write` is not used for
+    anything else and can hold this. For the same reason keep the repeated request while the FIFO
+    is completely empty.
+  - The two FM timer functions also request the IRQ for the FIFO. They must not do that for an
+    `irqflag` that was set before. The IRQ of the timers themselves stays as it is.
+- Test: play with a threshold of 512 bytes and a handler that sends the EOI, allows interrupts and
+  waits 5 ms before it writes 1 KB and clears the flag. It must not be entered again. On `main-ai`
+  that happened 215 times in 2 seconds before the change and never after it
+  (`src/tools/pc98sound/pc98sound.py --only play` there).
+- A tone can still come now and then (2 in 55 s of the DOOM II demo): the timer routine of the game
+  calls the sound handler itself if that is in service. That is in the game.
+- The tones were recorded with a build of master too on 2026-12-31. The fix was not tried there.
+
+**No microphone in the 32-bit MinGW builds** (2144c2ebe, `src/hardware/mic_input_win32.cpp`,
+`src/hardware/sblaster.cpp`).
+- Why: the code is compiled if `_MSC_VER` or `__MINGW64__` is defined. `__MINGW64__` means a 64-bit
+  target, not the MinGW-w64 toolchain. So the 32-bit builds of that toolchain record silence with
+  `recording source=microphone`, although it has the headers for WASAPI too.
+- How: check `__MINGW64_VERSION_MAJOR` instead, in `mic_input_win32.cpp` and at the four places in
+  `sblaster.cpp`. It is defined for 32 and 64 bits, but not by the old MinGW of the HX-DOS build.
+  - It comes from the headers of MinGW. `mic_input_win32.cpp` has the check before its first
+    include: include a standard header such as `stdint.h` above it, or the file is empty and the
+    link fails.
+  - The libraries of MinGW-w64 that were checked do not have `PKEY_Device_FriendlyName`. Define
+    the key in the file, as it is done there for `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT`.
+  - Leave the code out if `_WIN32_WINDOWS` is defined (the build for Windows 9x). WASAPI needs
+    Windows Vista.
+- Test: a 32-bit build with `recording source=microphone` and a program that records. On `main-ai`
+  such a build recorded a 1000 Hz tone under Wine, before the change it recorded silence.
+- In master at `218026a23` the two files were compiled for 32 bits with these changes on
+  2026-12-30, except the one for Windows 9x. No recording was tried there.
+
+**HX-DOS version: the last bit of sound repeats at the exit** (1fe9658f2, `DIB_WaitDone()` in
+`vs/sdl/src/audio/windib/SDL_dibaudio.c`).
+- Why: SDL waits until its last two buffers are played. HX reports the second one as done only
+  after about a second, and its sound driver plays its 16 KB buffer again and again until then.
+- How: with `SDL_WIN32_HX_DOS` defined, call `waveOutReset()` there instead of waiting. Leave other
+  Windows builds as they are.
+- Test: play a steady tone in the HX-DOS version and exit while it plays. On `main-ai` it repeated
+  for 0.8 to 1 s in each run, and not at all after the change. This was tested inside the Linux
+  version, not on a real DOS PC.
+
+### 6. CD-ROM and disk images
+
+**Size of discs with more than 2.35 GB** (09843de24, `struct SMSF` in `src/dos/cdrom.h`).
+- Why: the minutes have 8 bits, but sector numbers are calculated from them. From 256 minutes on,
+  the size of a DVD wraps around. Windows Vista Setup says that `install.wim` is missing or
+  damaged.
+- How: make the field 16 bits wide. Check the code that copies it to a guest: there it stays one
+  byte.
+
+**CHD images** (472025bdf, `src/dos/cdrom_image.cpp`, `cdrom.h`).
+- Why: every sector takes 2448 bytes in the file, but 2048 to 2352 of them are used.
+  `LoadChdFile()` sets the sector size to 2448 for all tracks, which leads to several errors:
+  - With a 2048-byte data track, all reads are 16 bytes too early (`skip_sync`): audio tracks
+    click.
+  - Tracks are padded to a multiple of 4 sectors in the file. That is not skipped, so later tracks
+    are read up to 3 sectors off for each track before them.
+  - A pregap that is not in the file (PGTYPE without a leading V) is taken from the track.
+  - The play position is calculated with 2448 bytes for each sector and is 4% slow.
+  - `ReadSector()` refuses raw reads of all sectors with 2448 bytes.
+- How: keep the distance between two sectors apart from the number of bytes that are stored.
+  Calculate the offset of the user data from the stored size: 16 for 2352 bytes (24 in mode 2), 8
+  for 2336, else 0. That also makes CUE sheets with MODE2/2336 work, whose sectors begin with the
+  sub-header. Remove `skip_sync`. Audio in a CHD is big endian: swap it for raw reads too.
+- Test: `src/tools/atapitest/cdtrack.py`, or compare a CHD with the CUE image that it was made
+  from.
+
+**MSCDEX: READ LONG PREFETCH overwrites the interrupt vectors** (part of b9d3f4fe6, request 82h in
+`MSCDEX_Interrupt_Handler()`, `src/dos/dos_mscdex.cpp`).
+- Why: the command is a hint for the drive. Its transfer address is 0, but the sectors are written
+  there.
+- How: do nothing for 82h. Also return an error (0Bh, read fault) for READ LONG (80h) if the read
+  fails: the result is not looked at now.
+
+**INT 13h AH=15h for 360K drives** (part of 5f7ed396d, `src/ints/bios_int13.cpp`).
+- Why: a 360K drive has no disk change line, but the call reports one. SETUP of Windows 1.01 then
+  takes every drive for a 1.2M drive and formats 360K disks wrongly.
+- How: report a change line only for drives of 1.2M and more and for 720K (BIOS drive type 2 or
+  higher).
+
+**VFD images with another format on track 0** (74e160b0a, `src/ints/imagedisk_vfd.cpp`).
+- Why: 2HD disks of N88-BASIC have sectors of 128 bytes on track 0 and 256 bytes elsewhere, so the
+  geometry is not found.
+- How: if the sector size of track 0 differs, look at track 1 for the number of sectors and heads.
+  If the format is not in the list of geometries, take the geometry from the sector table of the
+  image.
+
+**CUE sheets: a file of another disc is mounted** (b1151c31d,
+`CDROM_Interface_Image::GetRealFileName()`, `src/dos/cdrom_image.cpp`).
+- Why: a file that a sheet names without a path is looked for in the working directory first, and
+  next to the sheet only if it is not there. Names such as `track01.bin` are common: if another
+  disc's file with that name is in the working directory, it is mounted without a message.
+- How: look in the folder of the sheet first, then use the name as it is (a full path, or relative
+  to the working directory), then the DOS drives as now. The function does the same again with `/`
+  in place of `\` for sheets from Windows. Turn the order around there too.
+- Test: make two images with different volume labels and the same file name. Put one next to a CUE
+  sheet and start DOSBox-X in a folder with the other. `IMGMOUNT` the sheet: `VOL` has to show the
+  label of the first, also with `sub\name.bin` in the sheet. A full path, and a file that is only
+  in the working directory, have to work as before.
+
+**MSCDEX: audio sectors are returned as data** (6b52892bb, `src/dos/dos_mscdex.cpp`).
+- Why: INT 2Fh AX=1508h and READ LONG (80h) in cooked mode take 2048 bytes out of an audio sector
+  and report success. Microsoft's MSCDEX 2.23 with ATAPICD.SYS in MS-DOS 5.0 returns an error:
+  AL=15h with carry for 1508h, status 800Bh for READ LONG. Copy protections can depend on it.
+- How:
+  - Before a cooked read, look at the control field of each sector's track (bit 6 is set for
+    data). At the first audio sector, transfer the sectors in front of it and return the error.
+  - Do that only where a program reads sectors itself (1508h and READ LONG), not for the reads of
+    DOSBox-X's own ISO file system.
+  - Do it for images only. A physical drive returns the error by itself, and each question about
+    its tracks is a command to it.
+  - READ LONG has to look at the result of the read, see "READ LONG PREFETCH" above.
+  - `CDROM_Interface_Image::ReadSectors()` copies its whole buffer to the guest after an error,
+    with memory that was never set. Copy only the sectors that were read.
+- Test: `src/tools/mscdextest/cdbad.py` on `main-ai` has the results of Microsoft's MSCDEX. Its
+  lines with "audio" are for this. Those with a bad sector need the check of the EDC too, which
+  `master` does not have. Raw reads of audio have to work as before.
+
+**ATAPI CD-ROM: audio sectors are returned as data** (90c43cc19 and 540a75698, READ(10) and
+READ(12) in `src/hardware/ide.cpp`).
+- Why: the same as with MSCDEX, for guests with their own driver. With Linux as the guest, a file
+  read that ran from the data track into the audio track had wrong data and no error (seen on
+  `main-ai`, `master` has no check either).
+- How:
+  - If the first sector is audio, fail with sense 5/64h (illegal mode for this track). If it is
+    not on the disc, use 5/21h (address out of range) instead of 3/11h (unrecovered read error):
+    the MMC standard wants ILLEGAL REQUEST there.
+  - If a later sector is the first one that cannot be read, end the data block in front of it. The
+    next block then fails. So the guest gets the good sectors, as from a real drive.
+  - Put the address of the sector into the INFORMATION field: bytes 3 to 6 of the sense data,
+    highest byte first, and set bit 7 of byte 0.
+  - READ CD (BEh) can read audio, leave it as it is. Check images only, as above.
+- Test: `src/tools/atapitest/cdtrack.py` on `main-ai`, the lines `READ sector+number`. Also copy
+  files in Windows 98 from a disc with audio tracks, one of them at the very end of the data track:
+  Windows reads ahead and has to cope with the error.
+
+**Raw reads fail for images without whole sectors** (4c4d3eac1, 3618ec012 and 20baab0cf,
+`src/dos/dos_mscdex.cpp`, `src/dos/cdrom_image.cpp`, `src/hardware/ide.cpp`).
+- Why: a program can ask for whole sectors of 2352 bytes, with READ LONG in raw mode through MSCDEX
+  or with READ CD from the ATAPI drive. `CDROM_Interface_Image::ReadSector()` refuses that if the
+  image has fewer bytes a sector: ISO files, CUE sheets with 2048 or 2336. A real drive can always
+  do it.
+- How:
+  - With 2048 bytes a sector, make up the rest from the data (ECMA-130, 14 and annex A): sync,
+    header with the address in BCD (minute, second, frame, with the 150 sectors in front of sector 0)
+    and the mode, EDC and ECC. Mode 2 needs the sub-header twice too: 0, 0, 8, 0.
+  - With 2336 bytes a sector, only sync and header are missing. Take all the rest from the image:
+    the sectors of Video CDs are often of form 2, with 2324 bytes of data, and come out wrong if they
+    are made up from 2048 bytes.
+  - One function for MSCDEX and the drive is enough. Audio, and images with whole sectors, need no
+    change.
+- Test: `src/tools/mscdextest/cdraw.py` and `src/tools/atapitest/cdtrack.py` on `main-ai`. The first
+  one checks the ECC with its syndromes. Microsoft's MSCDEX returned the same bytes from the emulated
+  drive of `main-ai`.
+
+**MSCDEX: reads past the end of the disc** (c0ca959fc, `src/dos/dos_mscdex.cpp`).
+- Why: a cooked read (INT 2Fh AX=1508h, READ LONG) that starts on the disc and ends behind it
+  transfers the last sectors before the error. With Microsoft's MSCDEX nothing is transferred: the
+  drive refuses the whole command.
+- How: if the image has a lead-out in front of the last sector asked for, return the error at once.
+  Only for programs' own cooked reads of images: a raw read does transfer the sectors in front of
+  the end, with Microsoft's too.
+- Test: `src/tools/mscdextest/cdbad.py` on `main-ai`, the lines with "past the end".
+
+**CD images: no message if the end is missing** (8c7f03d57, `src/dos/cdrom_image.cpp`).
+- Why: an incomplete image (an interrupted copy or download) is mounted without a message. Files past
+  its end are then too short or give read errors, which looks like a bug of DOSBox-X.
+- How: when an image has been mounted, read sector 16 of the file system. If it is an ISO 9660
+  volume descriptor (type 1, `CD001`), compare the size of the volume (32 bits at offset 80, in
+  sectors) with the end of the data track, and write a line to the log if the track is shorter.
+  - Allow 150 sectors: many complete images do not have the padding at the end of the file system
+    (Windows 98).
+  - With several sessions, look at the file system of the last one. Its size can count from the
+    start of the disc or of the session: use the end of the track counted from the start of the
+    disc, so that a complete image never gets the message.
+  - It should stay a message. The files that are there can be used.
+- Test: `src/tools/atapitest/cdshort.py` on `main-ai`, or cut 151 sectors from the end of an ISO file
+  that was made without padding (`genisoimage -no-pad`). 150 sectors must give no message.
+
+**Floppy drives: a 720 KB disk makes a 720 KB drive** (5bee89cbb, `src/ints/bios_disk.cpp`).
+- Why: the drive type of INT 13h AH=08h and of the CMOS (register 10h) comes from the disk in the
+  drive, and is 3 (720 KB) for 640 and 720 KB disks. Windows keeps the type from its start. Windows
+  XP takes type 3 for a 1.2 MB drive, steps two tracks at a time and cannot read 720 KB disks past
+  the first track, also not those inserted later.
+- How:
+  - Use type 4 (1.44 MB) for the 640 and 720 KB entries of `DiskGeometryList`.
+  - In `updateFloppyDPT()`, put at least 18 as the last sector of the track for such a drive if the
+    sectors have 512 bytes. AH=08h returns this table in ES:DI, and Windows XP takes the sectors per
+    track of 1.44 MB disks from it: with type 4 and 9 sectors it reads garbage from them.
+  - Leave the sectors in CL as they are, those of the disk. A real drive would say 18 there too, but
+    then `FORMAT` of MS-DOS 5.0 does not format 720 KB disks any more, also not with `/F:720`.
+- Test: `src/tools/floppytype/floppytype.py` on `main-ai`, and `FORMAT` of a 720 KB disk in DOS.
+- Seen with Windows XP on `main-ai`. There its floppy driver needed other changes of the floppy
+  controller first (7bf0e77fe), so on `master` this alone may not be enough for Windows XP.
+
+**Floppy controller: Windows 98 overwrites the boot sector of the disk** (7bf0e77fe,
+`src/ints/bios_int13.cpp`, `src/hardware/floppy.cpp`, `src/dosbox.cpp`).
+- Seen on `master` (build of 04e7e2f35, 2026-12-29) with `enable=true` in `[fdc, primary]`: Windows 98
+  starts, and sector 0 of the disk in drive A: then has the interrupt vectors in it. After that
+  `dir a:` did not finish within four minutes. `int13fakev86io=true` makes no difference: the floppy
+  controller reads that setting but nothing uses it. With `enable=false`, the default, the disk is safe
+  and files can be copied from it.
+- Why: the 32-bit floppy driver (HSFLOP.PDR) has to find out which BIOS drive belongs to the
+  controller. It traps the digital output register (3F2h) and calls INT 13h AH=03h, a write, in
+  virtual 8086 mode. A BIOS turns the motor on first. The driver sees that port write, takes the drive
+  from its bits and leaves the BIOS call for good, so nothing is written. DOSBox-X does the disk access
+  without any port write, so the write is carried out.
+- How:
+  - For AH=02h to 05h on a floppy drive that is assigned to the controller, called in virtual 8086
+    mode, let guest code write the digital output register before the disk access: motor of the drive
+    on, DMA and interrupt enabled, not in reset, drive selected.
+  - It cannot be a nested call into the guest as for the hard disk (`int13fakev86io` of the IDE
+    controller), because the driver never returns to it. Continue the INT 13h at a second callback
+    instead: a few bytes of code that save AX and DX, do the OUT, restore them, and then call the
+    normal handler. Allocate that callback in a way that does not change the numbers of the others,
+    save states depend on them.
+  - Make `int13fakev86io` of `[fdc, primary]` do this, and turn it on by default: without it the disk
+    is damaged. With it off, `main-ai` overwrites the boot sector too.
+- Test: put a copy of a 1.44 MB image into A:, start Windows 98 and compare sector 0 with the original.
+  Only 8 bytes at offset 3 may differ: Windows writes an identification there.
+- Until this is fixed, a warning in the help text of `enable` would help.
+
+**Floppy controller: what the drivers of Windows need besides that** (7bf0e77fe,
+`src/hardware/floppy.cpp`, `src/ints/imagedisk_emptydrive.cpp`).
+- These were found on `main-ai`, where the controller had been rewritten before (timing, multi-track
+  transfers, data rates). `master` has the simpler one. By its code it has all of the points below, but
+  they were not tried there, and there may be more.
+- The sector number in the result of a read or write: `master` returns the first sector of the
+  command. By the data sheet (82077AA, table 5-6) it is the one after the last sector transferred, and
+  1 if that was the end of track sector of the command. Windows 2000/XP (FLPYDISK.SYS) always gives the
+  last sector it transfers as the end of track, and takes anything but 1 for an error.
+- Multi-track transfers (bit 7 of the command, a TODO in the code): after the last sector of side 0
+  go on with sector 1 of side 1. `master` starts again with sector 1 of the same side.
+- Failed commands: the interrupt code in ST0 (bits 7 and 6) has to be 01 (abnormal termination).
+  `master` returns 10, which means an invalid command.
+- Data rate: writes to 3F7h (and 3F4h) are ignored. Windows finds out what disk is in the drive by
+  trying the data rates, so a read at the wrong one has to fail: 500 kbit/s for 1.2 and 1.44 MB, 250 or
+  300 for 360 and 720 KB, 1000 for 2.88 MB disks. Exception: OS/2 1.0 reads 1.44 MB disks at
+  250 kbit/s. Allow that until the guest has read such a disk at 500 kbit/s that it selected itself
+  (not INT 13h).
+- No disk in the drive: a controller waits for index pulses, which do not come. Do not end the command,
+  so that the guest runs into its timeout and says that the drive is not ready.
+- An empty drive (`IMGMOUNT 0 empty`) has BIOS drive type 0, which means no drive. Windows 2000/XP then
+  has no drive A: until it is restarted. Return 4 (1.44 MB), as its geometry says.
+- Test: Windows XP Setup from the CD, Recovery Console (`R`): `dir a:` and `more` of a file near the end
+  of the disk, with 1.44 MB and 720 KB disks, also after a disk change. OS/2 1.0 still has to start.
+
+**Floppy parameter table: motor start time of 17 seconds** (c0aa48a7e, `updateFloppyDPT()` in
+`src/ints/bios_disk.cpp`).
+- Why: the table that INT 1Eh points to has the motor start time in its last byte, in units of 1/8
+  second. It is 08h (one second) if there is a disk image in the drive, but 88h (17 seconds) in the
+  table for an empty drive A:, probably a typing error. `master` does not wait for the motor in
+  INT 13h, so there it only matters to programs that read the table, for example to work with the
+  floppy controller themselves. On `main-ai`, which does wait, the first read of an image that was
+  mounted under DOS took 17 seconds.
+- How: write 08h in both cases.
+- Test: read the 11 bytes at the address in INT 1Eh without a floppy disk image: the last one has to
+  be 08h.
+- Only the code of master was compared, it was not tried there.
+
+**IMGSWAP and the disk swap hotkeys: wrong disk, reads outside of the list** (part of 1fa37b155,
+`src/ints/bios_disk.cpp`).
+- Why: four faults.
+  - `IMGSWAP A: 2` loads the previous disk, not disk 2: with three images it is disk 3. The same for
+    CD-ROM drives. `swapInDrive()` calls `CycleDisks(drive, true, position)`, but the third
+    parameter is `rev`, and the position is the fourth one.
+  - `swapInDrive()` also moves `swapPosition` if the drive is not the one that the floppy list
+    belongs to, for example for a CD. `IMGMOUNT` then shows a wrong swap slot, and the next change
+    skips a disk.
+  - `swapInPrevDisk()` (Host+Shift+O) without a list looks for the last disk with a loop that does
+    not stop at 0, and reads before the start of `diskSwap`. With a full list of 20 disks,
+    `swapInNextDisk()` and `swapInDrive()` read one entry after its end.
+  - An image that cannot be read leaves an empty entry in the list of `IMGMOUNT 0 a.img b.img
+    c.img`. Host+O goes back to the first disk there, so the images after it cannot be reached.
+- How: pass `false` for `rev` and the position as the fourth parameter. In `swapInDrive()`, change
+  `swapPosition` only if the drive is `swapInDisksSpecificDrive`. Compare the position with
+  `MAX_SWAPPABLE_DISKS` before the array is read, and return early if the list is empty. Do not
+  leave empty entries when the list is filled. `main-ai` went further and gave each floppy drive a
+  list of its own; that is not necessary for these fixes.
+- Test: three floppy images in A: and three CDs in D:, each with another file. `IMGSWAP A: 2` and
+  `IMGSWAP D: 2` have to load the second one, and `IMGSWAP D:` must not change the swap slot of
+  drive number 0 in the output of `IMGMOUNT`. Host+Shift+O without any image: no crash (a build with
+  AddressSanitizer shows the read). `IMGMOUNT 0 a.img bad.vhd c.img -fs none` where bad.vhd is not a
+  disk image: Host+O has to reach c.img.
+
+### 7. DOS, IPX, save states, debugger and build
+
+**DOS: date but no time for a file extended with an FCB** (f4c83497c, `DOS_FCBIncreaseSize()`).
+- Why and how: hours, minutes and seconds are calculated but not used. Pack them into the time, as
+  `DOS_FCBWrite()` does.
+
+**LOADFIX with an option overwrites memory of DOSBox-X** (b58200dc0, `LOADFIX::Run()` in
+`src/dos/dos_programs.cpp`).
+- Why: for the test for `-d` and `-f`, a function that converts a string to upper case gets the
+  address of a single character. It goes on until it finds a zero byte, and changes what is on the
+  stack after the character. `loadfix -4 program` is enough.
+- How: convert the one character only, and check that there is one after the dash.
+- Test: `loadfix -4 mem` in a build with `-fsanitize=address`.
+
+**PC-98: DATE and TIME have no effect** (cb58cb338, `DOS_SetSystemDate()`, `DOS_SetSystemTime()`).
+- Why: both have a TODO for PC-98. TIME /H also writes to the tick counter of the IBM PC, which is
+  something else on PC-98.
+- How: set the calendar with INT 1Ch AH=01h. It takes date and time together as 6 bytes in BCD at
+  ES:BX (year, month in the upper and day of the week in the lower half, day, hour, minute,
+  second), so read the other half first. `master` has no AH=01h in `INT1C_PC98_Handler()`, so add
+  it first (daa8c5ea7): keep the difference from the clock of the host, and use it in AH=00h.
+
+**CONFIG -set reads before the start of the text** (b58200dc0, `CONFIG::Run()` in
+`src/misc/programs.cpp`).
+- Why: without a space in the setting, the position of the space is "not found", the largest
+  number. The check for a comma before the space then reads two bytes before the text.
+- How: look for the comma only if there is a space, as the code for `-get` does.
+
+**PC-98: BOOT reports hard disks that do not exist** (e83eaf993, `src/dos/dos_programs.cpp`).
+- Why: bits 8 to 11 of the word at 055Ch are the hard disks. BOOT sets them for floppy drives, and
+  some games on boot disks then wait for a hard disk.
+- How: set only the bits for the 1MB (0-3) and the 640KB (4-7) drives.
+
+**IPX does not receive in PC-98 mode** (d56548df4, `src/hardware/ipx.cpp`).
+- Why: the event routines run from IRQ 11 with the vector (73h) and the interrupt controller ports
+  of the IBM PC. On PC-98 the ports and vectors differ, and IRQ 11 belongs to the floppy
+  controller.
+- How: use IRQ 14 (INT 16h) on PC-98, with the ports 08h and 00h for the end of interrupt, first
+  for the IRQ and then for the cascade (IRQ 7). The interval marker (function 8) must not read
+  0040:006C there; count from the emulated time at 18.2 Hz.
+
+**Save states: Windows crashes in a new session** (730fb4591, `src/cpu/cpu.cpp`).
+- Why: CR4, the three SYSENTER MSRs and the base of the time stamp counter are not saved, and
+  CR0.WP is not given to the paging code after loading. Windows XP stops with 7Fh.
+- How: save them in a new component that may be missing, so that old states still load. `master`
+  has no way yet to mark a component as optional; without one, old states would be refused. Call
+  `PAGING_SetWP()` after loading CR0.
+
+**Save states: memory of the Gravis Ultrasound** (15e87badc, `src/hardware/gus.cpp`).
+- Why: `myGUS` is saved as raw bytes, but the memory of the card is only a pointer in it. The
+  memory is not saved, and loading in another process sets the pointer to a wrong address.
+- How: keep the pointer and the size of the current session when the struct is loaded. Save the
+  memory as its own record at the end, with a tag and the size, so that states without it still
+  load.
+
+**Save states: crash with devices as open files** (d8f9e1743, `POD_Save_DOS_Files()` and
+`POD_Load_DOS_Files()`).
+- Why: the state says only that a file handle is a device, not which one. If nothing is open there
+  while loading, the code uses a null pointer, for example with a Windows 3.1 session loaded at
+  the DOS prompt. It also stops at the first device that is open where the state has a file. The
+  rest is then read from the wrong place.
+- How: save which device it is (NUL, CON, LPT1, PRN, AUX, EMMXXXX0) and open it again while
+  loading. Skip the entry with a warning in states that do not tell. Do not leave the loop at a
+  device.
+
+**Save states: crash if the image of a drive is gone** (1f6edc5f8, `POD_Load_DOS_Files()` in
+`src/dos/dos_files.cpp`).
+- Why: a state has the data of `DOS_Drive::SaveState()` for each drive. If a CD-ROM or floppy image
+  cannot be mounted again, because the file was moved or renamed, `LoadState()` is not called, and
+  its data stays in the stream. The other drives, the open files and the disk images are then read
+  from the wrong place, and DOSBox-X crashes.
+- How: if there is no drive after the attempt to mount it, read as many bytes as `SaveState()`
+  wrote (`nocachedir`, `readonly`, `curdir` and `info`) and throw them away. Best do that in a
+  static function next to `DOS_Drive::LoadState()`, so that both are changed together. Use `read()`
+  and not `ignore()`: the stream of a save state has only `xsgetn()`, so `ignore()` skips nothing.
+  A CD image that is missing is not in the log at all now: write a message with the drive letter
+  and the file name. The format of the states does not change.
+- Test: mount a CD image as D: and a folder as E:, run a program that reads a file of E: all the
+  time, save a state, rename the image, and load the state in a new DOSBox-X. On `main-ai`:
+  `src/tools/savestatetest/drivegone.py`.
+- Only the code of master was compared, the crash was not tried there.
+
+**Save states: the S3 ViRGE loses the rest of an image** (cdb646df6, `POD_Load_VGA_XGA()` in
+`src/hardware/vga_xga.cpp`).
+- Why: `xga.virge.imgxferport` and `imgxferportfunc` say where the data of an image transfer goes.
+  They are host pointers, so loading a state rightly drops the saved values, but sets them to NULL.
+  If the state was saved during a transfer, the rest of the image is ignored, and that part of the
+  screen stays wrong until the program draws it again.
+- How: a saved `imgxferport` that is not NULL says that a transfer was active. If so, and
+  `bitbltstate.src_xrem` is not 0 (`XGA_ViRGE_BitBlt_xferport()` has an assert for that), set the
+  pointers to `xga.virge.bitblt` and `XGA_ViRGE_BitBlt_xferport` of this session, otherwise to NULL.
+  The rest of the transfer is in the state already, the format does not change.
+- Test: send an image slowly with a BitBlt command that has bit 7 set, save and load a state in the
+  middle, and compare the video memory. On `main-ai`: `src/tools/savestatetest/virgexfer.py`.
+- Only the code of master was compared, it was not tried there.
+
+**Debugger: DOSBox-X hangs on exit** (9d707a392, `src/debug/debug.cpp`, `src/shell/shell.cpp`).
+- Why: on exit the shell closes its files. For a file that was written to, that reads the date
+  with INT 21h. If the machine is stopped in the debugger, the call never returns.
+- How: during the cleanup let the machine run in the normal loop, and ignore breakpoints and the
+  debugger key. If DOSBox-X only restarts, put the state of the debugger back afterwards.
+
+**32-bit x86 Linux builds are slow** (016cff246, `configure.ac`).
+- Why: many compilers make position independent executables by default. 32-bit x86 has no
+  addressing relative to EIP, and the Doom timedemo took 70% more CPU time with
+  `core=dynamic_rec`.
+- How: for this target add `-fno-pie` for the compiler and `-no-pie` for the linker, if a test
+  program links with them. Do not do it if the user's flags ask for PIE. Offer `--enable-pie`.
+
+**BOOT: the guest starts with IOPL 3 and NT set** (28a7c0906, `src/gui/sdlmain.cpp`).
+- Why: when a program ends, `DOS_Terminate()` returns with the flags 7202h, on purpose (Strike
+  Commander). BOOT sets the registers for the guest, but not the flags, so they stay if a program
+  has run before, such as the start banner. A real BIOS boots with IOPL 0 and NT clear; the list
+  of registers of a real PC-98 in `src/dos/dos_programs.cpp` has FL: 0246. Illusion City (PC-98)
+  crashes: its disk cache takes flags that an INT 21h has left in its memory for an entry of a
+  table, and overwrites its own code.
+- How: where the guest is started ("DOS kernel shutdown, booting a guest OS"), first evaluate the
+  lazy flags, then clear IOPL, NT, TF and DF and set IF.
+- Test: boot disk 1 of Illusion City with the start banner on. It has to reach the question about
+  the mouse. Without the fix it stops after "Mouse driver installed", and the log has "Illegal
+  Unhandled Interrupt Called 5". Until then, `startbanner=false` avoids the crash.
+
+**BOOT: memory is not cleared, and `-zeromem` crashes** (9613f1eb5, `src/gui/sdlmain.cpp`,
+`src/dos/dos_programs.cpp`).
+- Why: the power-on test of a real BIOS clears the memory. BOOT leaves what the DOS kernel and the
+  shell had there. The disk cache of Illusion City (PC-98) expects zeros in its table of cached
+  sectors, finds false entries for drive 2 and returns wrong data. The game then says "this medium
+  cannot be handled". `BOOT -zeromem` is no way out: it clears the memory while the DOS kernel is
+  still running, and the shutdown of the kernel ends DOSBox-X with "Corrupt MCB chain".
+- How: clear the memory where the guest is started, after the shutdown of the DOS kernel and before
+  the boot sector is copied into memory. Only do it if there is a boot sector to copy. Start at 501h
+  (PC-98: 600h), and end at the memory size of the BIOS (40:13h), at most A0000h, so that the
+  Extended BIOS Data Area stays. Report the range to `MEM_CodeWritten()` if the branch has it.
+  Remove the clearing from BOOT itself, but keep accepting `-zeromem`.
+- Test: Illusion City with disk 1 in drive 1 and disk 2 in drive 2, third entry of the main menu
+  ("from the starting point"). The story has to begin. This also needs the previous entry (IOPL and
+  NT). Boot any floppy image with `-zeromem`: no crash. Boot hard disk images and CDs as before.
+
+**EXEC: EXEPACK overlays must not be unpacked** (23a239063, `src/dos/dos_execute.cpp`, issue #6989).
+- Why: since 7fefba717 `DOS_Execute()` unpacks EXEPACK files in normal builds. It also does that
+  for an overlay (INT 21h AX=4B03h). There the caller takes the entry point from the EXE header,
+  which is the EXEPACK code, and that is gone. Test Drive (1987) hangs at the choice of the graphics
+  card. The size of the memory block is also unknown for an overlay (FFFFh), so the limit check
+  does not work.
+- How: for an overlay, treat `exepack=unpack` as `a20off` if the load address is below 64 KB, else
+  as `none`. The EXEPACK code needs the A20 gate off there ("Packed file is corrupt").
+- Test: start TDH.EXE and press 2. The game has to start at the first key press, and the menu must
+  not come back. Until then, `exepack=a20off` in the [dos] section avoids the hang.
+
+**IDE: two drives with the same serial number, `-ide` ignored** (75cb7fe09, `src/hardware/ide.cpp`,
+`src/dos/dos_programs.cpp`).
+- Why: all IDE hard disks report the serial number "8086", all CD-ROM drives "123456789". Windows
+  2000 tells drives of the same model apart by it only: the second hard disk and the second CD-ROM
+  drive get no driver and no drive letter. Also, IMGMOUNT with a drive number ignores `-ide`:
+  `imgmount 3 disk.img -t hdd -fs none -ide 2m` attaches the disk as primary slave, and a CD-ROM
+  drive mounted there later is missing.
+- How: add the place (channel, master or slave) to the serial number. Leave it as it is for a hard
+  disk as primary master and a CD-ROM drive as secondary master, or installed guests see new drives
+  there. In IMGMOUNT, let the drive number decide the place only if `-ide` is not given or is
+  `auto`.
+- Test: Windows 2000 with two hard disks and two CD-ROM drives has to show all four. IMGMOUNT
+  prints the place of each drive to the log: it has to be the one after `-ide`.
+
+**GitHub builds: no Windows installers, "Install libslirp" fails** (475177b7d,
+`.github/workflows/mingw64.yml`, `.github/workflows/windows-installers.yml`).
+- Why: both MinGW64 jobs build libslirp from the current recipe of MSYS2. The recipe downloads
+  `libslirp-v4.9.9.tar.bz2` from gitlab.freedesktop.org and checks its SHA-256. Since the evening
+  (UTC) of 2026-12-31 the server compresses this archive with bzip2; before, it was gzip in spite
+  of the name. The files inside are the same and match the tag `v4.9.9`, but the checksum does
+  not, and `makepkg` stops. Without this job the installer job is skipped.
+- How: in the step "Install libslirp" of both files, do not clone `MINGW-packages`. Download the
+  source package `mingw-w64-libslirp-4.9.9-1.src.tar.zst` from the folder `mingw/sources` of
+  repo.msys2.org instead, and unpack it with `bsdtar`. It contains the folder
+  `mingw-w64-libslirp` with the same recipe and the original archive, which `makepkg` then uses
+  without a download. The rest of the step stays as it is. Check the SHA-256 of the package
+  before unpacking: `e4a23ee529c01318c769085f5a440f9ea436c629459f15bca8cfec06f9a03fb9`. Do not
+  turn off the checks of `makepkg`. `mingw64.yml` has CRLF line ends.
+- Not needed any more when MSYS2 has corrected the checksum or has a newer libslirp.
+- Test: "Install libslirp" has to pass in both workflows, and the job "Build_Windows_Installer"
+  has to run.
+
+### 8. Fixes without an AI line in the commit
+
+These commits are not marked as AI-written, and `master` does not have them. They may not need a
+new implementation; that is for the maintainers to judge. The first five are fixes for GitHub
+issues that were committed to `main-ai` by the maintainer.
+
+| Commit | Author | What it fixes |
+|---|---|---|
+| 2e8be4f27 | Jonathan Campbell | IDIV of the most negative number by -1 crashed DOSBox-X (#6793) |
+| 86ed71cc1 | Jonathan Campbell | Dynamic cores: memory leak at each reset of the code cache (#6794) |
+| 7780b7abd | Jonathan Campbell | A write to the second copy of the BIOS ROM ended DOSBox-X (#6795) |
+| 55a4b223e | Jonathan Campbell | Page faults with 4 MB pages: missing access check, exit (#6796) |
+| 319ca4cf2 | Jonathan Campbell | dynamic_rec: MOV to CS and to segment registers 6 and 7 (#6797) |
+| bc655f23e | Matt D. | dynamic_x86: POP changed its register before a page fault |
+| 4458a606d | Marcos Hernandez | dynamic_x86: larger memory leak at a reset of the code cache |
+| 0881fe50a, 48145d7d0, 35243210c | Marcos Hernandez | Dynamic cores: exit with "CacheBlock overrun", table overflow |
+| a77aff740, 396ed8482 | Marcos Hernandez | dynamic_rec on 32-bit ARM: does not compile, wrong jump |
+| ca6d6dc54, 22e20a6ee, 61ec981e0 | Marcos Hernandez | CD audio: volume four times too high, swapped channels, buffer overflow |
+| 91852c22d, a2e77dc66, e1b33a695 | Marcos Hernandez | Buffer overflows with long file names and long mount paths |
+| af477daba, 1513056dd, 5b7f7784c | Marcos Hernandez | Buffer overflows in the folder check and in ATTRIB |
+| 91d917431 | Marcos Hernandez | FAT drives: file name copied without its end |
+| 2aee89f5b | Marcos Hernandez | DOS: endless loop after a division by zero in a program |
+| fb48f1bce, 23cb35680, 68e057956 | Marcos Hernandez | Debugger: memory breakpoints with wrong or missing values |
+| f16f945e6 | Matt D. | DOS: directory searches kept their copy of the folder |
+| 7fa905f0b | Ted Bullock | Interrupts were blocked while an NMI is handled |
+
+`37d2b3662` (S3 graphics engine, issue #5869) has no AI line, but its text says that ChatGPT
+suggested the changes. It is not listed for that reason.

@@ -589,7 +589,7 @@ static uint8_t EMM_MapPage(Bitu phys_page,uint16_t handle,uint16_t log_page) {
 			PAGING_MapPage(EMM_PAGEFRAME4K+phys_page*4u+i,EMM_PAGEFRAME4K+phys_page*4u+i);
 			EMM_SetPTE(EMM_PAGEFRAME4K+phys_page*4u+i,EMM_PAGEFRAME4K+phys_page*4u+i);
 		}
-		PAGING_GuestPageTablesChanged();
+		PAGING_ClearTLB();
 		return EMM_NO_ERROR;
 	}
 	/* Check for valid handle */
@@ -606,7 +606,7 @@ static uint8_t EMM_MapPage(Bitu phys_page,uint16_t handle,uint16_t log_page) {
 			EMM_SetPTE(EMM_PAGEFRAME4K+(unsigned int)phys_page*4u+i,(Bitu)memh);
 			memh=MEM_NextHandle(memh);
 		}
-		PAGING_GuestPageTablesChanged();
+		PAGING_ClearTLB();
 		return EMM_NO_ERROR;
 	} else  {
 		/* Illegal logical page it is */
@@ -652,7 +652,7 @@ static uint8_t EMM_MapSegment(Bitu segment,uint16_t handle,uint16_t log_page) {
 				PAGING_MapPage(segment*16u/4096u+i,segment*16u/4096u+i);
 				EMM_SetPTE(segment*16u/4096u+i,segment*16u/4096u+i);
 			}
-			PAGING_GuestPageTablesChanged();
+			PAGING_ClearTLB();
 			return EMM_NO_ERROR;
 		}
 		/* Check for valid handle */
@@ -674,7 +674,7 @@ static uint8_t EMM_MapSegment(Bitu segment,uint16_t handle,uint16_t log_page) {
 				EMM_SetPTE(segment*16u/4096u+i,(Bitu)memh);
 				memh=MEM_NextHandle(memh);
 			}
-			PAGING_GuestPageTablesChanged();
+			PAGING_ClearTLB();
 			return EMM_NO_ERROR;
 		} else  {
 			/* Illegal logical page it is */
@@ -1407,7 +1407,8 @@ static Bitu INT67_Handler(void) {
 				CPU_LGDT(new_gdt_limit, new_gdt_base);
 				CPU_LIDT(new_idt_limit, new_idt_base);
 				if (CPU_LLDT(new_ldt)) LOG_MSG("VCPI:Could not load LDT with %x",new_ldt);
-				if (CPU_LTR(new_tr)) LOG_MSG("VCPI:Could not load TR with %x",new_tr);
+				if ((new_tr&0xfffc)==0) CPU_ClearTR();
+				else if (CPU_LTR(new_tr)) LOG_MSG("VCPI:Could not load TR with %x",new_tr);
 
 				CPU_SetSegGeneral(ds,0);
 				CPU_SetSegGeneral(es,0);
@@ -1566,7 +1567,7 @@ static Bitu WinVM86Ctl() {
 				CPU_SetSegGeneral(es,SegValue(es));
 				CPU_SetSegGeneral(ss,SegValue(ss));
 				CPU_TSS_ForceBusy(false);//HACK
-				CPU_LTR(0);
+				CPU_ClearTR();
 				CPU_LLDT(0);
 				CPU_SET_CRX(0, 0);
 				CPU_SET_CRX(3, 0);
@@ -1872,6 +1873,7 @@ static void VCPI_SetupServerBlock(Bitu callback) {
 	phys_writed(b + VCPI_SB_IDTR + 2,(uint32_t)vcpi.private_area + 0x2000u);
 	phys_writew(b + VCPI_SB_LDTR,0x08);
 	phys_writew(b + VCPI_SB_TR,0x10);
+	MEM_CodeWritten(b,VCPI_SB_SIZE);
 	vcpi.server_block = b;
 }
 #endif

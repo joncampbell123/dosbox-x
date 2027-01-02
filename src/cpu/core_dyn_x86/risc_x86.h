@@ -310,6 +310,18 @@ static void gen_load_host(void * data,DynReg * dr1,Bitu size) {
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
+static void gen_dop_word_imm(DualOps op,bool dword,DynReg * dr1,Bits imm);
+/* the arithmetic flags of the guest from data (reg_flags after a call that sets them there), tmp is released */
+static void gen_setflags_host(void * data,DynReg * tmp) {
+	gen_protectflags();
+	gen_load_host(data,tmp,4);
+	gen_dop_word_imm(DOP_AND,true,tmp,FMASK_TEST);
+	cache_addb(0x89);			//MOV [ESP],tmp
+	cache_addb(0x04+(FindDynReg(tmp)->index<<3));
+	cache_addb(0x24);
+	gen_releasereg(tmp);
+}
+
 static void gen_mov_host(void * data,DynReg * dr1,Bitu size,Bitu di1=0) {
 	GenReg * gr1=FindDynReg(dr1,(size==4));
 	switch (size) {
@@ -648,6 +660,24 @@ static void gen_imul_word(bool dword,DynReg * dr1,DynReg * dr2) {
 	}
 }
 
+/* CMOVcc: dr1=dr2 if the condition holds. The guest flags must be active (gen_needflags).
+ * With a jump, because the host CPU may be older than the Pentium Pro */
+static void gen_cmov_word(BranchTypes type,bool dword,DynReg * dr1,DynReg * dr2) {
+	GenReg * gr1=FindDynReg(dr1);GenReg * gr2=FindDynReg(dr2);
+	cache_addb((uint8_t)(0x70+((unsigned int)type^1u)));	// jncc over the mov
+	cache_addb(dword?2:3);
+	if (!dword) cache_addb(0x66);
+	cache_addw((uint16_t)(0x8b|(0xc0+(gr1->index<<3)+gr2->index)<<8));	// mov gr1,gr2
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
+/* BSWAP. Changes no flags */
+static void gen_bswap(DynReg * dr1) {
+	GenReg * gr1=FindDynReg(dr1);
+	cache_addw((uint16_t)(0xc80f+(gr1->index<<8)));
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
 static void gen_imul_word_imm(bool dword,DynReg * dr1,DynReg * dr2,Bits imm) {
 	GenReg * gr1=FindDynReg(dr1);GenReg * gr2=FindDynReg(dr2);
 	if (!dword) cache_addb(0x66);
@@ -710,6 +740,25 @@ static void gen_shift_word_imm(Bitu op,bool dword,DynReg * dr1,uint8_t imm) {
 		cache_addw(0xc0c1+((uint16_t)op << 11) + (gr1->index<<8));
 		cache_addb(imm);
 	}
+}
+
+/* BT, BTS, BTR, BTC (op 0-3) of dr1, the bit number in dr2 or imm */
+static void gen_bit_test(unsigned int op,bool dword,DynReg * dr1,DynReg * dr2) {
+	GenReg * gr2=FindDynReg(dr2);
+	GenReg * gr1=FindDynReg(dr1);
+	if (!dword) cache_addb(0x66);
+	cache_addw((uint16_t)(0xa30f+(op<<11)));
+	cache_addb((uint8_t)(0xc0+gr1->index+(gr2->index<<3)));
+	if (op) dr1->flags|=DYNFLG_CHANGED;
+}
+
+static void gen_bit_test_imm(unsigned int op,bool dword,DynReg * dr1,uint8_t imm) {
+	GenReg * gr1=FindDynReg(dr1);
+	if (!dword) cache_addb(0x66);
+	cache_addw(0xba0f);
+	cache_addb((uint8_t)(0xe0+(op<<3)+gr1->index));
+	cache_addb(imm);
+	if (op) dr1->flags|=DYNFLG_CHANGED;
 }
 
 static void gen_cbw(bool dword,DynReg * dyn_ax) {
@@ -1126,6 +1175,55 @@ static void gen_dispatch_clear(void) { }
 static void gen_dispatch_init(void) { }
 static void gen_dispatch_return(void) { gen_return(BR_Normal); }
 static void gen_dispatch_return_fast(void) { gen_return_fast(BR_Normal); }
+
+static void gen_jmp_x(uint8_t * xto) {
+	cache_addb(0xe9);			//JMP rel32
+	cache_addd((uint32_t)(xto-((uint8_t*)cache_rwtox(cache.pos)+4)));
+}
+
+/* see risc_x64.h. ECX: what the TLB has for the page of CS:EIP, or for the one after it */
+static void gen_load_code_tlb(bool next_page) {
+	cache_addw(0x0d8b);			//MOV ECX,[CS base]
+	cache_addd((uintptr_t)&Segs.phys[cs]);
+	cache_addw(0x0d03);			//ADD ECX,[EIP]
+	cache_addd((uintptr_t)&reg_eip);
+	cache_addw(0xe9c1);			//SHR ECX,12
+	cache_addb(12);
+	cache_addb(0x8b);			//MOV ECX,[ECX*4+readhandler]
+	cache_addw(0x8d0c);
+	cache_addd((uintptr_t)&paging.tlb.readhandler[next_page ? 1 : 0]);
+}
+
+static uint8_t * dyn_link_check_stub[2] = {nullptr,nullptr};
+static void gen_jmp_link_checked(CacheBlock * block,Bitu index) {
+	cache_addb(0xa1);			//MOV EAX,[link.to]
+	cache_addd((uintptr_t)&block->link[index].to);
+	gen_jmp_x(dyn_link_check_stub[index]);
+}
+
+static void gen_link_check_init(Bitu index) {
+	dyn_link_check_stub[index] = (uint8_t*)cache_rwtox(cache.pos);
+	x86gen.flagsactive = false;
+	gen_load_code_tlb(false);
+	cache_addw(0x883b);			//CMP ECX,[EAX+page.handler]
+	cache_addd((uint32_t)offsetof(CacheBlock,page.handler));
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	cache_addw(0xa0ff);			//JMP [EAX+cache.xstart]
+	cache_addd((uint32_t)offsetof(CacheBlock,cache.xstart));
+	gen_fill_branch(miss);
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+static void gen_crosspage_entry(CacheBlock * block,CodePageHandler * next_page) {
+	gen_load_code_tlb(true);
+	cache_addw(0xf981);			//CMP ECX,next_page
+	cache_addd((uintptr_t)next_page);
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	gen_jmp_x((uint8_t*)cache_rwtox(block->cache.start));
+	gen_fill_branch(miss);
+	gen_save_host_direct(&cache.block.running,(uintptr_t)block);
+	gen_return(BR_CrossPage);
+}
 
 static void gen_init(void) {
 	x86gen.regs[X86_REG_EAX]=new GenReg(0);

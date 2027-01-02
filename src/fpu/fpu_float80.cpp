@@ -243,7 +243,8 @@ IEEEConversionResult convertToIEEE(const FPU_Reg_80& val, const IEEEFormat& form
     // x87 detects tininess before rounding, so an inexact value in the
     // subnormal range raises underflow even when rounding produces the
     // minimum normal value.
-    if (conversion.exceptions & FPU_EX_PRECISION)
+    // If underflow is not masked, also an exact one raises it.
+    if ((conversion.exceptions & FPU_EX_PRECISION) || !(fpu.cw.reg & FPU_EX_UNDERFLOW))
         conversion.exceptions |= FPU_EX_UNDERFLOW;
     if (fraction == (1ULL << format.fraction_bits)) {
         set_result(1, 0);
@@ -317,14 +318,12 @@ IntegerConversionResult convertToInteger(const FPU_Reg_80& val,
     }
 
     if (exponent > static_cast<int>(target_bits) ||
-        (exponent == static_cast<int>(target_bits) &&
-         (significand != extended_integer_bit || !sign))) {
+        (exponent == static_cast<int>(target_bits) && !sign)) {
         return invalid();
     }
 
-    const auto shift = exponent < static_cast<int>(target_bits)
-                               ? static_cast<unsigned int>(63 - exponent)
-                               : 0U;
+    // -32768.5 can still be rounded to -32768: that is seen below
+    const auto shift = static_cast<unsigned int>(63 - exponent);
     auto magnitude = shift < 64 ? significand >> shift : 0;
     bool inexact = false;
     bool round_up = false;

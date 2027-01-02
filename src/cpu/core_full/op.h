@@ -24,6 +24,13 @@ switch (inst.code.op) {
 		inst_op1_d=lf_resd=lf_var1d + lf_var2d;
 		lflags.type=inst.code.op;
 		break;
+	case O_XADDb:	case O_XADDw:	case O_XADDd:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+		lf_var1d=inst_op1_d;
+		lf_var2d=inst_op2_d;
+		inst_op1_d=lf_resd=lf_var1d + lf_var2d;
+		lflags.type=(inst.code.op==O_XADDb) ? t_ADDb : (inst.code.op==O_XADDw) ? t_ADDw : t_ADDd;
+		break;
 	case t_CMPb:	case t_CMPw:	case t_CMPd:
 	case t_SUBb:	case t_SUBw:	case t_SUBd:
 		lf_var1d=inst_op1_d;
@@ -441,19 +448,23 @@ switch (inst.code.op) {
 	case O_GRP7d:
 		switch (inst.rm_index) {
 		case 0:		/* SGDT */
+			if (inst.rm>=0xc0) goto illegalopcode;
 			SaveMw(inst.rm_eaa,(uint16_t)CPU_SGDT_limit());
 			SaveMd(inst.rm_eaa+2,(uint32_t)CPU_SGDT_base());
 			goto nextopcode;
 		case 1:		/* SIDT */
+			if (inst.rm>=0xc0) goto illegalopcode;
 			SaveMw(inst.rm_eaa,(uint16_t)CPU_SIDT_limit());
 			SaveMd(inst.rm_eaa+2,(uint32_t)CPU_SIDT_base());
 			goto nextopcode;
 		case 2:		/* LGDT */
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+			if (inst.rm>=0xc0) goto illegalopcode;
 			CPU_LGDT(LoadMw(inst.rm_eaa),LoadMd(inst.rm_eaa+2)&((inst.code.op == O_GRP7w) ? 0xFFFFFF : 0xFFFFFFFF));
 			goto nextopcode;
 		case 3:		/* LIDT */
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+			if (inst.rm>=0xc0) goto illegalopcode;
 			CPU_LIDT(LoadMw(inst.rm_eaa),LoadMd(inst.rm_eaa+2)&((inst.code.op == O_GRP7w) ? 0xFFFFFF : 0xFFFFFFFF));
 			goto nextopcode;
 		case 4:		/* SMSW */
@@ -463,7 +474,16 @@ switch (inst.code.op) {
 			FillFlags();
 			if (CPU_LMSW(inst_op1_w)) RunException();
 			goto nextopcode;
-		case 7:		/* INVLPG */
+		case 7:		/* INVLPG, RDTSCP */
+			if (inst.rm==0xf9 && CPU_HasSSE4()) {
+				if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
+				const int64_t tsc=CPU_RDTSC();
+				reg_edx=(uint32_t)(tsc>>32);
+				reg_eax=(uint32_t)(tsc&0xffffffff);
+				reg_ecx=CPU_TSC_AUX();
+				goto nextopcode;
+			}
+			if (inst.rm>=0xc0 || CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 			FillFlags();
 			PAGING_ClearTLB();
@@ -509,12 +529,14 @@ switch (inst.code.op) {
 		{
 			Bitu new_sel=inst_op1_d;
 			CPU_ARPL(new_sel,inst_op2_d);
+			if (!GETFLAG(ZF)) goto nextopcode;	/* no write if it does not change */
 			inst_op1_d=(uint32_t)new_sel;
 		}
 		break;
 	case O_BSFw:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_w,16,false);	/* the Pentium's undefined flags */
 			if (!inst_op1_w) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -532,6 +554,7 @@ switch (inst.code.op) {
 	case O_BSFd:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_d,32,false);	/* the Pentium's undefined flags */
 			if (!inst_op1_d) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -549,6 +572,7 @@ switch (inst.code.op) {
 	case O_BSRw:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_w,16,true);	/* the Pentium's undefined flags */
 			if (!inst_op1_w) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -566,6 +590,7 @@ switch (inst.code.op) {
 	case O_BSRd:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_d,32,true);	/* the Pentium's undefined flags */
 			if (!inst_op1_d) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -582,40 +607,40 @@ switch (inst.code.op) {
 		break;
 	case O_BTw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		break;
 	case O_BTSw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		inst_op1_d|=(1u << (inst_op2_d & 15u));
 		break;
 	case O_BTCw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		inst_op1_d^=(1u << (inst_op2_d & 15u));
 		break;
 	case O_BTRw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		inst_op1_d&=~(1u << (inst_op2_d & 15u));
 		break;
 	case O_BTd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		break;
 	case O_BTSd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		inst_op1_d|=(1u << (inst_op2_d & 31u));
 		break;
 	case O_BTCd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		inst_op1_d^=(1u << (inst_op2_d & 31u));
 		break;
 	case O_BTRd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		inst_op1_d&=~(1u << (inst_op2_d & 31u));
 		break;
 	case O_BSWAPw:
@@ -626,24 +651,39 @@ switch (inst.code.op) {
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
 		BSWAPD(inst_op1_d);
 		break;
-	case O_CMPXCHG:
-		if (CPU_ArchitectureType<CPU_ARCHTYPE_486NEW) goto illegalopcode;
-		{
-			/* the flags are those of CMP EAX,dest (all arithmetic flags, not just ZF) */
-			const uint32_t dest=inst_op1_d;
-			if (dest==reg_eax) {
-				inst_op1_d=reg_32(inst.rm_index);
-				if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
-			} else {
-				if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
-			}
-			lf_var1d=reg_eax;lf_var2d=dest;lf_resd=lf_var1d-lf_var2d;lflags.type=t_CMPd;
-			if (dest!=reg_eax) reg_eax=dest;
-		}
+	case O_CMPXCHG8B:	/* 0F C7 /1, memory only */
+		if (!enable_cmpxchg8b || CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegalopcode;
+		if (inst.rm_index != 1 || inst.rm >= 0xc0) goto illegalopcode;
+		Core_SegLimitCheck(inst.rm_seg,inst.rm_eaa,8u,true);
+		CPU_CMPXCHG8B(inst.rm_eaa);
 		break;
+	/* CMPXCHG: the flags are those of CMP accumulator,dest (all arithmetic flags, not just ZF). The
+	 * destination is written in any case, and first: a page fault restarts the instruction. */
+#define FULL_CMPXCHG(sz,bits,acc,save,arch)										\
+		if (CPU_ArchitectureType<arch) goto illegalopcode;							\
+		{																			\
+			const uint##bits##_t dest=inst_op1_##sz;								\
+			const uint##bits##_t val=(dest==acc) ? reg_##bits(inst.rm_index) : dest;	\
+			if (inst.rm<0xc0) save(inst.rm_eaa,val);								\
+			lf_var1##sz=acc;lf_var2##sz=dest;										\
+			lf_res##sz=(uint##bits##_t)(lf_var1##sz-lf_var2##sz);lflags.type=t_CMP##sz;	\
+			if (dest!=acc) acc=dest;												\
+			else if (inst.rm>=0xc0) reg_##bits(inst.rm_eai)=val;					\
+		}																			\
+		goto nextopcode
+	case O_CMPXCHGb:
+		FULL_CMPXCHG(b,8,reg_al,SaveMb,CPU_ARCHTYPE_486OLD);
+	case O_CMPXCHGw:
+		FULL_CMPXCHG(w,16,reg_ax,SaveMw,CPU_ARCHTYPE_486OLD);
+	case O_CMPXCHGd:
+		FULL_CMPXCHG(d,32,reg_eax,SaveMd,CPU_ARCHTYPE_486NEW);
+#undef FULL_CMPXCHG
 	case O_FPU:
 #if C_FPU
+		if (!enable_fpu) goto nextopcode;	/* no coprocessor: nothing answers */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(inst.code.save,inst.rm)) goto illegalopcode;
+		if (FPU_Waits(inst.code.save,inst.rm) && FPU_NumericException()) RunException();
+		if (inst.rm<0xc0) Core_FPUSegLimitCheck(inst.rm_seg,inst.code.save,(uint8_t)inst.rm,inst.rm_eaa,inst.code.extra!=0);
 		switch (((inst.rm>=0xc0) << 3) | inst.code.save) {
 		case 0x00:	FPU_ESC0_EA(inst.rm,inst.rm_eaa);break;
 		case 0x01:	FPU_ESC1_EA(inst.rm,inst.rm_eaa,inst.code.extra);break;
@@ -663,10 +703,9 @@ switch (inst.code.op) {
 		case 0x0e:	FPU_ESC6_Normal(inst.rm);break;
 		case 0x0f:	FPU_ESC7_Normal(inst.rm);break;
 		}
-		if (FPU_UnmaskedExceptionPending()) {
-			FPU_RecordExceptionContext(inst.code.save, inst.rm,
-			                           inst.rm < 0xc0, inst.rm_eaa);
-			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);
+		if (FPU_UpdatesPointers(inst.code.save, inst.rm)) {
+			FPU_RecordInstruction(inst.code.save, inst.rm);
+			if (inst.rm < 0xc0) FPU_RecordOperand((SegNames)inst.rm_seg, inst.rm_eaa);
 		}
 		goto nextopcode;
 #else

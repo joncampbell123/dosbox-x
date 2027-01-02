@@ -275,19 +275,14 @@ int	createFloppyDrives( const unsigned int tDriveLetter,const std::vector< std::
 
 		if( dos_kernel_disabled ) {	
 			if( 0 ==index ) {
+				DiskSwap_Clear( (int)tDriveLetter );
 				if( imageDiskList[ tDriveLetter ]  )
 					imageDiskList[ tDriveLetter ]->Release();
 				imageDiskList[ tDriveLetter ]= newDrive->loadedDisk;
 				imageDiskList[ tDriveLetter ]->Addref();
 				imageDiskChange[ tDriveLetter ]= true;
-			} else {
-
-				if( diskSwap[ index-1 ] ) {
-					diskSwap[ index-1 ]->Release();
-				}
-				diskSwap[ index-1 ]= newDrive->loadedDisk;
-				diskSwap[ index-1 ]->Addref();
 			}
+			if( tPaths.size() >1 ) DiskSwap_Add( (int)tDriveLetter,newDrive->loadedDisk );
 			index++;
 		}
 		else {

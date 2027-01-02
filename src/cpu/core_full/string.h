@@ -17,6 +17,18 @@
  */
 
 {
+	/* the I/O permission is checked before anything else, also if the count is 0 */
+	{
+		Bitu io_size=0;
+		switch (inst.code.op) {
+			case R_INSB: case R_OUTSB: io_size=1; break;
+			case R_INSW: case R_OUTSW: io_size=2; break;
+			case R_INSD: case R_OUTSD: io_size=4; break;
+			default: break;
+		}
+		if (io_size!=0 && CPU_IO_Exception(reg_dx,io_size)) RunException();
+	}
+
 	extern int cpu_rep_max;
 	static PhysPt  si_base,di_base;
 	static uint8_t si_seg;

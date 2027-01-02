@@ -41,6 +41,9 @@
 #include "cross.h"
 #include "regs.h"
 #include "ide.h"
+#include "scsi.h"
+#include "ahci.h"
+#include "usb.h"
 #include "cpu.h"
 #include "callback.h"
 #include "cdrom.h"
@@ -132,6 +135,7 @@ inline bool CodePageHostToGuestUTF16(char *d/*CROSS_LEN*/,const char16_t *s/*CRO
     return CodePageHostToGuestUTF16(d, reinterpret_cast<const uint16_t *>(s));
 }
 extern bool systemmessagebox(char const * aTitle, char const * aMessage, char const * aDialogType, char const * aIconType, int aDefaultButton);
+bool NE2K_HasDOSDriver(void);
 extern bool addovl, addipx, addne2k, prepared, inshell, usecon, uao, loadlang, morelen, mountfro[26], mountiro[26], resetcolor, staycolors, printfont, notrycp, internal_program;
 extern bool clear_screen(), OpenGL_using(void), DOS_SetAnsiAttr(uint8_t attr), isDBCSCP();
 extern int lastcp, lastmsgcp, tryconvertcp, FileDirExistCP(const char *name), FileDirExistUTF8(std::string &localname, const char *name);
@@ -266,7 +270,6 @@ bool SwitchLanguage(int oldcp, int newcp, bool confirm) {
 }
 
 extern std::string hidefiles, dosbox_title;
-extern int swapInDisksSpecificDrive;
 extern bool dos_kernel_disabled, clearline;
 void MSCDEX_SetCDInterface(int intNr, int forceCD);
 bool FDC_UnassignINT13Disk(unsigned char drv);
@@ -292,6 +295,9 @@ static const char* UnmountHelper(char umount) {
 
     if (i_drive <= 1)
         FDC_UnassignINT13Disk(i_drive);
+
+    /* A letter from C on is not the BIOS hard disk with the same index: that one may belong to another drive letter */
+    const bool other_disk = i_drive >= 2 && isalpha((unsigned char)umount) && Drives[i_drive] != NULL;
 
     msgget=MSG_Get("PROGRAM_MOUNT_UMOUNT_SUCCESS");
     if (Drives[i_drive]) {
@@ -326,19 +332,11 @@ static const char* UnmountHelper(char umount) {
 #endif
     }
 
-    if (i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
+    if (!other_disk && i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
         imageDiskList[i_drive]->Release();
         imageDiskList[i_drive] = NULL;
     }
-    if (swapInDisksSpecificDrive == i_drive) {
-        for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-            if (diskSwap[si] != NULL) {
-                diskSwap[si]->Release();
-                diskSwap[si] = NULL;
-            }
-        }
-        swapInDisksSpecificDrive = -1;
-    }
+    DiskSwap_Clear(i_drive);
 
     return msgget.c_str();
 }
@@ -614,8 +612,8 @@ void MenuBrowseCDImage(char drive, int num) {
 	getcwd(Temp_CurrentDir, 512);
 	char const * lTheOpenFileName;
 	std::string files="", fname="";
-	const char *lFilterPatterns[] = {"*.iso","*.cue","*.bin","*.chd","*.mdf","*.gog","*.ins","*.inst","*.ISO","*.CUE","*.BIN","*.CHD","*.MDF","*.GOG","*.INS","*.INST" };
-	const char *lFilterDescription = "CD image files (*.iso, *.cue, *.bin, *.chd, *.mdf, *.gog, *.ins, *.inst)";
+	const char *lFilterPatterns[] = {"*.iso","*.cue","*.bin","*.chd","*.mdf","*.mds","*.gog","*.ins","*.inst","*.ISO","*.CUE","*.BIN","*.CHD","*.MDF","*.MDS","*.GOG","*.INS","*.INST" };
+	const char *lFilterDescription = "CD image files (*.iso, *.cue, *.bin, *.chd, *.mdf, *.mds, *.gog, *.ins, *.inst)";
 	lTheOpenFileName = tinyfd_openFileDialog("Select a CD image file","", sizeof(lFilterPatterns) / sizeof(lFilterPatterns[0]),lFilterPatterns,lFilterDescription,0);
 	bool isempty = std::string(Drives[drive - 'A']->GetInfo() + 9) == "empty";
 	if (lTheOpenFileName) {
@@ -699,11 +697,7 @@ void MenuBrowseFDImage(char drive, int num, int type) {
 					//imageDiskList[drive-'A']->Addref();
 					imageDiskChange[drive-'A'] = true;
 				}
-				if (swapInDisksSpecificDrive == drive-'A' && diskSwap[swapPosition]) {
-					diskSwap[swapPosition]->Release();
-					diskSwap[swapPosition] = newDrive->loadedDisk;
-					diskSwap[swapPosition]->Addref();
-				}
+				DiskSwap_ReplaceCurrent(drive-'A',newDrive->loadedDisk);
 			}
 		}
 	}
@@ -736,6 +730,21 @@ void MenuBrowseImageFile(char drive, bool arc, bool boot, bool multiple, const s
 		str = dev_spec + ":" + dev_spec_opts;
 		if (IDE_is_CDROM(dev_spec_opts)) cdromreplace = true;
 	}
+	else if (dev_spec == "scsi") {
+		const int id = SCSI_ParseID(dev_spec_opts);
+		str = dev_spec + ":" + dev_spec_opts;
+		if (id >= 0 && IDE_is_CDROM(IDE_SCSI_INDEX(id),IDE_SCSI_SLAVE(id))) cdromreplace = true;
+	}
+	else if (dev_spec == "sata") {
+		const int port = SATA_ParsePort(dev_spec_opts);
+		str = dev_spec + ":" + dev_spec_opts;
+		if (port >= 0 && IDE_is_CDROM(IDE_SATA_INDEX(port),false)) cdromreplace = true;
+	}
+	else if (dev_spec == "usb") {
+		const int place = USB_ParsePort(dev_spec_opts);
+		str = dev_spec + ":" + dev_spec_opts;
+		if (place >= 0 && IDE_is_CDROM(IDE_USB_INDEX(place),false)) cdromreplace = true;
+	}
 	else {
 		return;
 	}
@@ -760,7 +769,7 @@ void MenuBrowseImageFile(char drive, bool arc, bool boot, bool multiple, const s
 			paths.push_back(lTheOpenFileName);
 		}
 	} else {
-		const char *lFilterPatterns[] = {"*.ima","*.img","*.vhd","*.fdi","*.hdi","*.nfd","*.nhd","*.d88","*.td0","*.hdm","*.xdf","*.iso","*.cue","*.bin","*.chd","*.mdf","*.gog","*.ins","*.ccd","*.inst","*.IMA","*.IMG","*.VHD","*.FDI","*.HDI","*.NFD","*.NHD","*.D88","*.TD0","*.HDM","*.XDF","*.ISO","*.CUE","*.BIN","*.CHD","*.MDF","*.GOG","*.INS","*.CCD","*.INST"};
+		const char *lFilterPatterns[] = {"*.ima","*.img","*.vhd","*.fdi","*.hdi","*.nfd","*.nhd","*.d88","*.td0","*.hdm","*.xdf","*.iso","*.cue","*.bin","*.chd","*.mdf","*.mds","*.gog","*.ins","*.ccd","*.inst","*.IMA","*.IMG","*.VHD","*.FDI","*.HDI","*.NFD","*.NHD","*.D88","*.TD0","*.HDM","*.XDF","*.ISO","*.CUE","*.BIN","*.CHD","*.MDF","*.MDS","*.GOG","*.INS","*.CCD","*.INST"};
 		const char *lFilterDescription = "Disk/CD image files";
 		lTheOpenFileName = tinyfd_openFileDialog(((multiple?"Select image file(s) for Drive ":"Select an image file for Drive ")+str+":").c_str(),"", sizeof(lFilterPatterns) / sizeof(lFilterPatterns[0]),lFilterPatterns,lFilterDescription,multiple?1:0);
 		if (lTheOpenFileName) {
@@ -803,7 +812,7 @@ void MenuBrowseImageFile(char drive, bool arc, bool boot, bool multiple, const s
 			if(!strcasecmp(ext,".ima")) {
 				strcpy(type,"-t floppy ");
 			}
-			else if((!strcasecmp(ext,".iso")) || (!strcasecmp(ext,".cue")) || (!strcasecmp(ext,".bin")) || (!strcasecmp(ext,".chd")) || (!strcasecmp(ext,".mdf")) || (!strcasecmp(ext,".gog")) || (!strcasecmp(ext,".ins")) || (!strcasecmp(ext, ".inst"))) {
+			else if((!strcasecmp(ext,".iso")) || (!strcasecmp(ext,".cue")) || (!strcasecmp(ext,".bin")) || (!strcasecmp(ext,".chd")) || (!strcasecmp(ext,".mdf")) || (!strcasecmp(ext,".mds")) || (!strcasecmp(ext,".gog")) || (!strcasecmp(ext,".ins")) || (!strcasecmp(ext, ".inst"))) {
 				strcpy(type,"-t iso ");
 			}
 			else {
@@ -824,7 +833,7 @@ void MenuBrowseImageFile(char drive, bool arc, bool boot, bool multiple, const s
 
 				if (ext) {
 					if (	!strcasecmp(ext,".iso") || !strcasecmp(ext,".cue") || !strcasecmp(ext,".bin") ||
-							!strcasecmp(ext,".chd") || !strcasecmp(ext,".mdf") || !strcasecmp(ext,".gog") ||
+							!strcasecmp(ext,".chd") || !strcasecmp(ext,".mdf") || !strcasecmp(ext,".mds") || !strcasecmp(ext,".gog") ||
 							!strcasecmp(ext,".inst"))
 						is_cd = true;
 				}
@@ -1645,7 +1654,7 @@ public:
                             char ext[5];
                             strncpy(ext, temp_line.substr(temp_line.length()-4).c_str(), 4);
                             ext[4]=0;
-                            if (!strcasecmp(ext, ".iso")||!strcasecmp(ext, ".cue")||!strcasecmp(ext, ".bin")||!strcasecmp(ext, ".chd")||!strcasecmp(ext, ".mdf")||!strcasecmp(ext, ".ima")||!strcasecmp(ext, ".img")||!strcasecmp(ext, ".vhd")||!strcasecmp(ext, ".hdi"))
+                            if (!strcasecmp(ext, ".iso")||!strcasecmp(ext, ".cue")||!strcasecmp(ext, ".bin")||!strcasecmp(ext, ".chd")||!strcasecmp(ext, ".mdf")||!strcasecmp(ext, ".mds")||!strcasecmp(ext, ".ima")||!strcasecmp(ext, ".img")||!strcasecmp(ext, ".vhd")||!strcasecmp(ext, ".hdi"))
                                 WriteOut(MSG_Get("PROGRAM_MOUNT_IMGMOUNT"),temp_line.c_str());
                         }
                     }
@@ -2186,7 +2195,6 @@ public:
         bool pc98_show_graphics = false;
         bool bios_boot = false;
         bool convertro = false;
-        bool zeromem = false;
         bool force = false;
         bool auto_floppy = false;
         bool auto_cdrom = false;
@@ -2201,8 +2209,8 @@ public:
         if (cmd->FindExist("-debug",true))
             boot_debug_break = true;
 
-        if (cmd->FindExist("-zeromem",true))
-            zeromem = true;
+        /* accepted for existing configurations: the memory is always cleared, see sdlmain.cpp */
+        cmd->FindExist("-zeromem",true);
 
         //look for -el-torito parameter and remove it from the command line.
         //This is copy-pasta to be consistent with the IMGMOUNT command which accepts this as either -el-torito or -bootcd.
@@ -2890,25 +2898,16 @@ public:
 
         if(image_count > 1) {
             drive = 'A';
-            /* if more than one image is given, then this drive becomes the focus of the swaplist */
-            if(swapInDisksSpecificDrive >= 0 && swapInDisksSpecificDrive != (drive - 65)) {
-                if(!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_SWAP_ALREADY"));
-                return;
-            }
-            swapInDisksSpecificDrive = 0;
 
-            /* transfer to the diskSwap array */
-            for(auto si = 0; si < MAX_SWAPPABLE_DISKS; si++) {
-                if(diskSwap[si]) {
-                    diskSwap[si]->Release();
-                    diskSwap[si] = nullptr;
-                }
-                diskSwap[si] = newDiskSwap[si];
-                newDiskSwap[si] = nullptr;
+            /* transfer to the disk list of the drive */
+            DiskSwap_Clear(0);
+            for(auto &image : newDiskSwap) {
+                if(!image) continue;
+                DiskSwap_Add(0, image);
+                image->Release();
+                image = nullptr;
             }
-
-            swapPosition = 0;
-            swapInDisks(-1);
+            swapInDisk(0);
         }
         else {
             if(newDiskSwap[0] && newDiskSwap[0]->diskimg) { // only one image specified
@@ -2937,6 +2936,23 @@ public:
         // we probably CAN boot the image.
         //
         // It depends on the fd_type field of the image.
+        bool PC88_CanBoot(unsigned int drive);
+        if (!force && PC88_CanBoot(drive-65u)) {
+            void PC88_RequestBoot(unsigned int drive);
+            bool PC88_HasROM(void);
+            if (!PC88_HasROM()) {
+                if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_PC88_ROM"));
+                return;
+            }
+            if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_PC88"),drive);
+            PC88_RequestBoot(drive-65u);
+            boot_code_image.clear();
+            bootguest=false;
+            bootdrive=drive-65;
+            RunningProgram = "PC-88";
+            /* leaves the shell and the DOS kernel. The PC-88 starts at VM_EVENT_GUEST_OS_BOOT */
+            throw int(2);
+        }
         if (!force && imageDiskList[drive-65]->class_id == imageDisk::ID_D88) {
             if (reinterpret_cast<imageDiskD88*>(imageDiskList[drive-65])->fd_type_major == imageDiskD88::DISKTYPE_2D) {
                 if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_IS_PC88"));
@@ -3051,12 +3067,7 @@ public:
                         } else {
                             if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_CART_NO_CMDS"));
                         }
-                        for(Bitu dct=0;dct<MAX_SWAPPABLE_DISKS;dct++) {
-                            if(diskSwap[dct]!=NULL) {
-                                diskSwap[dct]->Release();
-                                diskSwap[dct]=NULL;
-                            }
-                        }
+                        for(int d=0;d<2;d++) DiskSwap_Clear(d);
                         //fclose(usefile_1); //delete diskSwap closes the file
                         return;
                     } else {
@@ -3083,12 +3094,7 @@ public:
                             } else {
                                 if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_CART_NO_CMDS"));
                             }
-                            for(Bitu dct=0;dct<MAX_SWAPPABLE_DISKS;dct++) {
-                                if(diskSwap[dct]!=NULL) {
-                                    diskSwap[dct]->Release();
-                                    diskSwap[dct]=NULL;
-                                }
-                            }
+                            for(int d=0;d<2;d++) DiskSwap_Clear(d);
                             //fclose(usefile_1); //Delete diskSwap closes the file
                             return;
                         }
@@ -3107,6 +3113,7 @@ public:
                     uint32_t drd=(uint32_t)fread(rombuf, 1, 0xb000, tfile);
                     if (drd==0xb000) {
                         for(i=0;i<0xb000;i++) phys_writeb((PhysPt)(0xf3000+i),rombuf[i]);
+                        MEM_CodeWritten(0xf3000,0xb000);
                     }
                     fclose(tfile);
                 }
@@ -3142,6 +3149,7 @@ public:
 
                     /* write cartridge data into ROM */
                     for(i=0;i<rombytesize_2-pcjr_hdr_length;i++) phys_writeb((PhysPt)((romseg_pt<<4)+i),rombuf[i]);
+                    MEM_CodeWritten((PhysPt)(romseg_pt<<4),rombytesize_2-pcjr_hdr_length);
                 }
 
                 unsigned int romseg=0;
@@ -3174,14 +3182,10 @@ public:
                 //fclose(usefile_1); //usefile_1 is in diskSwap structure which should be deleted to close the file
                 /* write cartridge data into ROM */
                 for(i=0;i<rombytesize_1-pcjr_hdr_length;i++) phys_writeb((PhysPt)((romseg<<4)+i),rombuf[i]);
+                MEM_CodeWritten((PhysPt)(romseg<<4),rombytesize_1-pcjr_hdr_length);
 
                 //Close cardridges
-                for(Bitu dct=0;dct<MAX_SWAPPABLE_DISKS;dct++) {
-                    if(diskSwap[dct]!=NULL) {
-                        diskSwap[dct]->Release();
-                        diskSwap[dct]=NULL;
-                    }
-                }
+                for(int d=0;d<2;d++) DiskSwap_Clear(d);
 
 
                 if (cart_cmd=="") {
@@ -3270,6 +3274,7 @@ public:
                             signed char ide_index = -1;
                             IDE_Auto(ide_index,ide_slave);
                             IDE_Hard_Disk_Attach((signed char)ide_index, ide_slave, nextdrv);
+                            updateDPT();
                         } else if (imagedrv)
                             delete imagedrv;
                     }
@@ -3359,22 +3364,6 @@ public:
                             }
                         }
                     }
-                }
-            }
-
-            /* zero out DOS memory */
-            if (!dos_kernel_disabled && zeromem) {
-                unsigned int max_conv = (unsigned int)mem_readw(BIOS_MEMORY_SIZE) << 10u;
-                if (max_conv > 0xC0000) max_conv = 0xC0000;
-
-                //LOG(LOG_MISC,LOG_DEBUG)("XX %x",max_conv);
-                PhysPt e = (PhysPt)max_conv;
-                PhysPt b = IS_PC98_ARCH ? 0x600 : 0x501;
-
-                if (b < e) {
-                        LOG(LOG_MISC,LOG_DEBUG)("BOOT: Clearing DOS memory %x to %x",(unsigned int)b,(unsigned int)e);
-                        for (PhysPt p=b;p < e;p++) phys_writeb(p,0);
-                        b = e;
                 }
             }
 
@@ -3687,10 +3676,12 @@ public:
             if (rom_base) {
                 /* write buffer into ROM */
                 for (Bitu i=0; i<data_read; i++) phys_writeb((PhysPt)(rom_base + i), rom_buffer[i]);
+                MEM_CodeWritten(rom_base,data_read);
 
                 if (rom_base == 0xc0000) {
                     /* initialize video BIOS */
                     phys_writeb(PhysMake(0xf000, 0xf065), 0xcf);
+                    MEM_CodeWritten(PhysMake(0xf000, 0xf065), 1);
                     reg_flags &= ~FLAG_IF;
                     CALLBACK_RunRealFar(0xc000, 0x0003);
                     LOG_MSG("Video BIOS ROM loaded and initialized.");
@@ -3755,6 +3746,7 @@ public:
             uint32_t rom_base = PhysMake(0xf000, 0); // override regular dosbox bios
                     /* write buffer into ROM */
             for (Bitu i = 0; i < data_read; i++) phys_writeb((PhysPt)(rom_base + i), buffer[i]);
+            MEM_CodeWritten(rom_base,data_read);
 
             //Start executing this bios
             memset(&cpu_regs, 0, sizeof(cpu_regs));
@@ -5222,8 +5214,8 @@ void LOADFIX::Run(void)
 
     if (cmd->FindCommand(commandNr,temp_line)) {
         if (temp_line[0]=='-' || (temp_line[0]=='/')) {
-            char ch = temp_line[1];
-            if ((*upcase(&ch)=='D') || (*upcase(&ch)=='F')) {
+            const char ch = temp_line.size() > 1 ? (char)toupper((unsigned char)temp_line[1]) : 0;
+            if (ch=='D' || ch=='F') {
                 // Deallocate all
                 if (ems) {
                     for (auto i=LOADFIX_ems_handles.begin();i!=LOADFIX_ems_handles.end();i++) {
@@ -5903,14 +5895,8 @@ class IMGMOUNT : public Program {
 			none=true;
 			for (int index = 0; index < MAX_DISK_IMAGES; index++) {
 				if (imageDiskList[index]) {
-					int swaps=0;
-					if (swapInDisksSpecificDrive == index) {
-						for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++)
-							if (diskSwap[si] != NULL)
-								swaps++;
-					}
-					if (!swaps) swaps=1;
-					sprintf(swapstr, "%d / %d", swaps==1?1:swapPosition+1, swaps);
+					const unsigned int swaps = DiskSwap_Count(index);
+					sprintf(swapstr, "%u / %u", swaps ? DiskSwap_Position(index)+1u : 1u, swaps ? swaps : 1u);
 					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_STATUS_NUMBER_FORMAT"), std::to_string(index).c_str(), dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[index])!=NULL?"El Torito floppy drive":imageDiskList[index]->diskname.c_str(), GetIDEPosition(index).c_str(), swapstr);
 					none=false;
 				}
@@ -6009,6 +5995,27 @@ class IMGMOUNT : public Program {
 						WriteOut("Unable to detach IDE device\n");
 					}
 				}
+				else if (device_spec == "scsi") {
+					const int id = SCSI_ParseID(device_spec_opts);
+					if (id < 0 || !IDE_CDROM_Detach(IDE_SCSI_INDEX(id),IDE_SCSI_SLAVE(id))) {
+						LOG_MSG("Unable to detach SCSI device");
+						WriteOut("Unable to detach SCSI device\n");
+					}
+				}
+				else if (device_spec == "sata") {
+					const int port = SATA_ParsePort(device_spec_opts);
+					if (port < 0 || !IDE_CDROM_Detach(IDE_SATA_INDEX(port),false)) {
+						LOG_MSG("Unable to detach SATA device");
+						WriteOut("Unable to detach SATA device\n");
+					}
+				}
+				else if (device_spec == "usb") {
+					const int place = USB_ParsePort(device_spec_opts);
+					if (place < 0 || !IDE_CDROM_Detach(IDE_USB_INDEX(place),false)) {
+						LOG_MSG("Unable to detach USB device");
+						WriteOut("Unable to detach USB device\n");
+					}
+				}
 
 				if (!cmd->ExistsCommand(2)) return;
 			}
@@ -6083,7 +6090,7 @@ class IMGMOUNT : public Program {
 			cmd->FindString("-ide",ideattach,true);
 			std::transform(ideattach.begin(), ideattach.end(), ideattach.begin(), ::tolower);
 
-			if(isdigit(tdr) && tdr - '0' >= 2) { //Allocate to respective slots if drive number is specified
+			if(isdigit(tdr) && tdr - '0' >= 2 && ideattach == "auto") { //Allocate to respective slots if drive number is specified without -ide
 				ide_index = (tdr - '2') / 2;     // Drive number 2 = 1m (index=0, slave=false), 3 = 1s (index=0, slave=true), ...
 				ide_slave = (tdr - '2') & 1 ? true : false;
 			} else if(ideattach == "auto") {
@@ -6101,6 +6108,91 @@ class IMGMOUNT : public Program {
 			else if (ideattach != "none" && isdigit(ideattach[0]) && ideattach[0] > '0') { /* takes the form [controller]<m/s> such as: 1m for primary master */
 				ide_index = ideattach[0] - '1';
 				if (ideattach.length() >= 2) ide_slave = (ideattach[1] == 's');
+			}
+
+			std::string scsiattach;
+
+			/* DOSBox-X: "-scsi" attaches a CD-ROM or hard disk to the SCSI host adapter ([scsi] section) with this SCSI ID, not to IDE */
+			{
+				if (cmd->FindString("-scsi",scsiattach,true)) {
+					const int id = SCSI_ParseID(scsiattach);
+					if (type != "iso" && type != "hdd") {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_TYPES"));
+						return;
+					}
+					if (!SCSI_AdapterPresent()) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_NO_ADAPTER"));
+						return;
+					}
+					if (id < 0) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_BAD_ID"));
+						return;
+					}
+					ide_index = IDE_SCSI_INDEX(id);
+					ide_slave = IDE_SCSI_SLAVE(id);
+					if (!opt_replace && IDE_controller_occupied(ide_index,ide_slave)) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_ID_USED"),(unsigned int)id);
+						return;
+					}
+				}
+			}
+
+			std::string sataattach;
+
+			/* DOSBox-X: "-sata" attaches a CD-ROM or hard disk to this port of the SATA controller ([sata] section), not to IDE */
+			if (cmd->FindString("-sata",sataattach,true)) {
+				const int port = SATA_ParsePort(sataattach);
+				if (type != "iso" && type != "hdd") {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SATA_TYPES"));
+					return;
+				}
+				if (!scsiattach.empty()) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SATA_OR_SCSI"));
+					return;
+				}
+				if (SATA_Ports() == 0) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SATA_NO_CONTROLLER"));
+					return;
+				}
+				if (port < 0) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SATA_BAD_PORT"),SATA_Ports() - 1u);
+					return;
+				}
+				ide_index = IDE_SATA_INDEX(port);
+				ide_slave = false;
+				if (!opt_replace && IDE_controller_occupied(ide_index,ide_slave)) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SATA_PORT_USED"),(unsigned int)port);
+					return;
+				}
+			}
+
+			std::string usbattach;
+
+			/* DOSBox-X: "-usb" attaches a CD-ROM or hard disk to this port of a USB controller ([usb1], [usb2] section) */
+			if (cmd->FindString("-usb",usbattach,true)) {
+				const int place = USB_ParsePort(usbattach);
+				if (type != "iso" && type != "hdd") {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_TYPES"));
+					return;
+				}
+				if (!scsiattach.empty() || !sataattach.empty()) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_ONLY"));
+					return;
+				}
+				if (!USB_ControllerPresent()) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_NO_CONTROLLER"));
+					return;
+				}
+				if (place < 0) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_BAD_PORT"));
+					return;
+				}
+				ide_index = IDE_USB_INDEX(place);
+				ide_slave = false;
+				if (USB_PortTaken(place) || (!opt_replace && IDE_controller_occupied(ide_index,ide_slave))) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_PORT_USED"),usbattach.c_str());
+					return;
+				}
 			}
 
 			//if floppy, don't attach to ide controller
@@ -6192,10 +6284,10 @@ class IMGMOUNT : public Program {
 				if (!rtype&&!rfstype&&fstype!="none"&&paths[0].length()>4) {
 					const char *ext = strrchr(paths[0].c_str(), '.');
 					if (ext != NULL) {
-						if (!strcasecmp(ext, ".iso")||!strcasecmp(ext, ".cue")||!strcasecmp(ext, ".bin")||!strcasecmp(ext, ".chd")||!strcasecmp(ext, ".mdf")||!strcasecmp(ext, ".gog")||!strcasecmp(ext, ".ins")||!strcasecmp(ext, ".ccd")||!strcasecmp(ext, ".inst")) {
+						if (!strcasecmp(ext, ".iso")||!strcasecmp(ext, ".cue")||!strcasecmp(ext, ".bin")||!strcasecmp(ext, ".chd")||!strcasecmp(ext, ".mdf")||!strcasecmp(ext, ".mds")||!strcasecmp(ext, ".gog")||!strcasecmp(ext, ".ins")||!strcasecmp(ext, ".ccd")||!strcasecmp(ext, ".inst")) {
 							type="iso";
 							fstype="iso";
-							if(ide_index < 0 || ideattach == "auto") {
+							if(scsiattach.empty() && sataattach.empty() && usbattach.empty() && (ide_index < 0 || ideattach == "auto")) {
 								if(!IDE_controller_occupied(1, false)) { // check if secondary master is already occupied
 									ide_index = 1;
 									ide_slave = false;
@@ -6208,6 +6300,19 @@ class IMGMOUNT : public Program {
 						}
 					}
 				}
+			}
+
+			if (type == "hdd" && drive < 0 && device_spec == "scsi") {
+				WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_HDD_DRIVE"));
+				return;
+			}
+			if (type == "hdd" && drive < 0 && device_spec == "sata") {
+				WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SATA_HDD_DRIVE"));
+				return;
+			}
+			if (type == "hdd" && drive < 0 && device_spec == "usb") {
+				WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_HDD_DRIVE"));
+				return;
 			}
 
 			int i_drive = drive >= 0 ? drive - 'A' : -1;
@@ -6258,18 +6363,9 @@ class IMGMOUNT : public Program {
 				if (drive >= 0) {
 					unsigned char driveIndex = drive - '0';
 
-					if (paths.size() > 1) {
-						if (driveIndex <= 1) {
-							if (swapInDisksSpecificDrive >= 0 && swapInDisksSpecificDrive <= 1 &&
-									swapInDisksSpecificDrive != driveIndex) {
-								WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MULTIPLE_USED"));
-								return;
-							}
-						}
-						else {
-							WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED"));
-							return;
-						}
+					if (paths.size() > 1 && driveIndex > 1) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED"));
+						return;
 					}
 
 					if (el_torito != "") {
@@ -6307,29 +6403,14 @@ class IMGMOUNT : public Program {
 									}
 								}
 							}
-							if (swapInDisksSpecificDrive == driveIndex || swapInDisksSpecificDrive == -1) {
-								for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-									if (diskSwap[si] != NULL) {
-										diskSwap[si]->Release();
-										diskSwap[si] = NULL;
-									}
-								}
-								swapInDisksSpecificDrive = -1;
-								if (paths.size() > 1) {
-									/* slot 0 is the image we already assigned */
-									diskSwap[0] = newImage;
-									diskSwap[0]->Addref();
-									swapPosition = 0;
-									swapInDisksSpecificDrive = driveIndex;
+							DiskSwap_Clear(driveIndex);
+							if (paths.size() > 1) {
+								/* the first one is the image we already assigned */
+								DiskSwap_Add(driveIndex,newImage);
+								for (size_t si=1;si < paths.size();si++) {
+									imageDisk *img = MountImageNone(paths[si].c_str(), NULL, sizes, reserved_cylinders, roflag);
 
-									for (size_t si=1;si < MAX_SWAPPABLE_DISKS && si < paths.size();si++) {
-										imageDisk *img = MountImageNone(paths[si].c_str(), NULL, sizes, reserved_cylinders, roflag);
-
-										if (img != NULL) {
-											diskSwap[si] = img;
-											diskSwap[si]->Addref();
-										}
-									}
+									if (img != NULL && !DiskSwap_Add(driveIndex,img)) delete img;
 								}
 							}
 						}
@@ -6621,19 +6702,12 @@ class IMGMOUNT : public Program {
 											}
 										}
 #endif
-								if (i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
-									delete imageDiskList[i_drive];
+								/* only A: and B: are the BIOS drives with the same index. Hard disk 3 is not drive D: */
+								if (i_drive < 2 && imageDiskList[i_drive]) {
+									imageDiskList[i_drive]->Release(); /* the disk list may have it too */
 									imageDiskList[i_drive] = NULL;
 								}
-								if (swapInDisksSpecificDrive == i_drive) {
-									for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-										if (diskSwap[si] != NULL) {
-											diskSwap[si]->Release();
-											diskSwap[si] = NULL;
-										}
-									}
-									swapInDisksSpecificDrive = -1;
-								}
+								DiskSwap_Clear(i_drive);
 								return true;
 							}
 						case 1:
@@ -6660,15 +6734,7 @@ class IMGMOUNT : public Program {
 					imageDiskList[index]->Release();
 					imageDiskList[index] = NULL;
 					imageDiskChange[index] = true;
-					if (swapInDisksSpecificDrive == index) {
-						for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-							if (diskSwap[si] != NULL) {
-								diskSwap[si]->Release();
-								diskSwap[si] = NULL;
-							}
-						}
-						swapInDisksSpecificDrive = -1;
-					}
+					DiskSwap_Clear(index);
 					WriteOut(MSG_Get("PROGRAM_MOUNT_UMOUNT_NUMBER_SUCCESS"), letter);
 					return true;
 				}
@@ -7148,30 +7214,13 @@ class IMGMOUNT : public Program {
 				}
 			}
 			unsigned char driveIndex = drive-'A';
-			if (imgDisks.size() == 1 || (imgDisks.size() > 1 && driveIndex < 2 && (swapInDisksSpecificDrive == driveIndex || swapInDisksSpecificDrive == -1))) {
+			if (imgDisks.size() == 1 || driveIndex < 2) {
 				imageDisk* image = ((fatDrive*)imgDisks[0])->loadedDisk;
 				if (AttachToBiosAndIdeByLetter(image, drive, (unsigned char)ide_index, ide_slave)) {
-					if (swapInDisksSpecificDrive == driveIndex || swapInDisksSpecificDrive == -1) {
-						for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-							if (diskSwap[si] != NULL) {
-								diskSwap[si]->Release();
-								diskSwap[si] = NULL;
-							}
-						}
-						swapInDisksSpecificDrive = -1;
-						if (paths.size() > 1) {
-							/* slot 0 is the image we already assigned */
-							diskSwap[0] = image;
-							diskSwap[0]->Addref();
-							swapPosition = 0;
-							swapInDisksSpecificDrive = driveIndex;
-
-							for (size_t si=1;si < MAX_SWAPPABLE_DISKS && si < paths.size();si++) {
-								imageDisk *img = ((fatDrive*)imgDisks[si])->loadedDisk;
-								diskSwap[si] = img;
-								diskSwap[si]->Addref();
-							}
-						}
+					DiskSwap_Clear(driveIndex);
+					if (imgDisks.size() > 1) {
+						/* the first one is the image we already assigned */
+						for (auto *disk : imgDisks) DiskSwap_Add(driveIndex,((fatDrive*)disk)->loadedDisk);
 					}
 				}
 
@@ -7579,6 +7628,21 @@ class IMGMOUNT : public Program {
 			if (ok) {
 				if (device_spec == "ide") {
 					ok = IDE_CDROM_Attach(device_spec_opts,cds,opt_replace);
+				}
+				else if (device_spec == "scsi") {
+					const int id = SCSI_ParseID(device_spec_opts);
+					ok = id >= 0 && IDE_CDROM_Attach(IDE_SCSI_INDEX(id),IDE_SCSI_SLAVE(id),cds,opt_replace);
+				}
+				else if (device_spec == "sata") {
+					const int port = SATA_ParsePort(device_spec_opts);
+					ok = port >= 0 && IDE_CDROM_Attach(IDE_SATA_INDEX(port),false,cds,opt_replace);
+				}
+				else if (device_spec == "usb") {
+					const int place = USB_ParsePort(device_spec_opts);
+					ok = place >= 0 && IDE_CDROM_Attach(IDE_USB_INDEX(place),false,cds,opt_replace);
+				}
+				else {
+					ok = false;
 				}
 			}
 
@@ -8230,6 +8294,8 @@ void CONFIG_ProgramStart(Program * * make);
 void IPXNET_ProgramStart(Program * * make);
 #if (defined(C_SDL_NET) || defined(C_SDL2_NET))
 void ETHNET_ProgramStart(Program * * make);
+void NETBIND_ProgramStart(Program * * make);
+bool NDIS_IsActive(void);
 #endif
 void A20GATE_ProgramStart(Program * * make);
 void CGASNOW_ProgramStart(Program * * make);
@@ -10125,7 +10191,7 @@ int flagged_backup(char *zip)
 
 					zip_fileinfo zi; zipSetCurrentTime(zi);
 					if (zipOutOpenFile(zf,g_flagged_files[i],zi,compresssaveparts) == ZIP_OK) {
-						zip_ostreambuf zos(zf);
+						zip_ostreambuf zos(zf,compresssaveparts);
 
 						do {
 							uint16_t n = sizeof(buffer);
@@ -10473,10 +10539,13 @@ void Add_VFiles(bool usecp) {
 
 	if (addne2k) {
 #if !defined(OSFREE)
-		VFILE_RegisterBuiltinFileBlob(bfb_NE2000_COM, "/SYSTEM/");
+		if (NE2K_HasDOSDriver()) VFILE_RegisterBuiltinFileBlob(bfb_NE2000_COM, "/SYSTEM/");
 #endif
 #if defined(C_SDL_NET) || defined(C_SDL2_NET)
 		PROGRAMS_MakeFile("ETHNET.COM",ETHNET_ProgramStart,"/SYSTEM/");
+#if !defined(OSFREE)
+		if (NDIS_IsActive()) PROGRAMS_MakeFile("NETBIND.COM",NETBIND_ProgramStart,"/SYSTEM/");
+#endif
 #endif
 	}
 
@@ -10928,9 +10997,10 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_BOOT_CART_NO_CMDS", "No PCjr cartridge commandos found");
     MSG_Add("PROGRAM_BOOT_BOOTING", "Booting from drive ");
     MSG_Add("PROGRAM_BOOT_UNSUPPORTED", "Unsupported boot mode");
-    MSG_Add("PROGRAM_BOOT_SWAP_ALREADY","Multiple disk images specified and another drive is already connected to the swap list");
     MSG_Add("PROGRAM_BOOT_NOT_SPECIFIED","No images specified");
-    MSG_Add("PROGRAM_BOOT_IS_PC88","The D88 image appears to target PC-88 and cannot be booted.");
+    MSG_Add("PROGRAM_BOOT_IS_PC88","The D88 image appears to target PC-88 and cannot be booted.\nPC-88 disks boot with machine=pc98 and cputype=v20.\n");
+    MSG_Add("PROGRAM_BOOT_PC88_ROM","The file with the ROMs of a PC-8801 cannot be used: \"pc-88 rom\" in the [pc98]\nsection has to be the path of a file of 112KB, or empty for the built-in ROMs.\n");
+    MSG_Add("PROGRAM_BOOT_PC88","Booting PC-88 disk from drive %c...\n");
     MSG_Add("PROGRAM_BOOT_BPS_TOOLARGE","Bytes/sector too large");
     MSG_Add("PROGRAM_BOOT_DRIVE_READERROR","Error reading drive");
     MSG_Add("PROGRAM_BOOT_UNKNOWN_BOOTHAX","Unknown boothax mode");
@@ -10978,13 +11048,29 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_IMGMOUNT_DEFAULT_NOT_FOUND","Image file not found: IMGMAKE.IMG.\n");
     MSG_Add("PROGRAM_IMGMOUNT_MOUNT","To mount directories, use the \033[34;1mMOUNT\033[0m command, not the \033[34;1mIMGMOUNT\033[0m command.\n");
     MSG_Add("PROGRAM_IMGMOUNT_ALREADY_MOUNTED","Drive already mounted at that letter.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_TYPES","Only CD-ROM and hard disk images can be attached to the SCSI host adapter.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_HDD_DRIVE","A hard disk on the SCSI host adapter needs a drive letter or number too: IMGMOUNT 2 image -fs none -scsi 0\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_NO_ADAPTER","There is no SCSI host adapter. Set the type in the [scsi] section of the configuration.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_BAD_ID","The SCSI ID of a drive is 0 to 6 (the host adapter has ID 7).\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_ID_USED","SCSI ID %u is in use already.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SATA_TYPES","Only CD-ROM and hard disk images can be attached to the SATA controller.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SATA_OR_SCSI","A drive is attached to either the SCSI host adapter or the SATA controller.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SATA_HDD_DRIVE","A hard disk on the SATA controller needs a drive letter or number too: IMGMOUNT 2 image -fs none -sata 0\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SATA_NO_CONTROLLER","There is no SATA controller. Set the type in the [sata] section of the configuration.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SATA_BAD_PORT","The SATA port of a drive is 0 to %u.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SATA_PORT_USED","SATA port %u is in use already.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_TYPES","Only CD-ROM and hard disk images can be attached to a USB controller.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_ONLY","A drive is attached to only one of the SCSI host adapter, the SATA controller and a USB controller.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_HDD_DRIVE","A hard disk on a USB controller needs a drive letter or number too: IMGMOUNT 2 image -fs none -usb 1:1\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_NO_CONTROLLER","There is no USB controller. Set the type in the [usb1] or [usb2] section of the configuration.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_BAD_PORT","There is no such USB port. It is given as controller:port, both from 1, for example 1:2.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_PORT_USED","USB port %s is in use already.\n");
     MSG_Add("PROGRAM_IMGMOUNT_ALREADY_MOUNTED_NUMBER","Drive number %d already mounted.\n");
     MSG_Add("PROGRAM_IMGMOUNT_CANT_CREATE","Cannot create drive from file.\n");
     MSG_Add("PROGRAM_IMGMOUNT_CANT_CREATE_PHYSFS","Cannot create PhysFS drive.\n");
     MSG_Add("PROGRAM_IMGMOUNT_MOUNT_NUMBER","Drive number %d mounted as %s\n");
     MSG_Add("PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE", "The image must be on a host, local or network drive.\n");
     MSG_Add("PROGRAM_IMGMOUNT_MULTIPLE_NON_CUEISO_FILES", "Using multiple files is only supported for cue/iso images.\n");
-    MSG_Add("PROGRAM_IMGMOUNT_MULTIPLE_USED","Multiple images given and another drive already uses multiple images\n");
     MSG_Add("PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED","Multiple disk images not supported for that drive\n");
     MSG_Add("PROGRAM_IMGMOUNT_HD_FDPOSITION","Cannot mount hard drive in floppy position.\n");
     MSG_Add("PROGRAM_IMGMOUNT_FD_HDPOSITION","Cannot mount floppy in hard drive position.\n");
@@ -11015,7 +11101,7 @@ void DOS_SetupPrograms(void) {
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-ro] [-t floppy] [-fs fat] [-size ss,s,h,c]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-ro] [-t hdd] [-fs fat] [-size ss,s,h,c] [-ide controller]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdriveNum\033[0m \033[36;1mfile\033[0m [-ro] [-fs none] [-size ss,s,h,c] [-reservecyl #]\n"
-        "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-t iso] [-fs iso]\n"
+        "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-t iso] [-fs iso] [-scsi id|-sata port|-usb port]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m [-t floppy] -bootcd cdDrive (or -el-torito cdDrive)\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m -t ram -size size\n"
         "\033[32;1mIMGMOUNT\033[0m -u \033[37;1mdrive|driveNum\033[0m (or \033[32;1mIMGMOUNT\033[0m \033[37;1mdrive|driveNum\033[0m \033[36;1mfile\033[0m [options] -u)\n"
@@ -11029,6 +11115,9 @@ void DOS_SetupPrograms(void) {
         " -fs none            Do not detect filesystem (auto-assumed for drive numbers).\n"
         " -reservecyl #       Report # number of cylinders less than actual in BIOS.\n"
         " -ide controller     Specify IDE controller (1m, 1s, 2m, 2s) to mount drive.\n"
+        " -scsi id            Attach a CD-ROM or hard disk image to the SCSI adapter with this ID (0-6).\n"
+        " -sata port          Attach a CD-ROM or hard disk image to this port (0-5) of the SATA controller.\n"
+        " -usb port           Attach a CD-ROM or hard disk image to this port of a USB controller, 1:1 to 2:8.\n"
         " -size size|ss,s,h,c Specify the size in KB, or sector size and CHS geometry.\n"
         " -bootcd cdDrive     Specify the CD drive to load the bootable floppy from.\n"
         " -o partidx=#        Specify a hard disk partition number to mount as drive.\n"
@@ -11451,6 +11540,7 @@ void DOS_SetupPrograms(void) {
     MSG_Add("QUIT_DISABLED","Quitting from DOSBox-X with this is currently disabled.");
     MSG_Add("QUIT_CONFIRM","This will quit from DOSBox-X.\nAre you sure?");
     MSG_Add("QUIT_GUEST_DISABLED","You cannot quit DOSBox-X while running a guest system.");
+    MSG_Add("USB_UNPLUG_CONFIRM", "The guest system uses the drive on USB port %s. As with a real one, data that\nit has not written yet are lost if the drive is unplugged now. Remove it safely\nin the guest system first.\n\nUnplug it now?");
     MSG_Add("QUIT_GUEST_CONFIRM", "You are currently running a guest system.\nAre you sure to quit anyway now?");
     MSG_Add("QUIT_FILE_OPEN_DISABLED","You cannot quit DOSBox-X while one or more files are open.");
     MSG_Add("QUIT_FILE_OPEN_CONFIRM", "It may be unsafe to quit from DOSBox-X right now\n"

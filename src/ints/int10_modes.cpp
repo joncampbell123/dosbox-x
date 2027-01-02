@@ -667,6 +667,8 @@ VideoModeBlock ModeList_JEGA[]={
 //{ 0x052  ,M_JEGA_GFX   ,640 ,480 ,80 ,25 ,8 ,19 ,8 ,0xA0000 ,0x10000 ,96  ,525 ,80 ,480 ,0, 0},//AX-2 is not implemented;
 //{ 0x053  ,M_EGA    ,640 ,480 ,80 ,25 ,8 ,19 ,1 ,0xA0000 ,0xA000 ,100 ,525 ,80 ,480 ,0, 0},
 { 0x053  ,M_EGA    ,640 ,480 ,80 ,25 ,8 ,19 ,1 ,0xA0000 ,0xA000 ,100 ,525 ,80 ,480 ,0, 0},
+
+{0xFFFF  ,M_ERROR  ,0   ,0   ,0  ,0  ,0 ,0  ,0 ,0x00000 ,0x0000 ,0   ,0   ,0  ,0   ,0 , 0},
 };
 
 VideoModeBlock ModeList_OTHER[]={
@@ -1566,7 +1568,11 @@ static unsigned int S3_ModeRefreshHz(void) {
 	return 70;
 }
 
+void VGA_SetSyncControl(uint8_t val);
+
 bool INT10_SetVideoMode(uint16_t mode) {
+	if (IS_VGA_ARCH) VGA_SetSyncControl(0); /* the monitor comes back on */
+
 	if (IS_EGA_ARCH) {
 		/* "After The War" forces EGA into 200-line CGA 8x8 text mode by
 		 * modifying the 16-bits at 0x487-0x488 to alter the EGA switches
@@ -2650,8 +2656,10 @@ dac_text16:
 		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 24)&0xff));
 		IO_Write(crtc_base,0x5a);
 		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 16)&0xff));
-		IO_Write(crtc_base,0x6b); // BIOS scratchpad
-		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 24)&0xff));
+		/* BIOS scratchpad (Extended BIOS Flag 3). ViRGE: 0, the Windows XP driver (s3mvirge.dll) takes bit 7 as the flat
+		 * panel of a laptop chip and waits for its second display, long enough to be stopped (bug check EAh) */
+		IO_Write(crtc_base,0x6b);
+		IO_Write(crtc_base+1u,S3_IsViRGE(s3Card) ? 0x00u : (uint8_t)((S3_LFB_BASE >> 24)&0xff));
 
 		/* Setup some remaining S3 registers */
 		if (!(S3_IsViRGE(s3Card))) { /* ViRGE: refresh flags, kept (see S3_ModeRefreshHz) */

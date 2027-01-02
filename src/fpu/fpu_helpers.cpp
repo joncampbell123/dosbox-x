@@ -125,19 +125,95 @@ void CalculatePartialRemainder(T& dividend, T divisor, RemainderMode mode)
 
 } // namespace
 
-bool CheckException()
+#ifdef FPU_HOST_DOUBLE
+bool extended_precision = false;
+
+soft80::Value SoftValue(int op)
 {
-    const auto raised = fpu.sw.reg & FPUStatusWord::exceptionMask;
-    const auto masked = fpu.cw.reg & FPUStatusWord::exceptionMask;
+    if (!fpu.use80[op]) {
+        FPU_Reg_64 source = {};
+        FPU_Reg_80 value = {};
+        source.raw = fpu.regs[op].raw;
+        float80::convertFrom(value, source);
+        return {value.raw.l, value.raw.h};
+    }
 
-    if ((raised & ~masked) == 0) return false;
+    soft80::Value value = {fpu.regs_80[op].raw.l, fpu.regs_80[op].raw.h};
+    if (IsUnsupported(fpu.regs_80[op])) {
+        // only the 8087 and 287 calculate with an unnormal
+        const uint16_t sign = value.se & 0x8000U;
+        auto exponent = value.se & 0x7FFFU;
+        if (value.m == 0) return {0, sign};
+        while (!(value.m >> 63) && exponent > 1) {
+            value.m <<= 1;
+            --exponent;
+        }
+        value.se = static_cast<uint16_t>(sign | ((value.m >> 63) ? exponent : 0));
+    }
+    return value;
+}
+#endif
 
+bool store_stopped = false;
+
+// IRQ 13 was raised for the exception that is pending now. The flags stay set until FNCLEX, and the
+// interrupt comes once for them, also after the handler has lowered the line (port F0h)
+static bool irq_raised = false;
+bool exception_new = false;
+
+bool RaiseUnmaskedException()
+{
+    store_stopped = false;
     fpu.sw.ES = true;
     fpu.sw.B = true;
 
-    if (!(cpu.cr0 & CR0_NUMERICERROR)) PIC_ActivateIRQ(fpu_irq);
+    if (!(cpu.cr0 & CR0_NUMERICERROR) && !irq_raised) {
+        irq_raised = true;
+        exception_new = true;
+        PIC_ActivateIRQ(fpu_irq);
+    }
 
     return true;
+}
+
+void LowerIRQ()
+{
+    if (fpu.sw.ES && !(cpu.cr0 & CR0_NUMERICERROR)) PIC_DeActivateIRQ(fpu_irq);
+    irq_raised = exception_new = false;
+}
+
+void StateReplaced()
+{
+    if (!fpu.sw.ES) irq_raised = false;
+    exception_new = false;
+}
+
+void UpdateSummary()
+{
+    // Without CR0.NE an exception that is not masked any more raises IRQ 13, and one that is masked now lowers it
+    // (checked on a Pentium MMX and a Zen 4)
+    if (FPU_UnmaskedExceptionPending()) {
+        RaiseUnmaskedException();
+        exception_new = false;
+    } else {
+        LowerIRQ();
+        fpu.sw.ES = fpu.sw.B = false;
+    }
+}
+
+bool StoreStops(unsigned int exceptions)
+{
+    if (!exceptions) return false;
+
+    const bool stops = (exceptions & ~fpu.cw.reg & (FPU_EX_INVALID | FPU_EX_OVERFLOW | FPU_EX_UNDERFLOW)) != 0;
+    if (stops) { // nothing is rounded then
+        exceptions &= ~static_cast<unsigned int>(FPU_EX_PRECISION);
+        fpu.sw.C1 = 0;
+    }
+    FPU_SetException(static_cast<uint16_t>(exceptions));
+    (void)CheckException();
+    store_stopped = stops;
+    return store_stopped;
 }
 
 bool IsRealMode()
@@ -153,9 +229,20 @@ bool UsesPacked16BitRealEnvironment()
     return IsRealMode() && FPU_ArchitectureType != FPU_ARCHTYPE_287;
 }
 
-bool UsesLinearRealModePointers()
+/* Before a host operation whose exceptions SetStatusFromHostExceptions() adds to the status word.
+ * The host flags are sticky like the status word's, so one already set whose status bit is set
+ * too cannot change what SetStatusFromHostExceptions() gives: only clear them when a set flag's
+ * status bit is not set (after FCLEX, FINIT, FLDENV and the like, or other host code). Clearing
+ * writes FPSR, which is slow on some hosts (ARM64); testing only reads it. */
+void ClearHostExceptions()
 {
-    return IsRealMode() && FPU_ArchitectureType != FPU_ARCHTYPE_287;
+    int recorded = 0;
+    if (fpu.sw.IE) recorded |= FE_INVALID;
+    if (fpu.sw.ZE) recorded |= FE_DIVBYZERO;
+    if (fpu.sw.OE) recorded |= FE_OVERFLOW;
+    if (fpu.sw.UE) recorded |= FE_UNDERFLOW;
+    if (fpu.sw.PE) recorded |= FE_INEXACT;
+    if (std::fetestexcept(FE_ALL_EXCEPT) & ~recorded) std::feclearexcept(FE_ALL_EXCEPT);
 }
 
 void SetStatusFromHostExceptions()
@@ -197,6 +284,7 @@ uint16_t GetTag()
 
 InputClass ClassifyInput(int op)
 {
+    if (InputIsUnsupported(op)) return InputClass::Unsupported; // also a pseudo-NaN
 #if C_FPU_X86 || defined(HAS_LONG_DOUBLE)
     return Classify(fpu.regs_80[op]);
 #else
@@ -228,9 +316,8 @@ void SetInfinity(int pos, bool negative)
 #endif
 }
 
-bool StackValid(int pos)
+bool StackFault(int pos)
 {
-    if (fpu.regvalid[pos]) return true;
     fpu.sw.IE = 1;
     fpu.sw.SF = 1;
     fpu.sw.C1 = 0;
@@ -275,6 +362,18 @@ bool InputIsZero(int op)
 #else
     return fpu.use80[op] ? IsZero(fpu.regs_80[op]) : IsZero(fpu.regs[op]);
 #endif
+}
+
+bool RemainderIsDividend(int dividend, int divisor)
+{
+    if (InputIsZero(dividend)) return true;
+#if C_FPU_X86
+    // an underflow if that is not masked, but not on a Pentium MMX
+    if (CPU_IsOpteron() && InputIsSubnormal(dividend)) return false;
+#elif defined(FPU_HOST_DOUBLE)
+    if (extended_precision && CPU_IsOpteron() && InputIsSubnormal(dividend)) return false;
+#endif
+    return InputIsInfinity(divisor);
 }
 
 bool CheckInputDenormals(int op)
@@ -361,6 +460,7 @@ static FPU_Reg_80 PropagatedNaN(int op1, int op2)
 
 bool CheckInputs(int op1, int op2, bool propagate_nan)
 {
+    fpu.sw.C1 = 0; // stays so if nothing is rounded
     const auto op2_valid = StackValid(op2);
     const auto op1_valid = StackValid(op1);
     if (!op1_valid || !op2_valid) return true;
@@ -405,8 +505,13 @@ void RaiseLoadExceptions(bool denormal, bool signaling_nan)
 bool Compare(int op1, int op2, bool ordered)
 {
     const auto has_nan = CheckInputs(op1, op2, false);
-    if (has_nan && CheckException()) return true;
-    if (!has_nan && CheckInputDenormals(op1, op2)) return true;
+    // The condition codes are set also with an exception that is not masked (checked on a Pentium MMX and a
+    // Zen 4; Intel's manual says otherwise)
+    if (has_nan && CheckException()) {
+        SetComparisonFlags(true, false, false);
+        return true;
+    }
+    if (!has_nan && (InputIsSubnormal(op1) || InputIsSubnormal(op2))) fpu.sw.DE = 1;
 
     // An 8087/287 compares infinities as equal regardless of their signs.
     if (FPU_ArchitectureType < FPU_ARCHTYPE_387 &&
@@ -426,6 +531,19 @@ bool Compare(int op1, int op2, bool ordered)
     const auto a = fpu.regs_80[op1].v;
     const auto b = fpu.regs_80[op2].v;
  #else
+    if (extended_precision) {
+        if (has_nan) {
+            if (ordered)
+                fpu.sw.IE = 1;
+            SetComparisonFlags(true, false, false);
+        } else {
+            const auto order = soft80::compare(SoftValue(op1), SoftValue(op2));
+            SetComparisonFlags(false, order == 0, order < 0);
+        }
+        return CheckException();
+    }
+    if (fpu.use80[op1]) fpu.regs[op1].v = float80::convertToDouble(fpu.regs_80[op1]);
+    if (fpu.use80[op2]) fpu.regs[op2].v = float80::convertToDouble(fpu.regs_80[op2]);
     const auto a = fpu.regs[op1].v;
     const auto b = fpu.regs[op2].v;
  #endif
@@ -448,25 +566,22 @@ void CompareToCpuFlags(int op1, int op2, bool ordered)
     SETFLAGBIT(SF, false);
     SETFLAGBIT(AF, false);
 
-    const auto old_c0 = fpu.sw.C0;
-    const auto old_c2 = fpu.sw.C2;
-    const auto old_c3 = fpu.sw.C3;
+    // not auto: that copies the whole status word, and back again below
+    const bool old_c0 = fpu.sw.C0;
+    // Intel's CPUs clear C1, AMD's leave it as it is (checked on a Zen 4)
+    const bool new_c1 = CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON && fpu.sw.C1;
+    const bool old_c2 = fpu.sw.C2;
+    const bool old_c3 = fpu.sw.C3;
 
-    if (Compare(op1, op2, ordered)) {
-        fpu.sw.C0 = old_c0;
-        fpu.sw.C1 = 0;
-        fpu.sw.C2 = old_c2;
-        fpu.sw.C3 = old_c3;
-        return;
-    }
+    Compare(op1, op2, ordered); // the flags are set also with an exception that is not masked
 
-    const auto compare_c0 = fpu.sw.C0;
-    const auto compare_c2 = fpu.sw.C2;
-    const auto compare_c3 = fpu.sw.C3;
+    const bool compare_c0 = fpu.sw.C0;
+    const bool compare_c2 = fpu.sw.C2;
+    const bool compare_c3 = fpu.sw.C3;
 
-    // FCOMI and FUCOMI leave C0, C2, and C3 unchanged and clear C1.
+    // FCOMI and FUCOMI leave C0, C2, and C3 unchanged.
     fpu.sw.C0 = old_c0;
-    fpu.sw.C1 = 0;
+    fpu.sw.C1 = new_c1;
     fpu.sw.C2 = old_c2;
     fpu.sw.C3 = old_c3;
 
@@ -491,197 +606,29 @@ static PhysPt FPU_FindEscape(PhysPt code)
     return code;
 }
 
-static SegNames FPU_GetOperandSegment(uint32_t instruction_pointer, Bitu rm)
-{
-    auto code = SegPhys(cs) + instruction_pointer;
-    auto address_32bit = cpu.code.big;
-    auto segment = ds;
-    auto segment_override = false;
-
-    for (auto i = 0; i < 15; ++i, ++code) {
-        switch (mem_readb(code)) {
-        case 0x26: segment = es; segment_override = true; continue;
-        case 0x2e: segment = cs; segment_override = true; continue;
-        case 0x36: segment = ss; segment_override = true; continue;
-        case 0x3e: segment = ds; segment_override = true; continue;
-        case 0x64: segment = fs; segment_override = true; continue;
-        case 0x65: segment = gs; segment_override = true; continue;
-        case 0x66:
-        case 0xf0:
-        case 0xf2:
-        case 0xf3: continue;
-        case 0x67: address_32bit = !address_32bit; continue;
-        default: break;
-        }
-        break;
-    }
-
-    if (segment_override)
-        return segment;
-
-    const auto mod = (rm >> 6u) & 3u;
-    const auto base = rm & 7u;
-    auto uses_ss = false;
-    if (address_32bit) {
-        uses_ss = (base == 5 && mod != 0);
-        if (base == 4) {
-            const auto escape = FPU_FindEscape(SegPhys(cs) + instruction_pointer);
-            const auto sib_base = mem_readb(escape + 2) & 7u;
-            uses_ss = sib_base == 4 || (sib_base == 5 && mod != 0);
-        }
-    } else {
-        uses_ss = base == 2 || base == 3 || (base == 6 && mod != 0);
-    }
-    return uses_ss ? ss : ds;
-}
-
-static bool FPU_Uses32BitAddressing(uint32_t instruction_pointer)
-{
-    auto address_32bit = cpu.code.big;
-    auto code = SegPhys(cs) + instruction_pointer;
-    for (auto i = 0; i < 15; ++i, ++code) {
-        const auto byte = mem_readb(code);
-        if (byte == 0x67) {
-            address_32bit = !address_32bit;
-        } else if (byte != 0x26 && byte != 0x2e && byte != 0x36 &&
-                   byte != 0x3e && byte != 0x64 && byte != 0x65 &&
-                   byte != 0x66 && byte != 0xf0 && byte != 0xf2 &&
-                   byte != 0xf3) {
-            break;
-        }
-    }
-    return address_32bit;
-}
-
-static uint32_t FPU_GetReg32(Bitu reg)
-{
-    switch (reg) {
-    case 0: return reg_eax;
-    case 1: return reg_ecx;
-    case 2: return reg_edx;
-    case 3: return reg_ebx;
-    case 4: return reg_esp;
-    case 5: return reg_ebp;
-    case 6: return reg_esi;
-    default: return reg_edi;
-    }
-}
-
-static uint32_t FPU_GetDynOperandOffset(uint32_t instruction_pointer, Bitu rm)
-{
-    const auto escape = FPU_FindEscape(SegPhys(cs) + instruction_pointer);
-    auto code = escape + 2; // Skip the ESC and ModR/M bytes.
-    const auto mod = (rm >> 6u) & 3u;
-    const auto base = rm & 7u;
-
-    if (FPU_Uses32BitAddressing(instruction_pointer)) {
-        uint32_t offset = 0;
-        auto displacement = 0;
-        if (base == 4) {
-            const auto sib = mem_readb(code++);
-            const auto sib_base = sib & 7u;
-            const auto sib_index = (sib >> 3u) & 7u;
-            if (sib_index != 4)
-                offset = FPU_GetReg32(sib_index) << (sib >> 6u);
-            if (mod != 0 || sib_base != 5)
-                offset += FPU_GetReg32(sib_base);
-            else
-                displacement = 4;
-        } else if (mod != 0 || base != 5) {
-            offset = FPU_GetReg32(base);
-        } else {
-            displacement = 4;
-        }
-
-        if (mod == 1) {
-            offset += static_cast<int8_t>(mem_readb(code));
-        } else if (mod == 2 || displacement == 4) {
-            offset += static_cast<int32_t>(mem_readd(code));
-        }
-        return offset;
-    }
-
-    uint16_t offset = 0;
-    switch (base) {
-    case 0: offset = reg_bx + reg_si; break;
-    case 1: offset = reg_bx + reg_di; break;
-    case 2: offset = reg_bp + reg_si; break;
-    case 3: offset = reg_bp + reg_di; break;
-    case 4: offset = reg_si; break;
-    case 5: offset = reg_di; break;
-    case 6:
-        if (mod != 0) offset = reg_bp;
-        break;
-    case 7: offset = reg_bx; break;
-    }
-    if (mod == 0 && base == 6)
-        offset = mem_readw(code);
-    else if (mod == 1)
-        offset = static_cast<uint16_t>(offset + static_cast<int8_t>(mem_readb(code)));
-    else if (mod == 2)
-        offset = static_cast<uint16_t>(offset + static_cast<int16_t>(mem_readw(code)));
-    return offset;
-}
-
 } // namespace
 
-void FPU_RecordExceptionContext(Bitu escape, Bitu rm, bool has_data_pointer,
-                                PhysPt data_pointer)
-{
-    auto opcode_pointer = reg_eip;
-    // The 8087 records the ESC byte itself, whereas later x87s record the
-    // complete instruction including prefixes.
-    if (FPU_ArchitectureType <= FPU_ARCHTYPE_8087) {
-        opcode_pointer = static_cast<uint32_t>(
-                FPU_FindEscape(SegPhys(cs) + reg_eip) - SegPhys(cs));
-    }
+FPU_LastInstruction fpu_last;
 
-    const auto data_segment = FPU_GetOperandSegment(reg_eip, rm);
-    const auto data_offset = has_data_pointer
-                                     ? static_cast<uint32_t>(data_pointer - SegPhys(data_segment))
-                                     : 0;
-    const auto instruction_offset = FPU_ArchitectureType <= FPU_ARCHTYPE_8087
-                                            ? opcode_pointer
-                                            : reg_eip;
-    fpu.fip = fpu_detail::UsesLinearRealModePointers()
-                      ? SegPhys(cs) + instruction_offset
-                      : instruction_offset;
-    fpu.fcs = SegValue(cs);
-    fpu.fop = static_cast<uint16_t>((escape << 8u) | rm);
-    fpu.fdp = has_data_pointer && fpu_detail::UsesLinearRealModePointers()
-                      ? data_pointer
-                      : data_offset;
-    fpu.fds = has_data_pointer ? SegValue(data_segment) : 0;
-}
-
-void FPU_RecordExceptionContextFromDynCPU(uint32_t instruction_pointer_offset,
-                                          uint16_t opcode)
+void FPU_ResolvePointers()
 {
-    const auto instruction_pointer = reg_eip + instruction_pointer_offset;
-    auto opcode_pointer = instruction_pointer;
-    if (FPU_ArchitectureType <= FPU_ARCHTYPE_8087) {
-        opcode_pointer = static_cast<uint32_t>(
-                FPU_FindEscape(SegPhys(cs) + instruction_pointer) - SegPhys(cs));
+    if (fpu_last.insn != 0) {
+        const auto mask = (fpu_last.insn & FPU_LAST_BIG) ? 0xffffffffu : 0xffffu;
+        fpu.fip = (fpu_last.eip + (fpu_last.insn >> FPU_LAST_OFFSET_SHIFT)) & mask;
+        fpu.fcs = static_cast<uint16_t>(fpu_last.cs);
+        fpu.fop = static_cast<uint16_t>(fpu_last.insn & FPU_LAST_FOP);
+        // The 8087 records the ESC byte itself, whereas later x87s record the
+        // complete instruction including prefixes. (It only runs in real mode.)
+        if (FPU_ArchitectureType <= FPU_ARCHTYPE_8087) {
+            const auto base = static_cast<PhysPt>(fpu.fcs) << 4u;
+            fpu.fip = (FPU_FindEscape(base + fpu.fip) - base) & 0xffffu;
+        }
+        fpu_last.insn = 0;
     }
-    const auto instruction_offset = FPU_ArchitectureType <= FPU_ARCHTYPE_8087
-                                            ? opcode_pointer
-                                            : instruction_pointer;
-    fpu.fip = fpu_detail::UsesLinearRealModePointers()
-                      ? SegPhys(cs) + instruction_offset
-                      : instruction_offset;
-    fpu.fcs = SegValue(cs);
-    fpu.fop = opcode & 0x7ffu;
-    const auto rm = opcode & 0xffu;
-    if (rm < 0xc0) {
-        const auto segment = FPU_GetOperandSegment(instruction_pointer, rm);
-        const auto offset = FPU_GetDynOperandOffset(instruction_pointer, rm);
-        fpu.fdp = fpu_detail::UsesLinearRealModePointers()
-                          ? SegPhys(segment) + offset
-                          : offset;
-        fpu.fds = SegValue(segment);
-    } else {
-        fpu.fdp = 0;
-        fpu.fds = 0;
+    if (fpu_last.ds != FPU_LAST_NO_OPERAND) {
+        fpu.fdp = fpu_last.ea - fpu_last.ds_base;
+        fpu.fds = static_cast<uint16_t>(fpu_last.ds);
+        fpu_last.ds = FPU_LAST_NO_OPERAND;
     }
 }
 
@@ -690,6 +637,21 @@ bool FPU_UnmaskedExceptionPending()
     const auto raised = fpu.sw.reg & FPUStatusWord::exceptionMask;
     const auto masked = fpu.cw.reg & FPUStatusWord::exceptionMask;
     return (raised & ~masked) != 0;
+}
+
+bool FPU_IRQWaiting()
+{
+    fpu_detail::exception_new = false; // the next instruction
+    if (CPU_ArchitectureType < CPU_ARCHTYPE_286) return false;
+    return fpu.sw.ES && PIC_CanDeliverIRQ(fpu_detail::fpu_irq);
+}
+
+void FPU_RaiseIRQ()
+{
+    PIC_DeActivateIRQ(fpu_detail::fpu_irq);
+    PIC_ActivateIRQ(fpu_detail::fpu_irq);
+    fpu_detail::irq_raised = true;
+    fpu_detail::exception_new = false;
 }
 
 bool FPU_NumericExceptionPending()

@@ -41,9 +41,7 @@
 #include "cpu.h"
 #include "cs4231.h"
 #include "gusmax.h"
-#if defined(_MSC_VER) || defined(__MINGW64__)
-#include "mic_input_win32.h"
-#endif
+#include "mic_input.h"
 using namespace std;
 
 #if defined(_MSC_VER)
@@ -2697,6 +2695,7 @@ void GUS_StartDMA() {
  * inverts the MSB. There is no line in, so the input is what "recording source" in [gus] says. */
 enum { GUS_REC_SILENCE=0, GUS_REC_HISS, GUS_REC_1KHZ_TONE, GUS_REC_MICROPHONE };
 static unsigned int gus_recording_source = GUS_REC_SILENCE;
+static MicClient gus_mic_client;
 static bool GUS_Sampling_Active = false;
 static double gus_samp_frac = 0;
 static double gus_tone_angle = 0;
@@ -2727,12 +2726,10 @@ static void GUS_GenerateInput(uint8_t *buf,unsigned int bytes,bool stereo) {
 				if (stereo && i < bytes) buf[i++] = v;
 			}
 			break;
-#if defined(_MSC_VER) || defined(__MINGW64__)
 		case GUS_REC_MICROPHONE:
-			MIC_GenerateInput(buf,bytes,(uint32_t)rate,stereo,false); /* 8-bit unsigned */
+			MIC_GenerateInput(gus_mic_client,buf,bytes,rate,stereo,false); /* 8-bit unsigned */
 			for (unsigned int i=0;i < bytes;i++) buf[i] ^= 0x80;
 			break;
-#endif
 		default:
 			memset(buf,0,bytes);
 			break;
@@ -3577,13 +3574,7 @@ class GUS:public Module_base{
 			Section_prop * section=static_cast<Section_prop *>(configuration);
 			if(!section->Get_bool("gus")||control->opt_silent) return;
 
-			{
-				const char *s = section->Get_string("recording source");
-				if (!strcmp(s,"hiss")) gus_recording_source = GUS_REC_HISS;
-				else if (!strcmp(s,"1khz tone")) gus_recording_source = GUS_REC_1KHZ_TONE;
-				else if (!strcmp(s,"microphone")) gus_recording_source = GUS_REC_MICROPHONE;
-				else gus_recording_source = GUS_REC_SILENCE;
-			}
+			gus_recording_source = MIC_SourceFromString(section->Get_string("recording source"));
 
 			gus_enable = true;
 			memset(&myGUS,0,sizeof(myGUS));
@@ -4028,7 +4019,14 @@ void GUS_DOS_Boot(Section *sec) {
 	if (test != NULL) test->DOS_Startup();
 }
 
+/* the recording source can change at any time */
+static void GUS_OnPropChange(Section *sec) {
+	gus_recording_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+	if (gus_max_present) gus_max_codec.SetRecordingSource((CS4231RecSource)gus_recording_source);
+}
+
 void GUS_Init() {
+	control->GetSection("gus")->onpropchange.push_back(&GUS_OnPropChange);
 	LOG(LOG_MISC,LOG_DEBUG)("Initializing Gravis Ultrasound emulation");
 
 	AddExitFunction(AddExitFunctionFuncPair(GUS_ShutDown),true);

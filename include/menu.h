@@ -267,7 +267,7 @@ class DOSBoxMenu {
                 void                    placeItem(DOSBoxMenu &menu,int x,int y,bool isTopLevel=false);
                 void                    placeItemFinal(DOSBoxMenu &menu,int finalwidth,bool isTopLevel=false);
                 void                    layoutSubmenu(DOSBoxMenu &menu, bool isTopLevel=false);
-                void                    updateScreenFromPopup(DOSBoxMenu &menu);
+                const SDL_Rect&         get_popup_box(void) const { return popupBox; }
                 void                    updateScreenFromItem(DOSBoxMenu &menu);
                 void                    drawBackground(DOSBoxMenu &menu);
             public:

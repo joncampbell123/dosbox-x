@@ -30,6 +30,7 @@ extern bool do_lds_wraparound;
 bool CPU_RDMSR();
 bool CPU_WRMSR();
 extern bool enable_msr;
+extern bool enable_syscall;
 bool CPU_SYSENTER();
 bool CPU_SYSEXIT();
 
@@ -51,11 +52,11 @@ extern bool ignore_opcode_63;
 #define LoadMb(off) (Core_EALimitCheck(off,1u),mem_readb_inline(off))
 #define LoadMw(off) (Core_EALimitCheck(off,2u),mem_readw_inline(off))
 #define LoadMd(off) (Core_EALimitCheck(off,4u),mem_readd_inline(off))
-#define LoadMq(off) (Core_EALimitCheck(off,8u),(((uint64_t)mem_readd_inline(off+4)<<(uint64_t)32) | (uint64_t)mem_readd_inline(off)))
+#define LoadMq(off) (Core_EALimitCheck(off,8u),mem_readq_inline(off))
 #define SaveMb(off,val)	{Core_EALimitCheck(off,1u,true);mem_writeb_inline(off,val);}
 #define SaveMw(off,val)	{Core_EALimitCheck(off,2u,true);mem_writew_inline(off,val);}
 #define SaveMd(off,val)	{Core_EALimitCheck(off,4u,true);mem_writed_inline(off,val);}
-#define SaveMq(off,val) {Core_EALimitCheck(off,8u,true);mem_writed_inline(off,((uint32_t)(val))&0xffffffff);mem_writed_inline(off+4,(((uint64_t)(val))>>((uint64_t)32))&0xffffffff);}
+#define SaveMq(off,val) {Core_EALimitCheck(off,8u,true);mem_writeq_inline(off,(uint64_t)(val));}
 
 #include "lock.h"
 static INLINE uint8_t LockPrefixRead(PhysPt address) {
@@ -136,25 +137,57 @@ static INLINE void FetchDiscardb() {
 	core.cseip+=1;
 }
 
+/* instruction fetch: through the fetch cache (the read TLB entry of the current code page, see
+ * paging.h) while the bytes are inside that page, else through the TLB, refilling the cache */
+static CORE_NOINLINE uint8_t FetchSlowb(const LinearPt a) {
+	PAGING_FetchNX(a,1);
+	const HostPt tlb_addr=get_tlb_read(a);
+	if (tlb_addr) {
+		paging_fetch_page=(uint32_t)(a>>12u);
+		paging_fetch_host=tlb_addr;
+		return host_readb(tlb_addr+a);
+	}
+	return mem_readb_inline(a);
+}
+
 static INLINE uint8_t FetchPeekb() {
-	uint8_t temp=mem_readb_inline(core.cseip);
+	const LinearPt a=core.cseip;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page)) return host_readb(paging_fetch_host+a);
+	return FetchSlowb(a);
+}
+
+static INLINE uint8_t FetchbAt(const LinearPt a) {
+	uint8_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page)) temp=host_readb(paging_fetch_host+a);
+	else temp=FetchSlowb(a);
+	core.cseip=a+1;
 	return temp;
 }
 
 static INLINE uint8_t Fetchb() {
-	uint8_t temp=mem_readb_inline(core.cseip);
-	core.cseip+=1;
+	const LinearPt a=core.cseip;
+	uint8_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page)) temp=host_readb(paging_fetch_host+a);
+	else temp=FetchSlowb(a);
+	core.cseip=a+1;
 	return temp;
 }
 
 static INLINE uint16_t Fetchw() {
-	uint16_t temp=mem_readw_inline(core.cseip);
-	core.cseip+=2;
+	const LinearPt a=core.cseip;
+	uint16_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page && (a&0xfffu) < 0xfffu)) temp=host_readw(paging_fetch_host+a);
+	else { PAGING_FetchNX(a,2); temp=mem_readw_inline(a); }
+	core.cseip=a+2;
 	return temp;
 }
+
 static INLINE uint32_t Fetchd() {
-	uint32_t temp=mem_readd_inline(core.cseip);
-	core.cseip+=4;
+	const LinearPt a=core.cseip;
+	uint32_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page && (a&0xfffu) < 0xffdu)) temp=host_readd(paging_fetch_host+a);
+	else { PAGING_FetchNX(a,4); temp=mem_readd_inline(a); }
+	core.cseip=a+4;
 	return temp;
 }
 
@@ -175,9 +208,12 @@ static Bits CPU_Core_Normal_Run_Loop(void) {
 		return CBRET_NONE;
 
 	while (CPU_Cycles-->0) {
-		LOADIP;
+		Bitu opcode;
+		const PhysPt ip=(PhysPt)(SegBase(cs)+reg_eip);
+		const Bitu opidx=cpu.code.big*(Bitu)0x200u;
+		core.cseip=ip;
 		last_prefix=MP_NONE;
-		core.opcode_index=cpu.code.big*(Bitu)0x200u;
+		core.opcode_index=opidx;
 		core.prefixes=cpu.code.big;
 		last_ea86_offset=0;
 		core.ea_table=&EATable[cpu.code.big*256u];
@@ -195,8 +231,14 @@ static Bits CPU_Core_Normal_Run_Loop(void) {
 #endif
 #endif
 		cycle_count++;
+		/* the first opcode byte from the values just computed, not reloaded from core (the prefixes
+		 * come back through restart_opcode) */
+		opcode=opidx+FetchbAt(ip);
+		goto dispatch_opcode;
 restart_opcode:
-		switch (core.opcode_index+Fetchb()) {
+		opcode=core.opcode_index+Fetchb();
+dispatch_opcode:
+		switch (opcode) {
 		#include "core_normal/prefix_none.h"
 		#include "core_normal/prefix_0f.h"
 		#include "core_normal/prefix_66.h"
@@ -223,7 +265,7 @@ restart_opcode:
 			CPU_Exception(6,0);
 			continue;
 		gp_fault:
-			LOG_MSG("Segment limit violation");
+			LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 			CPU_Exception(EXCEPTION_GP,0);
 			continue;
 		}
@@ -253,13 +295,15 @@ Bits CPU_Core_Normal_Run(void) {
 }
 
 Bits CPU_Core_Normal_Trap_Run(void) {
-	Bits oldCycles = CPU_Cycles;
+	const cpu_cycles_count_t rest = CPU_Cycles - 1; /* of the time slice */
+	CPU_CycleLeft += rest; /* the emulated time stays right, see PIC_TickIndexND() */
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
 	Bits ret=CPU_Core_Normal_Run();
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
-	CPU_Cycles = oldCycles-1;
+	CPU_CycleLeft -= rest;
+	CPU_Cycles = rest;
 	cpudecoder = &CPU_Core_Normal_Run;
 
 	return ret;

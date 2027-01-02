@@ -179,8 +179,11 @@ typedef struct {
   uint16_t address_cnt;  // 06,07h read/write ; address counter
 
     //
-    // Page 3  - should never be modified.
+    // Page 3  - RTL8019AS configuration, not on the original NE2000
     //
+  uint8_t  rtl_eecr;     // 01h read/write ; EEPROM command register, enables writing to CONFIG2, CONFIG3
+  uint8_t  rtl_config2;  // 05h read/write ; media type
+  uint8_t  rtl_config3;  // 06h read/write ; power down
 
     // Novell ASIC state
   uint8_t  macaddr[32];          // ASIC ROM'd MAC address, even bytes
@@ -191,6 +194,12 @@ typedef struct {
   int    base_irq;
   int    tx_timer_index;
   int    tx_timer_active;
+  bool   rtl8019as;     // card type: Realtek registers (also RTL8029AS), false is the original NE2000
+  bool   rtl8029as;     // card type: RTL8029AS, on the PCI bus
+  bool   rtl8139;       // card type: RTL8139, on the PCI bus. rtl8139.cpp emulates it, this has only the address and IRQ
+  bool   pnp;           // card type: RTL8019AS in ISA Plug & Play mode
+  bool   active;        // the guest has not deactivated it (Plug & Play, PCI I/O enable)
+  bool   tx_nolink;     // no link when the transmission started
 } bx_ne2k_t;
 
 
@@ -207,6 +216,10 @@ public:
 
   /* TODO: Setup SDL */
   //eth_pktmover_c *ethdev;
+
+  bool running(void) const;
+  void raise_irq(void);
+  void lower_irq(void);
 
   BX_NE2K_SMF uint32_t read_cr(void);
   BX_NE2K_SMF void   write_cr(uint32_t value);

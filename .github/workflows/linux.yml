@@ -344,7 +344,7 @@ jobs:
       - name: Install libraries
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y nasm fluidsynth libfluidsynth-dev libpcap-dev libslirp-dev libglu1-mesa-dev freeglut3-dev mesa-common-dev libpng-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev libavcodec-extra dpkg-dev libvulkan-dev
+          sudo apt-get install -y nasm fluidsynth libfluidsynth-dev libpcap-dev libslirp-dev libglu1-mesa-dev freeglut3-dev mesa-common-dev libpng-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev libavcodec-extra dpkg-dev libvulkan-dev appstream
           mkdir src/bin
       - name: Update build info
         shell: bash
@@ -514,6 +514,11 @@ jobs:
           mkdir -p "$appdir/usr/share/dosbox-x/drivez"
           mkdir -p "$appdir/usr/share/dosbox-x/glshaders"
           mkdir -p "$appdir/usr/share/dosbox-x/languages"
+          mkdir -p "$appdir/usr/share/metainfo"
+          cp "$top/contrib/linux/com.dosbox_x.DOSBox-X.metainfo.xml" \
+             "$appdir/usr/share/metainfo/com.dosbox_x.DOSBox-X.appdata.xml"
+          sed -i "s/@PACKAGE_VERSION@/${VERSION}/g" \
+             "$appdir/usr/share/metainfo/com.dosbox_x.DOSBox-X.appdata.xml"
           cp "$top/src/bin/dosbox-x-sdl1" "$appdir/usr/bin/"
           cp "$top/src/bin/dosbox-x-sdl2" "$appdir/usr/bin/"
           ln -s dosbox-x-sdl2 "$appdir/usr/bin/dosbox-x"
@@ -532,17 +537,8 @@ jobs:
              "$appdir/usr/share/icons/hicolor/256x256/apps/dosbox-x.svg"
           cp "$top/contrib/icons/dosbox-x.png" \
              "$appdir/dosbox-x.png"
-          
-          cat > "$appdir/dosbox-x.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=DOSBox-X
-          Comment=DOSBox-X DOS emulator
-          Exec=dosbox-x
-          Icon=dosbox-x
-          Categories=Game;Emulator;
-          Terminal=true
-          EOF
+          cp "$top/contrib/linux/com.dosbox_x.DOSBox-X.desktop" \
+             "$appdir/"
           
           cat > "$appdir/AppRun" <<'EOF'
           #!/bin/sh
@@ -580,7 +576,7 @@ jobs:
           appdir="$top/DOSBox-X.AppDir"
           ./linuxdeploy-x86_64.AppImage \
             --appdir "$appdir" \
-            --desktop-file "$appdir/dosbox-x.desktop" \
+            --desktop-file "$appdir/com.dosbox_x.DOSBox-X.desktop" \
             --executable "$appdir/usr/bin/dosbox-x-sdl1" \
             --executable "$appdir/usr/bin/dosbox-x-sdl2"
           appimage="$top/dosbox-x_${{ env.timestamp }}nightly_amd64.AppImage"

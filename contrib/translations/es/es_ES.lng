@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:Spanish (Spain)
 :DOSBOX-X:CODEPAGE:858
-:DOSBOX-X:VERSION:2026.12.01
+:DOSBOX-X:VERSION:2027.01.01
 :DOSBOX-X:REMARK:
 :AUTOEXEC_CONFIGFILE_HELP
 Las líneas de esta sección se iniciarán al inicio.
@@ -1756,7 +1756,7 @@ Y puedes hacer mucho mas con la ←[33mbarra de menu desplegables←[37m.
 ←[32mEj←[37m: Prueba en salida de video ←[33mTrueType font←[37m u ←[33mOpenGL pixel-perfect←[37m
 .
 :SHELL_STARTUP_TEXT2_PC98
-Para lanzar ←[33m"Configuration Tool"←[37m usa ←[31mhost+C←[37m. La tecla HOST es ←[32mF11←[37m.
+Para lanzar ←[33m"Configuration Tool"←[37m usa ←[31mhost+C←[37m. La tecla HOST es ←[32m{host}←[37m.
 Para activar el ←[33m"Mapper Editor"←[37m para asignar teclas, usa ←[31mhost+M←[37m.  
 Para conmutar entre pantalla completa o modo ventana, usa ←[31mhost+F←[37m. 
 Para ajustar la velocidad de CPU, usa ←[31mhost+MAS←[37m o ←[31mhost+MENOS←[37m.      
@@ -1785,9 +1785,9 @@ Y puedes hacer más cosas en DOSBox-X con la ←[33mbarra de menús desplegables
 ←[36mAlgunos atajos útiles ya predeterminados:                                   ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- conmutar entre ventana normal y pantalla completa con el atajo ←[31mF11 ←[37m+ ←[31mF←[37m ←[37m   
-- lanzar ←[33mHerramienta de configuración←[37m ←[31mF11 ←[37m+ ←[31mC←[37m←[37m / ←[33mEditor de Mapper←[37m ←[31mF11 ←[37m+ ←[31mM←[37m    ←[37m
-- subir o bajar la velocidad de emulación: ←[31mF11 ←[37m+ ←[31mMAS←[37m←[37m sube / ←[31mF11 ←[37m+ ←[31mMENOS←[37m baja←[37m
+- conmutar entre ventana normal y pantalla completa con el atajo ←[31m{host} ←[37m+ ←[31mF←[37m ←[37m   
+- lanzar ←[33mHerramienta de configuración←[37m ←[31m{host} ←[37m+ ←[31mC←[37m←[37m / ←[33mEditor de Mapper←[37m ←[31m{host} ←[37m+ ←[31mM←[37m    ←[37m
+- subir o bajar la velocidad de emulación: ←[31m{host} ←[37m+ ←[31mMAS←[37m←[37m sube / ←[31m{host} ←[37m+ ←[31mMENOS←[37m baja←[37m
 .
 :SHELL_STARTUP_DOSV
 ←[32mModo DOS/V←[37m activado. Prueba también ←[32mTTF modo CJK ←[37m para emulación DOS convencional.
@@ -3891,11 +3891,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -3937,8 +3939,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)

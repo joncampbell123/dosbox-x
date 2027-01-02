@@ -24,9 +24,12 @@
 #include "timer.h"
 #include "cpu.h"
 #include "pic.h"
+#include "apic.h"
+#include "hpet.h"
 #include "inout.h"
 #include "mem.h"
 #include "bios_disk.h"
+#include "ide.h"
 #include "setup.h"
 #include "cross.h" //fmod on certain platforms
 #include "control.h"
@@ -151,11 +154,9 @@ static void cmos_checkalarm(void) {
 static void cmos_timerevent(Bitu val) {
     (void)val;//UNUSED
     {
-        double index = PIC_FullIndex();
-        //double remd = fma((index/(double)cmos.timer.delay), -(double)cmos.timer.delay, index); // no, this doesn't work
-        double remd = fmod(index, (double)cmos.timer.delay); // original delay calculation
-        //double remd = index - trunc(index / (double)cmos.timer.delay) * (double)cmos.timer.delay; // alternative fix
-        //LOG_MSG("cmos timerevent: index=%f, interval=%f", index, cmos.timer.delay - remd);
+        /* The time this event was meant for, not the time now: PIC_AddEvent() counts from there as well. With the time now, an
+         * event that came late made the next one early by as much, and that one was followed by an extra one at once. */
+        double index = PIC_GetCurrentEventTime();
 
         // Periodic Interrupt Flag (PF)
         if (cmos.regs[0xb] & 0x40) cmos.regs[0xc] |= 0x40;
@@ -179,7 +180,7 @@ static void cmos_timerevent(Bitu val) {
         }
 
         if (cmos.regs[0xb] & 0x40) { /* PIE */
-            PIC_AddEvent(cmos_timerevent, (float)((double)cmos.timer.delay - remd));
+            PIC_AddEvent(cmos_timerevent, cmos.timer.delay); /* cmos_checktimer() put the first one on a whole period */
         }
         else { /* UIE, or the RTC always ticks once a second anyway */
             double delay = (double)cmos.last.ended + 1000 - index;
@@ -189,7 +190,7 @@ static void cmos_timerevent(Bitu val) {
     }
     if (cmos.timer.acknowledged && (cmos.regs[0x0c] & 0x70/*PIE|AIE|UIE*/)) {
         cmos.timer.acknowledged=false;
-        PIC_ActivateIRQ(8);
+        if (!hpet_legacy) PIC_ActivateIRQ(8); /* the HPET can have it */
     }
 }
 
@@ -389,6 +390,11 @@ unsigned char CMOS_GetShutdownByte() {
  *                                 Here at DOSBox-X, as many DOSBox forks are, we're not that stingy.
  */
 
+/* the hard disks the setup program of a real PC would list: not those on a SCSI host adapter or a SATA controller */
+static bool cmos_has_disk(unsigned int n) {
+    return imageDiskList[n] != NULL && !IDE_BIOS_DiskIsSCSI(n);
+}
+
 static Bitu cmos_readreg(Bitu port,Bitu iolen) {
     (void)port;//UNUSED
     (void)iolen;//UNUSED
@@ -438,6 +444,9 @@ static Bitu cmos_readreg(Bitu port,Bitu iolen) {
     case 0x0c:      /* Status register C */
     {
         cmos.timer.acknowledged=true;
+        /* The line goes down. Only for the I/O APIC, where it can be level triggered: the 8259 keeps a request that it has
+         * not passed on yet, which programs may depend on */
+        if (apic_present && !hpet_legacy) IOAPIC_Lower(8);
         uint8_t val = cmos.regs[0xc];
         if(((cmos.regs[0xb] & 0x40) > 0) && ((cmos.regs[0xc] & 0x40) > 0)) { // If both PF and PIE are 1
             val |= 0x80 | 0x40; // Set Interrupt Request Flag (IRQF) to 1, PF = 1
@@ -463,66 +472,66 @@ static Bitu cmos_readreg(Bitu port,Bitu iolen) {
            the lower nibble is the second hard disk. It makes a big difference to stupid OS's like
            Windows 95. */
         hdparm = 0;
-        if(imageDiskList[3] != NULL) hdparm |= 0xf;
-        if(imageDiskList[2] != NULL) hdparm |= 0xf0;
+        if(cmos_has_disk(3)) hdparm |= 0xf;
+        if(cmos_has_disk(2)) hdparm |= 0xf0;
 //      hdparm = 0;
         return hdparm;
     case 0x19:
-        if(imageDiskList[2] != NULL) return 47; /* User defined type */
+        if(cmos_has_disk(2)) return 47; /* User defined type */
         return 0;
     case 0x1b:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->cylinders & 0xff);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->cylinders & 0xff);
         return 0;
     case 0x1c:
-        if(imageDiskList[2] != NULL) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(2)) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
         return 0;
     case 0x1d:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->heads);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->heads);
         return 0;
     case 0x1e:
     case 0x1f:
-        if(imageDiskList[2] != NULL) return 0xff;
+        if(cmos_has_disk(2)) return 0xff;
         return 0;
     case 0x20:
-        if(imageDiskList[2] != NULL) return (0xc0 | (((imageDiskList[2]->heads) > 8) << 3));
+        if(cmos_has_disk(2)) return (0xc0 | (((imageDiskList[2]->heads) > 8) << 3));
         return 0;
     case 0x21:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->cylinders & 0xff);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->cylinders & 0xff);
         return 0;
     case 0x22:
-        if(imageDiskList[2] != NULL) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(2)) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
         return 0;
     case 0x23:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->sectors);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->sectors);
         return 0;
     /* Second harddrive info */
     case 0x1a:
-        if(imageDiskList[3] != NULL) return 47; /* User defined type */
+        if(cmos_has_disk(3)) return 47; /* User defined type */
         return 0;
     case 0x24:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->cylinders & 0xff);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->cylinders & 0xff);
         return 0;
     case 0x25:
-        if(imageDiskList[3] != NULL) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(3)) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
         return 0;
     case 0x26:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->heads);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->heads);
         return 0;
     case 0x27:
     case 0x28:
-        if(imageDiskList[3] != NULL) return 0xff;
+        if(cmos_has_disk(3)) return 0xff;
         return 0;
     case 0x29:
-        if(imageDiskList[3] != NULL) return (0xc0 | (((imageDiskList[3]->heads) > 8) << 3));
+        if(cmos_has_disk(3)) return (0xc0 | (((imageDiskList[3]->heads) > 8) << 3));
         return 0;
     case 0x2a:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->cylinders & 0xff);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->cylinders & 0xff);
         return 0;
     case 0x2b:
-        if(imageDiskList[3] != NULL) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(3)) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
         return 0;
     case 0x2c:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->sectors);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->sectors);
         return 0;
     case 0x39:
         return 0;

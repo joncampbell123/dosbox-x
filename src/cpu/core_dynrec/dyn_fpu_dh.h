@@ -25,11 +25,15 @@
  * The FPU state of the common FPU code (fpu.*) is the guest state whenever the host
  * FPU does not hold it (drc_dh.state_used is 0). dh_fpu_flush() saves the host FPU
  * (FNSAVE) back into it; that is done whenever the core returns, before the normal core
- * runs an instruction, before I/O port handlers (C code that uses long double, which
- * must not run on the guest FPU state and its precision control) and before the x87
- * instructions that are left to the common FPU code. Every host FPU instruction is
- * preceded by a check of state_used that loads the state again, so any C code can flush
- * it, also a recursive run of the core for a guest page fault.
+ * runs an instruction and before the x87 instructions that are left to the common FPU
+ * code. Every host FPU instruction is preceded by a check of state_used that loads the
+ * state again, so any C code can flush it, also a recursive run of the core for a guest
+ * page fault.
+ *
+ * I/O port handlers are C code that uses long double (PIC_FullIndex), which must not run
+ * on the guest FPU state and its precision control. Before them dh_fpu_save_io() only
+ * saves the host FPU into the FNSAVE image (state_used 2): the next host FPU instruction
+ * restores the image as it is, and only a flush copies it into the common FPU state.
  *
  * The code cache is translated for one mode or the other (drc_dh.active). When the
  * guest unmasks an exception, the block exits after that instruction, and the next run
@@ -44,7 +48,7 @@ static struct dyn_dh_fpu_struct {
 	uint8_t temp[16];		// memory operand
 	uint16_t host_cw;		// host control word while the guest state is loaded
 	uint16_t es_b;			// ES and B of the guest status word, kept out of the host FPU
-	uint8_t state_used;		// the host FPU holds the guest state
+	uint8_t state_used;		// 1: the host FPU holds the guest state, 2: the FNSAVE image
 	bool active;			// the code cache is translated for the host FPU
 } drc_dh;
 
@@ -95,21 +99,33 @@ static void dh_fpu_copy_from_common(void) {
 	}
 }
 
+// called when the host FPU does not hold the state (state_used 0 or 2)
 static void dh_fpu_load(void) {
-	dh_fpu_copy_from_common();
+	if (!drc_dh.state_used) dh_fpu_copy_from_common();
 	drc_dh_load_stub();
 }
 
 static void dh_fpu_flush(void) {
 	if (!drc_dh.state_used) return;
-	drc_dh_save_stub();
+	if (drc_dh.state_used==1) drc_dh_save_stub();
+	drc_dh.state_used=0;
 	dh_fpu_copy_to_common();
+}
+
+// before C code that may use the host FPU but not the common FPU state (port handlers)
+static void dh_fpu_save_io(void) {
+	if (drc_dh.state_used!=1) return;
+	drc_dh_save_stub();
+	drc_dh.state_used=2;
 }
 
 static bool dh_fpu_wanted(void) {
 	return enable_fpu && FPU_ArchitectureType >= FPU_ARCHTYPE_387 &&
 	       (fpu.cw.reg & FPUStatusWord::exceptionMask) == FPUStatusWord::exceptionMask;
 }
+
+// blocks are translated for the host FPU now
+static bool dh_fpu_block(void) { return drc_dh.active; }
 
 /* called with the state in the common FPU code: translate for the mode the control word
  * asks for */
@@ -128,12 +144,13 @@ static void dh_fpu_fldcw_unmasked(void) {
 	uint16_t cw;
 	memcpy(&cw,drc_dh.temp,2);
 	fpu.cw = cw;
+	fpu_detail::UpdateSummary();
 }
 
 /* load the guest state into the host FPU unless it is there */
 static void dh_emit_load(void) {
-	gen_im_memop(0x80,7,&drc_dh.state_used,1,0);	// cmp byte [state_used],0
-	cache_addw(0x0075);								// jnz over the call
+	gen_im_memop(0x80,7,&drc_dh.state_used,1,1);	// cmp byte [state_used],1
+	cache_addw(0x0074);								// jz over the call
 	uint8_t* done=cache.pos-1;
 	gen_call_function_raw(dh_fpu_load);
 	gen_im_fill(done);
@@ -153,8 +170,35 @@ static void dh_emit_temp(uint8_t esc,unsigned int reg) {
 	gen_im_memop(esc,reg,drc_dh.temp,0,0);
 }
 
-// read bytes (2, 4, 8 or 10) from the guest address in FC_ADDR into the buffer
+/* slow path of an 8-byte read into the buffer: two dword reads (page faults as usual), then
+ * one 64-bit store */
+static bool DRC_CALL_CONV dh_read_temp8_drc(PhysPt address) DRC_FC;
+static bool DRC_CALL_CONV dh_read_temp8_drc(PhysPt address) {
+	if (mem_readd_checked_drc(address)) return true;
+	const uint64_t lo=(uint32_t)core_dynrec.readdata;
+	if (mem_readd_checked_drc(address+4u)) return true;
+	const uint64_t v=lo | ((uint64_t)(uint32_t)core_dynrec.readdata << 32u);
+	memcpy(drc_dh.temp,&v,8);
+	return false;
+}
+
+/* read bytes (2, 4, 8 or 10) from the guest address in FC_ADDR into the buffer. An 8-byte
+ * operand (also the first 8 of 10) is stored into the buffer at once: two dword stores read
+ * back by the FLD qword would miss store forwarding (a stall of 10+ host cycles). The segment
+ * limit was checked for the whole operand (dyn_fpu_ea_limit_check). */
 static void dh_read_temp(unsigned int bytes) {
+	if (bytes>=8) {
+		uint8_t* done=gen_im_read_q(FC_ADDR,drc_dh.temp);
+		gen_mov_regs(FC_OP1,FC_ADDR);
+		gen_call_function_raw(dh_read_temp8_drc);
+		dyn_check_exception(FC_RETOP);
+		gen_im_fill(done);
+		if (bytes==8) return;
+		gen_add_imm(FC_ADDR,8);
+		dyn_read_word(FC_ADDR,FC_OP1,false);
+		gen_mov_word_from_reg(FC_OP1,drc_dh.temp+8,false);
+		return;
+	}
 	if (bytes==2) {
 		dyn_read_word(FC_ADDR,FC_OP1,false);
 		gen_mov_word_from_reg(FC_OP1,drc_dh.temp,false);
@@ -247,6 +291,7 @@ static void dh_fpu_emit_native(unsigned int esc,uint8_t modrm) {
 	}
 	const unsigned int reg=decode.modrm.reg;
 	dyn_fill_ea(FC_ADDR);
+	dyn_fpu_ea_limit_check(esc);
 	unsigned int load=0,store=0;
 	bool pop=false;
 	switch (esc) {
@@ -324,23 +369,70 @@ static void dh_fpu_emit_native(unsigned int esc,uint8_t modrm) {
 	}
 }
 
+/* FSTP m80 (DB /7), FBSTP (DF /6), FISTP m64 (DF /7): stores that only exist in the popping form,
+ * so the native store order (store, write, pop) does not apply. When the operand is in one page
+ * with a direct TLB write pointer the write cannot fault: the host FPU stores and pops into the
+ * buffer, which is copied to the page. Otherwise the common FPU code does it as before (a fault
+ * leaves the FPU stack as it was). Returns the operand size, 0 for other instructions. */
+static unsigned int dh_fpu_store_pop_size(unsigned int esc,uint8_t modrm) {
+	if (modrm >= 0xc0) return 0;
+	const unsigned int reg=(modrm>>3)&7;
+	if (esc==3 && reg==7) return 10;
+	if (esc==7 && reg==6) return 10;
+	if (esc==7 && reg==7) return 8;
+	return 0;
+}
+
+static void dh_fpu_store_pop(unsigned int esc,unsigned int bytes) {
+	dyn_fpu_get_modrm(esc);
+	dyn_fill_ea(FC_ADDR);
+	dyn_fpu_ea_limit_check(esc);
+	dh_emit_load();
+	DrcInlineMemFix fix;
+	fix.wide=true;
+	gen_im_write_direct_check(fix,FC_ADDR,bytes);
+	dh_emit_temp((uint8_t)(0xd8+esc),(unsigned int)decode.modrm.reg);
+	gen_im_copy_to_direct(drc_dh.temp,bytes);
+	dyn_fpu_check_irqrequest();
+	cache_addb(0xe9);								// jmp over the slow path
+	cache_addd(0);
+	uint8_t* done=cache.pos-4;
+	gen_im_fill_all(fix);
+	dh_emit_flush();
+	if (esc==3) gen_call_function_R(dyn_pf(FPU_FST_F80),FC_ADDR);
+	else if (decode.modrm.reg==6) gen_call_function_R(dyn_pf(FPU_FBST),FC_ADDR);
+	else gen_call_function_R(dyn_pf(FPU_FST_I64),FC_ADDR);
+	dyn_check_pagefault();
+	gen_call_function_raw(FPU_FPOP);
+	dyn_fpu_check_code_changed(esc);
+	dyn_fpu_post_instruction(true);
+	gen_im_fill32(done);
+}
+
 /* one x87 instruction (esc = opcode - D8h) in a block translated for the host FPU;
  * c_esc is the translation for the common FPU code */
 static void dh_fpu_instruction(unsigned int esc,void (*c_esc)(void)) {
 	uint8_t modrm=0;
 	const bool native=decode.page.index<4096 &&
 	                  dh_fpu_native(esc,modrm=mem_readb(decode.code));
+	if (!native && decode.page.index<4096) {
+		const unsigned int bytes=dh_fpu_store_pop_size(esc,modrm);
+		if (bytes) {
+			dh_fpu_store_pop(esc,bytes);
+			return;
+		}
+	}
 	if (!native) {
 		dh_emit_flush();
 		c_esc();
-		dyn_fpu_post_instruction((uint16_t)((esc << 8) | (decode.modrm.mod << 6) |
-		                         (decode.modrm.reg << 3) | decode.modrm.rm),true);
+		dyn_fpu_check_code_changed(esc);
+		dyn_fpu_post_instruction(true);
 		return;
 	}
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(esc);
 	dh_fpu_emit_native(esc,modrm);
 	if (esc==1 && modrm<0xc0 && decode.modrm.reg==5)	// FLDCW
-		dyn_fpu_post_instruction((uint16_t)((esc << 8) | modrm),true);
+		dyn_fpu_post_instruction(true);
 	else
 		dyn_fpu_check_irqrequest();
 }

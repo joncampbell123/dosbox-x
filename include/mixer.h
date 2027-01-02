@@ -20,6 +20,8 @@
 #ifndef DOSBOX_MIXER_H
 #define DOSBOX_MIXER_H
 
+#include <vector>
+
 /*
 #ifdef C_SDL2
 #define SDL_LockAudio __DO_NOT_USE__1
@@ -118,6 +120,7 @@ public:
 	Bits last_sample_write;
 	Bitu msbuffer_o;
 	Bitu msbuffer_i;
+	std::vector<int32_t> raw;		// msbuffer before the volume, only while a MixerTap wants it
 	const char * name;
 	bool enabled;
 	MixerChannel * next;
@@ -127,6 +130,29 @@ void MIXER_SetMaster(float vol0,float vol1);
 
 MixerChannel * MIXER_AddChannel(MIXER_Handler handler,Bitu freq,const char * name);
 MixerChannel * MIXER_FindChannel(const char * name);
+
+/* What a channel plays, for sound cards that can record it. The samples are those of the channel before its volume, so
+ * the volume settings of the host do not matter. Not in save states: a few milliseconds of sound. */
+class MixerTap {
+public:
+	MixerTap(const char *channel) : name(channel) {}
+	MixerTap(const MixerTap &) = delete;
+	MixerTap &operator=(const MixerTap &) = delete;
+	~MixerTap() { Enable(false); }
+	void Enable(bool on);					/* off: takes no time */
+	void Read(float (*out)[2],Bitu frames,double rate);	/* the next frames, at the rate of the one who records */
+	void Put(const int32_t *samples,Bitu count,Bitu silence);
+	const char *name;
+	double freq = 0;					/* sampling rate if the owner calls Put() with own samples, 0: that of the mixer */
+	MixerTap *next = NULL;
+private:
+	static const unsigned int SIZE = 16384;
+	const int32_t *At(int64_t i) const { return buf[(size_t)(i & (int64_t)(SIZE - 1u))]; }
+	int32_t (*buf)[2] = NULL;
+	int64_t wr = 0;						/* frames so far */
+	double rd = 0;						/* the place of the reader, a little behind */
+	bool enabled = false;
+};
 /* Find the device you want to delete with findchannel "delchan gets deleted" */
 void MIXER_DelChannel(MixerChannel* delchan); 
 

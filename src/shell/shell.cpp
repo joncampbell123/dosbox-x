@@ -31,6 +31,7 @@
 #include "menu.h"
 #include "cpu.h"
 #include "callback.h"
+#include "debug.h"
 #include "dos_inc.h"
 #include "support.h"
 #include "mapper.h"
@@ -123,6 +124,7 @@ void ttf_setlines(int cols, int lins);
 void ttf_reset();
 #endif
 extern VideoModeBlock* CurMode;
+extern unsigned int hostkeyalt;
 
 Bitu call_shellstop = 0;
 /* Larger scope so shell_del autoexec can use it to
@@ -348,6 +350,8 @@ DOS_Shell::~DOS_Shell() {
 	/* shell termination is not handled like a normal program.
 	 * memory allocated by the shell is not automatically freed on termination.
 	 * files are not automatically closed */
+	/* unless the state of a machine with another system was loaded, the memory is that system's */
+	if (dos_kernel_disabled) free_your_own_psp = false;
 	if (free_your_own_psp && psp && psp->GetSegment()) {
 		DOS_FreeProcessMemory(psp->GetSegment());
         free_your_own_psp = false;
@@ -1113,6 +1117,77 @@ void GetExpandedPath(std::string &path) {
     }
 }
 
+/* Name of the key(s) currently acting as the host key */
+static std::string GetHostKeyName(void) {
+    switch (hostkeyalt) {
+        case 1: return "Ctrl+Alt";
+        case 2: return "Ctrl+Shift";
+        case 3: return "Alt+Shift";
+        default: break;
+    }
+    std::string key = mapper_event_keybind_string("host");
+    if (key.empty()) return "unbound";
+    key[0] = toupper((unsigned char)key[0]);
+    return key;
+}
+
+/* Replace every {host} in a banner message with the given text and make each line exactly "width" columns wide,
+ * not counting ANSI escape sequences, so that the frame drawn around it stays aligned.
+ * Returns false if a line does not fit. */
+static bool ExpandHostToken(std::string &out, const char *msg, const std::string &key, const size_t width) {
+    static const std::string token = "{host}";
+    std::string text = msg;
+    for (size_t pos = 0; (pos = text.find(token, pos)) != std::string::npos; pos += key.size())
+        text.replace(pos, token.size(), key);
+
+    bool fits = true;
+    out.clear();
+    for (size_t start = 0; start <= text.size();) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(start, end - start);
+
+        size_t columns = 0, last = 0; /* last = just past the last visible character that is not a space */
+        for (size_t i = 0; i < line.size();) {
+            if (line[i] == '\033' && i + 1 < line.size() && line[i + 1] == '[') {
+                i += 2;
+                while (i < line.size() && !isalpha((unsigned char)line[i])) i++;
+                if (i < line.size()) i++;
+                continue;
+            }
+            columns++;
+            if (line[i++] != ' ') last = i;
+        }
+        /* Too wide: drop trailing spaces, which may be mixed with escape sequences */
+        for (size_t i = line.size(); columns > width && i > last; i--) {
+            if (line[i - 1] == ' ') {
+                line.erase(i - 1, 1);
+                columns--;
+            }
+        }
+        if (columns > width) fits = false;
+        else line.append(width - columns, ' ');
+
+        if (start > 0) out += '\n';
+        out += line;
+        start = end + 1;
+    }
+    return fits;
+}
+
+static std::string ExpandHostKey(const char *msg, const size_t width) {
+    std::string out;
+    const std::string key = GetHostKeyName();
+    if (!ExpandHostToken(out, msg, key, width)) {
+        /* A long key name may not fit in the frame. Write "host" instead and add a line that tells which key that is. */
+        const std::string text = std::string(msg) + "\n\033[31mhost\033[37m = \033[31m" + key + "\033[37m";
+        ExpandHostToken(out, text.c_str(), "host", width);
+    }
+    /* The result is used as a format string and there are keys with a percent sign in the name */
+    for (size_t pos = 0; (pos = out.find('%', pos)) != std::string::npos; pos += 2) out.insert(pos, 1, '%');
+    return out;
+}
+
 void showWelcome(Program *shell) {
     /* Start a normal shell and check for a first command init */
     ansiinstalled = is_ANSI_installed(shell);
@@ -1131,7 +1206,7 @@ void showWelcome(Program *shell) {
         shell->WriteOut(ParseMsg((std::string("\x86\x46 ")+str_replace(MSG_Get("SHELL_STARTUP_TEXT1_PC98"), "\n", " \x86\x46\n\x86\x46 ")+std::string(" \x86\x46\n")).c_str()));
         shell->WriteOut(ParseMsg((std::string("\x86\x46 ")+MSG_Get("SHELL_STARTUP_EXAMPLE_PC98")+std::string(" \x86\x46\n")).c_str()));
         shell->WriteOut(ParseMsg("\x86\x46                                                                    \x86\x46\n"));
-        shell->WriteOut(ParseMsg((std::string("\x86\x46 ")+str_replace(MSG_Get("SHELL_STARTUP_TEXT2_PC98"), "\n", " \x86\x46\n\x86\x46 ")+std::string(" \x86\x46\n")).c_str()));
+        shell->WriteOut(ParseMsg((std::string("\x86\x46 ")+str_replace(ExpandHostKey(MSG_Get("SHELL_STARTUP_TEXT2_PC98"), 66).c_str(), "\n", " \x86\x46\n\x86\x46 ")+std::string(" \x86\x46\n")).c_str()));
         shell->WriteOut(ParseMsg("\x86\x46                                                                    \x86\x46\n"));
         shell->WriteOut(ParseMsg((std::string("\x86\x46 ")+str_replace(MSG_Get("SHELL_STARTUP_INFO_PC98"), "\n", " \x86\x46\n\x86\x46 ")+std::string(" \x86\x46\n")).c_str()));
         shell->WriteOut(ParseMsg("\x86\x46                                                                    \x86\x46\n"));
@@ -1156,7 +1231,7 @@ void showWelcome(Program *shell) {
         shell->WriteOut(ParseMsg("\033[44;1m\xBA                                                                              \xBA\033[0m"));
         shell->WriteOut(ParseMsg((std::string("\033[44;1m\xBA ")+MSG_Get("SHELL_STARTUP_HEAD2")+std::string(" \xBA\033[0m")).c_str()));
         shell->WriteOut(ParseMsg("\033[44;1m\xBA                                                                              \xBA\033[0m"));
-        shell->WriteOut(ParseMsg((std::string("\033[44;1m\xBA ")+str_replace(MSG_Get("SHELL_STARTUP_TEXT2"), "\n", " \xBA\033[0m\033[44;1m\xBA ")+std::string(" \xBA\033[0m")).c_str()));
+        shell->WriteOut(ParseMsg((std::string("\033[44;1m\xBA ")+str_replace(ExpandHostKey(MSG_Get("SHELL_STARTUP_TEXT2"), 76).c_str(), "\n", " \xBA\033[0m\033[44;1m\xBA ")+std::string(" \xBA\033[0m")).c_str()));
         shell->WriteOut(ParseMsg("\033[44;1m\xBA                                                                              \xBA\033[0m"));
         if (IS_DOSV) {
             shell->WriteOut(ParseMsg((std::string("\033[44;1m\xBA ")+str_replace(MSG_Get("SHELL_STARTUP_DOSV"), "\n", " \xBA\033[0m\033[44;1m\xBA ")+std::string(" \xBA\033[0m")).c_str()));
@@ -1453,6 +1528,8 @@ bool DOS_Shell::OSFreeOperatingSystemNotFound(void) {
 static bool once_block = false;
 #endif
 
+bool SaveState_LoadAfterReset(void); /* savestates.cpp */
+
 void DOS_Shell::Run(void) {
 	shellrun=true;
 	char input_line[CMD_MAXLINE] = {0};
@@ -1481,7 +1558,7 @@ void DOS_Shell::Run(void) {
 		return;
 	}
 
-	bool optInit=cmd->FindString("/INIT",line,true);
+	bool optInit=cmd->FindString("/INIT",line,true), load_state=false;
 	if (this != first_shell && !optInit)
 		WriteOut(optK?"\n":"DOSBox-X command shell [Version %s %s]\nCopyright DOSBox-X Team. All rights reserved.\n\n",VERSION,SDL_STRING);
 
@@ -1489,7 +1566,10 @@ void DOS_Shell::Run(void) {
 		input_line[CMD_MAXLINE - 1u] = 0;
 		strncpy(input_line, line.c_str(), CMD_MAXLINE - 1u);
 		line.erase();
-		ParseLine(input_line);
+		/* the machine was reset to load a save state, which brings its own drives: no AUTOEXEC.BAT,
+		 * which may boot the other system again */
+		if (this == first_shell && SaveState_LoadAfterReset()) load_state = true;
+		else ParseLine(input_line);
 	}
 	if (!exit) {
 		RunningProgram = "COMMAND";
@@ -1508,7 +1588,8 @@ void DOS_Shell::Run(void) {
 				}
 			} else input_line[0]='\0';
 		} else {
-			if (optInit && control->opt_exit) break;
+			if (optInit && control->opt_exit && !load_state) break;
+			load_state = false;
 #if defined(OSFREE)
 			if (!once_block) {
 				once_block = true;
@@ -2021,24 +2102,8 @@ void SHELL_MessagesInit() {
     MSG_Add("SHELL_CMD_CHOICE_DEFAULT_ERROR", "CHOICE: Your default choice is not one of the valid choices.\n");
     MSG_Add("SHELL_CMD_CHOICE_SYNTAX_ERROR", "Switch on command line is not valid. Expected form:\n    CHOICE [/C[:]choices] [/N] [/S] [/T[:]c,nn] [text]\n");
 
-	std::string mapper_keybind = mapper_event_keybind_string("host");
-	if (mapper_keybind.empty()) mapper_keybind = "unbound";
-
-	/* Capitalize the binding */
-	if (mapper_keybind.size() > 0)
-		mapper_keybind[0] = toupper(mapper_keybind[0]);
-
-	std::string default_host =
-#if defined(WIN32) && !defined(HX_DOS)
-		"F11"
-#else
-		"F12"
-#endif
-		;
-
-	/* Punctuation is important too. */
-	//mapper_keybind += ".";
-
+	/* NTS: In SHELL_STARTUP_TEXT2 and SHELL_STARTUP_TEXT2_PC98 the token {host} is replaced by the current host key
+	 *      when the banner is displayed, see ExpandHostKey(). Do not write a key name in these messages. */
 	/* NTS: MSG_Add() takes the string as const char * but it does make a copy of the string when entering into the message map,
 	 *      so there is no problem here of causing use-after-free crashes when we exit. */
 	//std::string host_key_help; // SHELL_STARTUP_BEGIN2 <- UNUSED
@@ -2054,17 +2119,19 @@ void SHELL_MessagesInit() {
 	MSG_Add("SHELL_STARTUP_HEAD1_PC98", "\033[36mGetting Started with DOSBox-X:\033[37m                                    ");
 	MSG_Add("SHELL_STARTUP_TEXT1_PC98", "Type \033[32mHELP\033[37m for shell commands, and \033[32mINTRO\033[37m for a short introduction. \nYou could also complete various tasks through the \033[33mdrop-down menus\033[37m.");
 	MSG_Add("SHELL_STARTUP_EXAMPLE_PC98", "\033[32mExample\033[37m: Try select \033[33mTrueType font\033[37m or \033[33mOpenGL perfect\033[37m output option.");
-	MSG_Add("SHELL_STARTUP_TEXT2_PC98", (std::string("To launch the \033[33mConfiguration Tool\033[37m, use \033[31mhost+C\033[37m. Host key is \033[32m") + (mapper_keybind + "\033[37m.                       ").substr(0,13) + std::string("\nTo activate the \033[33mMapper Editor\033[37m for key assignments, use \033[31mhost+M\033[37m.    \nTo switch between windowed and full-screen mode, use \033[31mhost+F\033[37m.      \nTo adjust the emulated CPU speed, use \033[31mhost+Plus\033[37m and \033[31mhost+Minus\033[37m.   ")).c_str());
+	MSG_Add("SHELL_STARTUP_TEXT2_PC98", "To launch the \033[33mConfiguration Tool\033[37m, use \033[31mhost+C\033[37m. Host key is \033[32m{host}\033[37m.\n"
+				"To activate the \033[33mMapper Editor\033[37m for key assignments, use \033[31mhost+M\033[37m.\n"
+				"To switch between windowed and full-screen mode, use \033[31mhost+F\033[37m.\n"
+				"To adjust the emulated CPU speed, use \033[31mhost+Plus\033[37m and \033[31mhost+Minus\033[37m.");
 	MSG_Add("SHELL_STARTUP_INFO_PC98","\033[36mDOSBox-X is now running in \033[32mJapanese NEC PC-98\033[36m emulation mode.\033[37m     ");
 	MSG_Add("SHELL_STARTUP_TEXT3_PC98", "\033[32mDOSBox-X project \033[33mhttps://dosbox-x.com/     \033[36mComplete DOS emulations\033[37m\n\033[32mDOSBox-X guide   \033[33mhttps://dosbox-x.com/wiki\033[37m \033[36mDOS, Windows 3.x and 9x\033[37m\n\033[32mDOSBox-X support \033[33mhttps://github.com/joncampbell123/dosbox-x/issues\033[37m");
 	MSG_Add("SHELL_STARTUP_HEAD1", "\033[36mGetting started with DOSBox-X:                                              \033[37m");
 	MSG_Add("SHELL_STARTUP_TEXT1", "Type \033[32mHELP\033[37m to see the list of shell commands, \033[32mINTRO\033[37m for a brief introduction.\nYou can also complete various tasks in DOSBox-X through the \033[33mdrop-down menus\033[37m.");
 	MSG_Add("SHELL_STARTUP_EXAMPLE", "\033[32mExample\033[37m: Try select the \033[33mTrueType font\033[37m or \033[33mOpenGL pixel-perfect\033[37m output option.");
 	MSG_Add("SHELL_STARTUP_HEAD2", "\033[36mUseful default shortcuts:                                                   \033[37m");
-	MSG_Add("SHELL_STARTUP_TEXT2", (std::string("- switch between windowed and full-screen mode with key combination \033[31m")+(default_host+" \033[37m+ \033[31mF\033[37m                        ").substr(0,23)+std::string("\033[37m\n") +
-				std::string("- launch \033[33mConfiguration Tool\033[37m using \033[31m")+(default_host+" \033[37m+ \033[31mC\033[37m                      ").substr(0,22)+std::string("\033[37m, and \033[33mMapper Editor\033[37m using \033[31m")+(default_host+" \033[37m+ \033[31mM\033[37m                     ").substr(0,24)+std::string("\033[37m\n") +
-				std::string("- increase or decrease the emulation speed with \033[31m")+(default_host+" \033[37m+ \033[31mPlus\033[37m      ").substr(0,25)+std::string("\033[37m or \033[31m") +
-				(default_host+" \033[37m+ \033[31mMinus\033[37m       ").substr(0,29)+std::string("\033[37m")).c_str());
+	MSG_Add("SHELL_STARTUP_TEXT2", "- switch between windowed and full-screen mode with key combination \033[31m{host} \033[37m+ \033[31mF\033[37m\n"
+				"- launch \033[33mConfiguration Tool\033[37m using \033[31m{host} \033[37m+ \033[31mC\033[37m, and \033[33mMapper Editor\033[37m using \033[31m{host} \033[37m+ \033[31mM\033[37m\n"
+				"- increase or decrease the emulation speed with \033[31m{host} \033[37m+ \033[31mPlus\033[37m or \033[31m{host} \033[37m+ \033[31mMinus\033[37m");
 	MSG_Add("SHELL_STARTUP_DOSV","\033[32mDOS/V mode\033[37m is now active. Try also \033[32mTTF CJK mode\033[37m for a general DOS emulation.");
 	MSG_Add("SHELL_STARTUP_CGA", "Composite CGA mode is supported. Use \033[31mCtrl+F8\033[37m to set composite output ON/OFF.\nUse \033[31mCtrl+Shift+[F7/F8]\033[37m to change hue; \033[31mCtrl+F7\033[37m selects early/late CGA model. ");
 	MSG_Add("SHELL_STARTUP_CGA_MONO","Use \033[31mCtrl+F7\033[37m to cycle through green, amber, and white monochrome color,      \nand \033[31mCtrl+F8\033[37m to change contrast/brightness settings.                         ");
@@ -2578,12 +2645,18 @@ void SHELL_Run() {
 #endif
 	}
 	catch (...) {
+#if C_DEBUG
+		DEBUG_CleanupBegin(); /* the shell closes its files, which can call the guest */
+#endif
 		delete first_shell;
 		first_shell = nullptr;//Make clear that it shouldn't be used anymore
 		prepared = false;
 		dos_shell_running_program = false;
 #if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
 		Reflect_Menu();
+#endif
+#if C_DEBUG
+		DEBUG_CleanupEnd();
 #endif
 		throw;
 	}
@@ -3025,12 +3098,18 @@ void CONFIGSHELL_Run() {
 #endif
 	}
 	catch (...) {
+#if C_DEBUG
+		DEBUG_CleanupBegin(); /* the shell closes its files, which can call the guest */
+#endif
 		delete first_shell;
 		first_shell = nullptr;//Make clear that it shouldn't be used anymore
 		prepared = false;
 		dos_shell_running_program = false;
 #if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
 		Reflect_Menu();
+#endif
+#if C_DEBUG
+		DEBUG_CleanupEnd();
 #endif
 		throw;
 	}

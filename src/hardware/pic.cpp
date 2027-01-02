@@ -26,6 +26,9 @@
 #include "callback.h"
 #include "logging.h"
 #include "pic.h"
+#include "pci_bus.h"
+#include "apic.h"
+#include "hpet.h"
 #include "timer.h"
 #include "setup.h"
 #include "control.h"
@@ -66,7 +69,11 @@ struct PIC_Controller {
 
     void set_imr(uint8_t val);
 
+    // a level triggered input requests again as long as the device holds the line and the IRQ is not in service
+    void update_level_irr();
+
     void check_after_EOI(){
+        update_level_irr();
         //Update the active_irq as an EOI is likely to change that.
         update_active_irq();
         if((irr&imrr)&isrr) check_for_irq();
@@ -115,6 +122,10 @@ struct PIC_Controller {
 
 int master_cascade_irq = -1;
 static PIC_Controller pics[2];
+/* Edge/level control registers (ELCR, ports 4D0h/4D1h) of chipsets with a PCI bus: a bit is set if the IRQ is
+ * level triggered. Not in PIC_Controller, which save states hold as it is in memory. */
+static uint8_t pic_elcr[2] = {0,0};
+static constexpr uint8_t pic_elcr_mask[2] = {0xF8/*not IRQ 0-2*/,0xDE/*not IRQ 8 and 13*/};
 static PIC_Controller& master = pics[0];
 static PIC_Controller& slave  = pics[1];
 Bitu PIC_Ticks = 0;
@@ -122,6 +133,10 @@ Bitu PIC_IRQCheck = 0; //Maybe make it a bool and/or ensure 32bit size (x86 dyna
 Bitu PIC_IRQCheckPending = 0; //Maybe make it a bool and/or ensure 32bit size (x86 dynamic core seems to assume 32 bit variable size)
 bool enable_slave_pic = true; /* if set, emulate slave with cascade to master. if clear, emulate only master, and no cascade (IRQ 2 is open) */
 bool enable_pc_xt_nmi_mask = false;
+
+void PIC_Controller::update_level_irr(){
+    irr |= input & pic_elcr[this == &master ? 0 : 1] & ~isr;
+}
 
 void PIC_Controller::check_for_irq(){
     const uint8_t possible_irq = (irr&imrr)&isrr;
@@ -402,6 +417,15 @@ void PIC_EdgeTrigger(Bitu irq,bool set) {
     else pic->edge &= ~(1u << (unsigned char)t);
 }
 
+/* the devices that hold each IRQ line, see PIC_SetIRQLine(): one bit each. Not in a save state, the devices restore it */
+static uint32_t pic_line_holders[16] = {};
+
+static unsigned int PIC_LineNumber(const Bitu irq) {
+    /* IRQ 2 and 9 are the same one, see PIC_ActivateIRQ() */
+    if ((irq == 2 || irq == 9) && !IS_PC98_ARCH) return 9u;
+    return (unsigned int)(irq & 15u);
+}
+
 /* FIXME: This should be called something else that's true to the ISA bus, like PIC_PulseIRQ, not Activate IRQ.
  *        ISA interrupts are edge triggered, not level triggered. */
 void PIC_ActivateIRQ(Bitu irq) {
@@ -426,10 +450,15 @@ void PIC_ActivateIRQ(Bitu irq) {
     Bitu t = irq>7 ? (irq - 8): irq;
     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
 
+    /* what raise_irq() filters is no pulse for the I/O APIC either */
+    if (apic_present && !(pic->edge & pic->input & (1u << t))) IOAPIC_Raise((unsigned int)irq);
     pic->raise_irq(t);
 }
 
 void PIC_DeActivateIRQ(Bitu irq) {
+    /* another device keeps it up */
+    if (pic_line_holders[PIC_LineNumber(irq)] != 0) return;
+
     /* Remember what was once IRQ 2 on PC/XT is IRQ 9 on PC/AT */
     if (IS_PC98_ARCH) {
         if (irq == 7) return;
@@ -448,6 +477,25 @@ void PIC_DeActivateIRQ(Bitu irq) {
     Bitu t = irq>7 ? (irq - 8): irq;
     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
     pic->lower_irq(t);
+    if (apic_present) IOAPIC_Lower((unsigned int)irq);
+}
+
+void PIC_SetIRQLine(Bitu irq,unsigned int device,bool level) {
+    uint32_t &holders = pic_line_holders[PIC_LineNumber(irq)];
+
+    if (level) {
+        holders |= 1u << device;
+        PIC_ActivateIRQ(irq);
+    }
+    else {
+        holders &= ~(1u << device);
+        PIC_DeActivateIRQ(irq); /* does nothing if there are others */
+    }
+}
+
+void PIC_RestoreIRQLine(Bitu irq,unsigned int device,bool level) {
+    for (auto &holders : pic_line_holders) holders &= ~(1u << device);
+    if (level) pic_line_holders[PIC_LineNumber(irq)] |= 1u << device;
 }
 
 unsigned int PIC_IRQ_hax[16] = { PIC_irq_hack_none };
@@ -542,8 +590,11 @@ static void inline master_startIRQ(Bitu i){
     CPU_HW_Interrupt(master.vector_base + i);
 }
 
+extern bool pc88_running; /* pc88_dosbox.cpp */
+
 void PIC_runIRQs(void) {
     if (GCC_UNLIKELY(!PIC_IRQCheck)) return;
+    if (GCC_UNLIKELY(pc88_running)) return; /* the x86 CPU stands still */
     if (GCC_UNLIKELY(cpudecoder==CPU_Core_Normal_Trap_Run)) return; // FIXME: Why?
     if (GCC_UNLIKELY(CPU_NMI_pending && CPU_NMI_gate && !CPU_NMI_active)) {
         CPU_NMI_Interrupt(); // converts pending to active
@@ -551,6 +602,14 @@ void PIC_runIRQs(void) {
     }
     if (!CPU_InterruptFlag()) return;
     CPU_SyncRegisters(); /* the interrupt is delivered to the CPU state */
+
+    if (GCC_UNLIKELY(apic_present) && !APIC_PICConnected()) {
+        /* the guest uses the APIC and not this one */
+        const int vector = APIC_Acknowledge();
+        if (vector >= 0) CPU_HW_Interrupt((unsigned int)vector);
+        PIC_IRQCheck = APIC_HasInterrupt() ? 1 : 0;
+        return;
+    }
 
     const uint8_t p = (master.irr & master.imrr)&master.isrr;
     uint8_t max = master.special?8:master.active_irq;
@@ -587,6 +646,34 @@ void PIC_runIRQs(void) {
             PIC_AddEvent(PIC_IRQCheckDelayed,(double)PIC_irq_delay_ns / 1000000,0);
         }
     }
+    else if (GCC_UNLIKELY(apic_present)) {
+        /* nothing from the 8259 pair, which comes first */
+        const int vector = APIC_Acknowledge();
+        if (vector >= 0) CPU_HW_Interrupt((unsigned int)vector);
+    }
+    if (GCC_UNLIKELY(apic_present) && APIC_HasInterrupt()) PIC_IRQCheck = 1;
+}
+
+bool CPU_IsTrapDecoder(void); /* cpu.cpp */
+
+bool PIC_CanDeliverIRQ(const Bitu irq) {
+    if (PIC_IRQ_hax[irq] != 0 || (apic_present && !APIC_PICConnected())) return false;
+    if (CPU_IsTrapDecoder() || !CPU_InterruptFlag()) return false;
+
+    const auto ready = [](const PIC_Controller &pic,const unsigned int n) {
+        return ((pic.irr & pic.imrr & pic.isrr) & (1u << n)) != 0 && (pic.special || n < pic.active_irq);
+    };
+    if (irq < 8) return ready(master,(unsigned int)irq);
+    return enable_slave_pic && ready(slave,(unsigned int)irq - 8u) && ready(master,(unsigned int)master_cascade_irq);
+}
+
+/* A write to this port on a PC/AT lowers IRQ 13, which the FPU raises for an exception without
+ * CR0.NE. The handler does this first, FNCLEX may come much later. */
+static void write_fpu_busy(Bitu port,Bitu val,Bitu iolen) {
+    (void)port;//UNUSED
+    (void)val;//UNUSED
+    (void)iolen;//UNUSED
+    PIC_DeActivateIRQ(13);
 }
 
 void PIC_SetIRQMask(Bitu irq, bool masked) {
@@ -917,8 +1004,9 @@ void TIMER_AddTick(void) {
     CPU_CycleLeft += CPU_CycleMax + CPU_Cycles;
     CPU_Cycles = 0;
 
-    /* timeout */
-    if (time_limit_ms != 0 && PIC_Ticks >= time_limit_ms)
+    /* timeout (-time-limit), in emulated time. Not PIC_Ticks: a reset of the guest and loading a save state change that. */
+    static uint64_t time_limit_ticks = 0;
+    if (time_limit_ms != 0 && ++time_limit_ticks >= time_limit_ms)
         throw int(1);
 
     /* Go through the list of scheduled events and lower their index with 1000 */
@@ -947,6 +1035,40 @@ static IO_WriteHandleObject PCXT_NMI_WriteHandler;
 
 static IO_ReadHandleObject ReadHandler[4];
 static IO_WriteHandleObject WriteHandler[4];
+static IO_WriteHandleObject FPUBusy_WriteHandler;
+
+static IO_ReadHandleObject ELCR_ReadHandler[2];
+static IO_WriteHandleObject ELCR_WriteHandler[2];
+static bool have_elcr = false;
+
+static void pic_set_elcr(const unsigned int n,const uint8_t val) {
+    pic_elcr[n] = val & pic_elcr_mask[n];
+    pics[n].update_level_irr();
+    if (pics[n].irr & pics[n].imrr & pics[n].isrr) pics[n].check_for_irq();
+}
+
+static Bitu read_elcr(Bitu port,Bitu /*iolen*/) {
+    return pic_elcr[port & 1u];
+}
+
+static void write_elcr(Bitu port,Bitu val,Bitu /*iolen*/) {
+    LOG(LOG_PIC,LOG_DEBUG)("ELCR write port %03X val %02X",(unsigned int)port,(unsigned int)val);
+    pic_set_elcr(port & 1u,(uint8_t)val);
+}
+
+/* The BIOS marks the interrupts of PCI devices as level triggered. No effect without a PCI bus. */
+void PIC_SetLevelTriggered(const unsigned int irq) {
+    if (irq < 16u && have_elcr)
+        pic_set_elcr(irq >> 3u,(uint8_t)(pic_elcr[irq >> 3u] | (1u << (irq & 7u))));
+}
+
+/* IRQs that are requested and not in service, and that only the mask registers hold back: bit 0-7 of
+ * the master, 8-15 of the slave PIC (bit 2, the cascade: the slave has an IRQ and the master masks it) */
+unsigned int PIC_MaskedRequests(void) {
+    if (GCC_UNLIKELY(apic_present) && !APIC_PICConnected()) return 0; /* the guest does not use it */
+    return (unsigned int)(master.irr & master.imr & master.isrr) |
+        ((unsigned int)(slave.irr & slave.imr & slave.isrr) << 8u);
+}
 
 void PIC_Reset(Section *sec) {
     (void)sec;//UNUSED
@@ -960,6 +1082,12 @@ void PIC_Reset(Section *sec) {
     WriteHandler[2].Uninstall();
     WriteHandler[3].Uninstall();
     PCXT_NMI_WriteHandler.Uninstall();
+    FPUBusy_WriteHandler.Uninstall();
+    for (unsigned int i=0;i < 2;i++) {
+        ELCR_ReadHandler[i].Uninstall();
+        ELCR_WriteHandler[i].Uninstall();
+        pic_elcr[i] = 0;
+    }
 
     /* NTS: Parsing this on reset allows PIC configuration changes on reboot instead of restarting the entire emulator */
     Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
@@ -1007,6 +1135,9 @@ void PIC_Reset(Section *sec) {
         master_cascade_irq = IS_PC98_ARCH ? 7 : 2;
     else
         master_cascade_irq = -1;
+
+    HPET_PowerOff(); /* until the BIOS starts, as the APIC */
+    APIC_PowerOff();
 
     // LOG
     LOG(LOG_MISC,LOG_DEBUG)("PIC_Reset(): reinitializing PIC controller (cascade=%d)",master_cascade_irq);
@@ -1100,6 +1231,17 @@ void PIC_Reset(Section *sec) {
     else if (!IS_PC98_ARCH && enable_pc_xt_nmi_mask) {
         PCXT_NMI_WriteHandler.Install(0xa0,pc_xt_nmi_write,IO_MB);
     }
+
+    if (enable_slave_pic && !IS_PC98_ARCH)
+        FPUBusy_WriteHandler.Install(0xf0,write_fpu_busy,IO_MB);
+
+    have_elcr = enable_slave_pic && !IS_PC98_ARCH && pcibus_enable;
+    if (have_elcr) {
+        for (unsigned int i=0;i < 2;i++) {
+            ELCR_ReadHandler[i].Install(0x4d0+i,read_elcr,IO_MB);
+            ELCR_WriteHandler[i].Install(0x4d0+i,write_elcr,IO_MB);
+        }
+    }
 }
 
 void PIC_Destroy(Section* sec) {
@@ -1161,6 +1303,7 @@ void DEBUG_LogPIC_C(PIC_Controller &pic) {
 void DEBUG_LogPIC(void) {
     DEBUG_LogPIC_C(master);
     if (enable_slave_pic) DEBUG_LogPIC_C(slave);
+    APIC_LogState();
 }
 #endif
 
@@ -1191,6 +1334,7 @@ extern void *VGA_SetupDrawing_PIC_Event;
 extern void *VGA_VertInterrupt_PIC_Event;
 extern void *VGA_VerticalTimer_PIC_Event;
 extern void *PIC_IRQCheckDelayed_PIC_Event;
+extern void *APIC_TimerEvent_PIC_Event;			// Apic.cpp
 
 //extern void *NE2000_TX_Event_PIC_Event;						// Ne2000.cpp
 
@@ -1212,6 +1356,25 @@ extern void *fmport_b_pic_event_PIC_Event;
 extern void *PC98_Mouse_Tick_PIC_Event;						// Keyboard.cpp
 extern void *AutoType_PIC_Event_PIC_Event;					// sdl_mapper.cpp
 extern void *CALLBACK_IdleUntil_Wake_PIC_Event;				// callback.cpp
+extern void *ACPI_PMTIMER_Event_PIC_Event;					// bios.cpp
+extern void *IDE_DelayedCommand_PIC_Event;				// ide.cpp
+extern void *IDE_ATA_StandbyTimer_PIC_Event;				// ide.cpp
+extern void *IDE_ATA_FillStep_PIC_Event;					// ide.cpp
+extern void *IDE_ATAPI_SpinDown_PIC_Event;				// ide.cpp
+extern void *IDE_ATAPI_SpinUpComplete_PIC_Event;			// ide.cpp
+extern void *IDE_ATAPI_CDInsertion_PIC_Event;				// ide.cpp
+extern void *IDE_BM_TransferDone_PIC_Event;				// ide.cpp
+extern void *AHA_Event_PIC_Event;						// scsi.cpp
+extern void *AHCI_Event_PIC_Event;						// ahci.cpp
+extern void *USB_Event_PIC_Event;						// usb.cpp
+extern void *RTL8139_TxEvent_PIC_Event;					// rtl8139.cpp
+extern void *RTL8139_RxEvent_PIC_Event;					// rtl8139.cpp
+extern void *RTL8139_TimerEvent_PIC_Event;				// rtl8139.cpp
+extern void *PAS_YM3802TimerEvent_PIC_Event;				// pas.cpp
+extern void *PAS_SampleEvent_PIC_Event;					// pas.cpp
+extern void *HPET_TimerEvent_PIC_Event;					// hpet.cpp
+extern void *SB16_DuplexEvent_PIC_Event;				// sblaster.cpp
+void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
 void CS4231_RestoreEvents(void);
@@ -1253,6 +1416,25 @@ const void *pic_state_event_table[] = {
 	PC98_Mouse_Tick_PIC_Event,	// last, so the indexes of the others stay as older states have them
 	AutoType_PIC_Event_PIC_Event,	// AUTOTYPE (sdl_mapper.cpp); new entries go after it, for the same reason
 	CALLBACK_IdleUntil_Wake_PIC_Event,	// disk I/O delay wait (callback.cpp)
+	ACPI_PMTIMER_Event_PIC_Event,	// ACPI PM timer status (bios.cpp)
+	IDE_DelayedCommand_PIC_Event,	// IDE controllers (ide.cpp), all of them down to IDE_BM_TransferDone
+	IDE_ATA_StandbyTimer_PIC_Event,
+	IDE_ATA_FillStep_PIC_Event,
+	IDE_ATAPI_SpinDown_PIC_Event,
+	IDE_ATAPI_SpinUpComplete_PIC_Event,
+	IDE_ATAPI_CDInsertion_PIC_Event,
+	IDE_BM_TransferDone_PIC_Event,
+	AHA_Event_PIC_Event,			// SCSI host adapter (scsi.cpp)
+	AHCI_Event_PIC_Event,			// SATA controller (ahci.cpp)
+	USB_Event_PIC_Event,			// USB controllers (usb.cpp)
+	APIC_TimerEvent_PIC_Event,		// timer of the local APIC (apic.cpp)
+	RTL8139_TxEvent_PIC_Event,		// network card (rtl8139.cpp)
+	RTL8139_RxEvent_PIC_Event,
+	RTL8139_TimerEvent_PIC_Event,
+	PAS_YM3802TimerEvent_PIC_Event,	// MIDI chip of the Pro AudioSpectrum (pas.cpp)
+	HPET_TimerEvent_PIC_Event,		// High Precision Event Timer (hpet.cpp)
+	SB16_DuplexEvent_PIC_Event,		// full duplex recording of the Sound Blaster 16 (sblaster.cpp)
+	PAS_SampleEvent_PIC_Event,		// sample interrupt of the Pro AudioSpectrum without DMA (pas.cpp)
 };
 
 
@@ -1433,6 +1615,9 @@ private:
 				}
 
 
+				// - edge/level control registers, last because older states do not have them
+        stream.write(reinterpret_cast<const char*>(&pic_elcr), sizeof(pic_elcr) );
+
 				// - system (leave alone)
         //stream.write(reinterpret_cast<const char*>(&PIC_benchstart), sizeof(PIC_benchstart) );
         //stream.write(reinterpret_cast<const char*>(&PIC_tickstart), sizeof(PIC_tickstart) );
@@ -1556,6 +1741,18 @@ private:
 				firstticker = machine_tickers;
 
 
+				// - edge/level control registers. An older state does not have them, then they stay as
+				//   the BIOS of this session set them.
+				{
+					uint8_t elcr[2];
+					if( stream.read(reinterpret_cast<char*>(&elcr), sizeof(elcr)) ) {
+						for( unsigned int i=0; i<2; i++ ) pic_elcr[i] = elcr[i] & pic_elcr_mask[i];
+					}
+					else {
+						stream.clear();
+					}
+				}
+
 				// - system (leave alone)
         //stream.read(reinterpret_cast<char*>(&PIC_benchstart), sizeof(PIC_benchstart) );
         //stream.read(reinterpret_cast<char*>(&PIC_tickstart), sizeof(PIC_tickstart) );
@@ -1572,6 +1769,9 @@ private:
 				GUS_RestoreEvents();
 				CS4231_RestoreEvents();
 				EMU10K1_RestoreEvents();
+
+				// no events for IDE devices whose state was not loaded (they load before this)
+				IDE_RestoreEvents();
     }
 } dummy;
 }

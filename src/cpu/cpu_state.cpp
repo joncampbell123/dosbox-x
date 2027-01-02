@@ -35,6 +35,68 @@ extern uint32_t cpu_sep_esp,cpu_sep_eip;
 void CPU_GetTaskRegister(Bitu &selector,Descriptor &desc,PhysPt &base,Bitu &limit,bool &is386,bool &valid);
 void CPU_SetTaskRegister(Bitu selector,const Descriptor &desc,PhysPt base,Bitu limit,bool is386,bool valid);
 
+CPU_LongState cpu_long;
+bool CPU_HasLongMode = false;
+
+static void SegmentToLong(const CPU_FullSegment &f,CPU_LongSegment &l) {
+	memset(&l,0,sizeof(l));
+	l.base = f.base; l.limit = f.limit; l.selector = f.selector;
+	l.type = f.type; l.dpl = f.dpl;
+	l.s = f.s; l.present = f.present; l.db = f.db; l.g = f.g; l.avl = f.avl; l.unusable = f.unusable;
+	if (f.s && !f.unusable) l.type |= 1; /* accessed */
+}
+
+void CPU_EnterLongMode(void) {
+	CPU_FullState st;
+	CPU_GetFullState(st);
+
+	const uint32_t r[8] = { st.eax,st.ecx,st.edx,st.ebx,st.esp,st.ebp,st.esi,st.edi };
+	for (unsigned int i=0;i < 8;i++) cpu_long.reg[i] = r[i]; /* R8-R15 are still there from the last time */
+	cpu_long.rip = st.eip;
+	cpu_long.rflags = st.eflags;
+	for (unsigned int i=0;i < 6;i++) SegmentToLong(st.seg[i],cpu_long.seg[i]);
+	SegmentToLong(st.tr,cpu_long.tr);
+	if (st.tr.unusable) {
+		/* no task register loaded: a busy TSS, as after reset */
+		cpu_long.tr.base = 0; cpu_long.tr.limit = 0xFFFF; cpu_long.tr.type = 0xB; cpu_long.tr.present = 1;
+		cpu_long.tr.unusable = 0;
+	}
+	SegmentToLong(st.ldt,cpu_long.ldt);
+	cpu_long.gdt_base = st.gdt.base; cpu_long.gdt_limit = st.gdt.limit;
+	cpu_long.idt_base = st.idt.base; cpu_long.idt_limit = st.idt.limit;
+	cpu_long.cr0 = st.cr0; cpu_long.cr2 = st.cr2; cpu_long.cr3 = st.cr3; cpu_long.cr4 = st.cr4;
+	for (unsigned int i=0;i < 4;i++) cpu_long.dr[i] = st.dr[i];
+	cpu_long.sysenter_esp = st.sysenter_esp; cpu_long.sysenter_eip = st.sysenter_eip;
+	cpu_long.active = 1;
+}
+
+static void SegmentFromLong(const CPU_LongSegment &l,CPU_FullSegment &f) {
+	f.base = (uint32_t)l.base; f.limit = l.limit; f.selector = l.selector;
+	f.type = l.type; f.dpl = l.dpl;
+	f.s = l.s; f.present = l.present; f.db = l.db; f.g = l.g; f.avl = l.avl; f.unusable = l.unusable;
+}
+
+void CPU_LeaveLongMode(void) {
+	CPU_FullState st;
+	CPU_GetFullState(st);
+	uint32_t * const r[8] = { &st.eax,&st.ecx,&st.edx,&st.ebx,&st.esp,&st.ebp,&st.esi,&st.edi };
+	for (unsigned int i=0;i < 8;i++) *r[i] = (uint32_t)cpu_long.reg[i];
+	st.eip = (uint32_t)cpu_long.rip;
+	st.eflags = (uint32_t)cpu_long.rflags;
+	for (unsigned int i=0;i < 6;i++) SegmentFromLong(cpu_long.seg[i],st.seg[i]);
+	SegmentFromLong(cpu_long.tr,st.tr);
+	SegmentFromLong(cpu_long.ldt,st.ldt);
+	st.gdt.base = (uint32_t)cpu_long.gdt_base; st.gdt.limit = (uint16_t)cpu_long.gdt_limit;
+	st.idt.base = (uint32_t)cpu_long.idt_base; st.idt.limit = (uint16_t)cpu_long.idt_limit;
+	st.cr0 = (uint32_t)cpu_long.cr0; st.cr2 = (uint32_t)cpu_long.cr2; st.cr3 = (uint32_t)cpu_long.cr3; st.cr4 = (uint32_t)cpu_long.cr4;
+	st.cpl = cpu_long.seg[ss].dpl;
+	for (unsigned int i=0;i < 4;i++) st.dr[i] = (uint32_t)cpu_long.dr[i];
+	st.sysenter_esp = (uint32_t)cpu_long.sysenter_esp; st.sysenter_eip = (uint32_t)cpu_long.sysenter_eip;
+	cpu_long.active = 0;
+	CPU_SetFullState(st);
+	CPU_DebugRegsChanged();
+}
+
 static void GetSegment(const SegNames sr,CPU_FullSegment &seg,const bool v86) {
 	seg.selector = (uint16_t)Segs.val[sr];
 	seg.base = (uint32_t)Segs.phys[sr];
@@ -209,11 +271,23 @@ void CPU_GetFullState(CPU_FullState &state) {
 	state.sysenter_cs = cpu_sep_cs;
 	state.sysenter_esp = cpu_sep_esp;
 	state.sysenter_eip = cpu_sep_eip;
+	state.pat = CPU_GetPAT();
+	state.nxe = do_nxe;
+	uint64_t k8[6];
+	uint32_t efer;
+	CPU_K8_GetState(k8,efer);
+	state.sce = (efer & 1u) != 0; state.lme = (efer & 0x100u) != 0;
+	state.star = k8[0]; state.lstar = k8[1]; state.cstar = k8[2]; state.sfmask = k8[3]; state.kernel_gs_base = k8[4]; state.tsc_aux = k8[5];
 }
 
 void CPU_SetFullState(const CPU_FullState &state) {
 	/* control registers first: CR3 before CR0 enables paging, paging before the CPL */
+	if (do_nxe != state.nxe) {
+		do_nxe = state.nxe;
+		PAGING_ClearTLB();
+	}
 	if (paging.cr3 != state.cr3) CPU_SET_CRX(3,state.cr3);
+	paging.pdpte_valid = false; /* KVM can have loaded others. It does not tell on all hosts, so read them again */
 	CPU_SET_CRX(2,state.cr2);
 	CPU_SET_CRX(4,state.cr4);
 	if (cpu.cr0 != state.cr0) {
@@ -279,6 +353,9 @@ void CPU_SetFullState(const CPU_FullState &state) {
 	cpu_sep_cs = (uint16_t)state.sysenter_cs;
 	cpu_sep_esp = state.sysenter_esp;
 	cpu_sep_eip = state.sysenter_eip;
+	CPU_SetPAT(state.pat);
+	const uint64_t k8[6] = { state.star,state.lstar,state.cstar,state.sfmask,state.kernel_gs_base,state.tsc_aux };
+	CPU_K8_SetState(k8,(state.sce ? 1u : 0u) | (state.lme ? 0x100u : 0u));
 }
 
 static std::string SegmentToString(const char *name,const CPU_FullSegment &seg) {

@@ -611,6 +611,8 @@ VGA_Vsync VGA_Vsync_Decode(const char *vsyncmodestr) {
 	return VS_Off;
 }
 
+void PCI_ResetLFB(void); /* pci_bus.cpp */
+
 void VGA_Reset(Section*) {
     VGA_Win31PublishCancel();
 	//  All non-PC98 video-related config settings are now in the [video] section
@@ -700,6 +702,8 @@ void VGA_Reset(Section*) {
 			enable_pci_vga = false;
 		}
 	}
+
+	PCI_ResetLFB(); /* the guest may have moved it */
 
 	/* announce LFB framebuffer address only if actually emulating the S3 */
 	if (IS_VGA_ARCH && svgaCard == SVGA_S3Trio)
@@ -1874,6 +1878,9 @@ void FinishSetMode_DOSBoxIG(Bitu /*crtc_base*/, VGA_ModeExtraData* modeData) {
 	uint32_t darctl = 0;
 	uint32_t ctl = 0;
 
+	/* the start screen of the BIOS did this only, which -fastlaunch skips: there was no linear framebuffer then */
+	VGA_StartUpdateLFB();
+
 	/* 16-color planar modes and standard VGA modes use standard VGA emulation */
 	if (CurMode->type == M_ERROR || CurMode->type == M_TEXT || modeData->modeNo <= 0x13) {
 		/* switch off Integration Graphics */
@@ -2349,6 +2356,14 @@ private:
 		// variants and the load-side switch has no default, so without this the renderer can be
 		// left pointing at a stale function (mode 13h → vertical colour bands).
 		VGA_SetupDrawing(0);
+
+		/* Map the video memory, the linear framebuffer and its registers where the loaded registers put them.
+		 * Otherwise that only happens when the guest writes to these registers, and a session that has just
+		 * started has them elsewhere (Windows with an S3 card waited for the card forever). */
+		if (IS_VGA_ARCH) {
+			VGA_StartUpdateLFB();
+			VGA_SetupHandlers();
+		}
 	}
 } dummy;
 }

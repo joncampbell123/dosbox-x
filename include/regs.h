@@ -113,9 +113,31 @@ extern CPU_Regs cpu_regs;
 /* Which accesses through each segment register may skip the slow limit check of the dynamic core
  * (bit 0 reads, bit 1 writes): an expand-up data segment, writable for bit 1, or a readable code
  * segment for bit 0. Everything else (expand-down, null, execute-only or read-only) goes through
- * the slow check, which also does the protected mode type checks. Kept outside Segments, which
- * save states store as it is; CPU_SetSegAR() and CPU_SegUpdateFast() keep it current. */
+ * the slow check, which also does the protected mode type checks. Bit 2 (with bit 0 or 1): base 0
+ * and limit FFFFFFFFh, a flat segment whose limit only an access wrapping past 4 GB can exceed.
+ * Bits 3 and 4: bit 2 with bit 0 (reads), with bit 1 (writes), for a single bit test.
+ * Kept outside Segments, which save states store as it is; CPU_SetSegAR() and
+ * CPU_SegUpdateFast() keep it current: call CPU_SegUpdateFast() after changing Segs.phys or
+ * Segs.limit too. */
 extern uint8_t Segs_fast[8];
+
+#define SEGS_FAST_FLAT 4u
+#define SEGS_FAST_FLAT_READ_BIT 3u
+#define SEGS_FAST_FLAT_WRITE_BIT 4u
+
+/* The limit check of the dynamic cores as one subtraction and one unsigned comparison, which also covers
+ * expand-down data segments (the data segment of Win32 programs in Windows 95): an access of size
+ * bytes at a linear address is allowed if (address - base) + size - 1 <= limit without a carry from
+ * the addition. Expand-up: base and limit of the segment. Expand-down, where the offsets limit + 1
+ * to FFFFFFFFh (or FFFFh) are valid: the base is moved up by limit + 1, so that the offsets below
+ * wrap around to values past the end. access is as bits 0 and 1 of Segs_fast; with the bit clear,
+ * or if the comparison fails, the slow check decides. Set together with Segs_fast. */
+struct SegCheck {
+	uint32_t base;
+	uint32_t limit;
+	uint32_t access;
+};
+extern SegCheck Segs_check[8];
 
 static INLINE void CPU_SegUpdateFast(unsigned int s) {
 	const uint32_t a = Segs.ar[s];
@@ -123,8 +145,22 @@ static INLINE void CPU_SegUpdateFast(unsigned int s) {
 	if (!Segs.expanddown[s] && !(a & SEG_AR_UNUSABLE) && (a & 0x10u)) {
 		if (!(a & 0x08u)) f = (a & 0x02u) ? 3u : 1u;	/* data: read, write if W */
 		else if (a & 0x02u) f = 1u;			/* code: read if R */
+		if (Segs.phys[s] == 0 && Segs.limit[s] == 0xFFFFFFFFu) f |= SEGS_FAST_FLAT | (uint8_t)(f << SEGS_FAST_FLAT_READ_BIT);
 	}
 	Segs_fast[s] = f;
+
+	SegCheck &c = Segs_check[s];
+	c.base = (uint32_t)Segs.phys[s];
+	c.limit = (uint32_t)Segs.limit[s];
+	c.access = f & 3u;
+	if (Segs.expanddown[s] && (a & 0x18u) == 0x10u && !(a & SEG_AR_UNUSABLE)) {
+		const uint32_t top = (a & SEG_AR_DB) ? 0xFFFFFFFFu : 0xFFFFu;
+		if (c.limit != 0 && c.limit < top) { /* limit 0: the slow check lets offset 0 through */
+			c.base += c.limit + 1u;
+			c.limit = top - c.limit - 1u;
+			c.access = (a & 0x02u) ? 3u : 1u;
+		}
+	}
 }
 
 static INLINE void CPU_SegUpdateFastAll(void) {
@@ -173,6 +209,7 @@ static INLINE RealPt RealMakeSeg(SegNames index,uint16_t off) {
 static INLINE void SegSet16(Bitu index,uint16_t val) {
 	Segs.val[index]=(Bitu)val;
 	Segs.phys[index]=(PhysPt)((unsigned int)val << 4U);
+	CPU_SegUpdateFast((unsigned int)index);
 	/* real mode does not update limit */
 }
 

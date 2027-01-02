@@ -95,6 +95,8 @@
 					if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 					PAGING_ClearTLB();
 					break;
+				default:
+					goto illegal_opcode;
 				}
 			} else {
 				GetEArd;
@@ -110,6 +112,16 @@
 					break;
 				case 0x06:										/* LMSW */
 					if (CPU_LMSW(*eard)) RUNEXCEPTION();
+					break;
+				case 0x07:										/* RDTSCP */
+					if (rm != 0xF9 || !CPU_HasSSE4()) goto illegal_opcode;
+					if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
+					{
+						const int64_t tsc=CPU_RDTSC();
+						reg_edx=(uint32_t)(tsc>>32);
+						reg_eax=(uint32_t)(tsc&0xffffffff);
+						reg_ecx=CPU_TSC_AUX();
+					}
 					break;
 				default:
 					LOG(LOG_CPU,LOG_ERROR)("Illegal group 7 RM subfunction %d",(int)which);
@@ -377,6 +389,7 @@
 	CASE_0F_D(0xba)												/* GRP8 Ed,Ib */
 		{
 			FillFlags();GetRM;
+			if ((rm & 0x38) < 0x20) goto illegal_opcode;	/* /0 to /3 are undefined */
 			if (rm >= 0xc0 ) {
 				GetEArd;
 				uint32_t mask=1u << (Fetchb() & 31u);
@@ -394,8 +407,6 @@
 					if (GETFLAG(CF)) *eard&=~mask;
 					else *eard|=mask;
 					break;
-				default:
-					E_Exit("CPU:66:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			} else {
 				GetEAa;uint32_t old=LoadMd(eaa);
@@ -415,8 +426,6 @@
 					else old|=mask;
 					SaveMd(eaa,old);
 					break;
-				default:
-					E_Exit("CPU:66:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			}
 			break;
@@ -445,13 +454,13 @@
 			if (rm >= 0xc0) { GetEArd; value=*eard; } 
 			else			{ GetEAa; value=LoadMd(eaa); }
 			FillFlags();
-			if (CPU_IsPentiumP5()) P5_BitScanFlags(value,32,false);	/* the Pentium's undefined flags */
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(value,32,false);	/* the Pentium's undefined flags */
 			if (value==0) {
 				SETFLAGBIT(ZF,true);
 			} else {
 				uint32_t result = 0;
 				while ((value & 0x01)==0) { result++; value>>=1; }
-				if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);
+				if (!CPU_UndefFlagsP5()) { SETFLAGBIT(ZF,false); }
 				*rmrd = result;
 			}
 			lflags.type=t_UNKNOWN;
@@ -464,13 +473,13 @@
 			if (rm >= 0xc0) { GetEArd; value=*eard; } 
 			else			{ GetEAa; value=LoadMd(eaa); }
 			FillFlags();
-			if (CPU_IsPentiumP5()) P5_BitScanFlags(value,32,true);	/* the Pentium's undefined flags */
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(value,32,true);	/* the Pentium's undefined flags */
 			if (value==0) {
 				SETFLAGBIT(ZF,true);
 			} else {
 				uint32_t result = 31;	// Operandsize-1
 				while ((value & 0x80000000)==0) { result--; value<<=1; }
-				if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);
+				if (!CPU_UndefFlagsP5()) { SETFLAGBIT(ZF,false); }
 				*rmrd = result;
 			}
 			lflags.type=t_UNKNOWN;
@@ -513,6 +522,9 @@
             if (((rm >> 3) & 7) == 1) { // CMPXCHG8B /1 r/m
                 if (rm >= 0xc0 ) goto illegal_opcode;
                 GetEAa;
+#ifdef CORE_EA_LIMIT_CHECK
+                Core_EALimitCheck(eaa,8u,true);
+#endif
                 CPU_CMPXCHG8B(eaa);
             }
             else {

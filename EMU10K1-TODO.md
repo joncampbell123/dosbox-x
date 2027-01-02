@@ -56,8 +56,14 @@ in `src/hardware/emu10k1.cpp`.
   - CLIP/HLIP write 1 to clear; IPR channel loop bit from CLIP & CLIE and HLIP & HLIE.
   - IPR channel loop: the channel number is the highest pending channel; writing IPR with the
     channel loop bit set clears that channel's CLIP/HLIP bits (Creative's driver acknowledges
-    that way, reading IPR until it is 0). The MIDI transmit/receive bits are latched (set at
-    reset and on events), else the driver loops in its interrupt handler.
+    that way, reading IPR until it is 0). The MIDI transmit/receive bits are latched on the
+    event, else the driver loops in its interrupt handler, and only while their interrupt is
+    enabled in INTE; the receive bit goes when the last byte is read (2026-12-22, from the
+    drivers, not measured). XP's emu10k1m.sys (handler at 10C30h) reads IPR and with one of the
+    two bits set takes the interrupt as not its own, also with the timer bit (200h) it waits for.
+    It leaves the MIDI port to the port class driver, which reads the data and never writes IPR.
+    With the bits always set XP was silent, and with level triggered interrupts it hung. Test:
+    `src/tools/sblive/slmidi.asm`.
   - The card sits in fixed PCI slot 12: in the first free slot it took the S3's place and
     Windows detected the video card again and asked for the Windows 98 CD. (`[audiopci]`
     registers with -1,-1 and may do the same.)
@@ -487,6 +493,62 @@ Emulation:
   -1,-1 and may have the same problem.
 - DOSBox-X has one io_snoop_handler: with the AudioPCI's legacy capture also on, the card that set
   it last has it.
+
+Tested in Windows 98, 2000 and XP (2026-12-22, a 441 Hz tone played and recorded, MIDI in opened,
+long messages to each MIDI out):
+- XP has a driver (wdma10k1.inf, emu10k1m.sys): installs and plays with and without ACPI on KVM,
+  with ACPI also on dynamic_x86.
+- Windows 2000's own INF does not list the subsystem 80611102h; Creative's WDM driver from the
+  SB Live! CD (AUDIO/ENGLISH/WDMDRV) works with and without ACPI on KVM. It also played before
+  the IPR change.
+- Windows 98 (ACPI, dynamic_x86) with Creative's driver works, no interrupt loop.
+- Windows Vista (2026-12-24, KVM) has no driver for the card. XP's installs (with an INF that names its
+  own source files), but nothing plays until Creative's helper devldr32.exe runs: a red X on the
+  speaker, waveOutOpen error 32. Not the emulation:
+  - emu10k1m.sys opens a WAVEFORMATEXTENSIBLE stream as one mono voice per speaker, each with an
+    effect object from sblfx.dll, and refuses it (14A00h, 30BE2h) when the DLL is not loaded. It loads
+    the DLL into the kernel only on request 90012094h from user mode, which devldr32.exe brings about.
+    Plain PCM streams open without it, but Vista's audio engine did not get a format that way.
+  - XP has the helper running (ctwdm32.dll, an aux driver in Drivers32, starts it for the interactive
+    user) and opens the same formats on the same emulated card. In Vista the files and the aux entry
+    are there, but the helper was not running; why is not known.
+  - Workaround in Vista, then log on again:
+    reg add hkcu\software\microsoft\windows\currentversion\run /v devldr /d devldr32.exe
+  - With it 5 of 5 plays of an 8 s sweep were clean with Vista idle. The right channel was 0.08-0.17 ms
+    ahead of the left (the two voices start one after the other; the real card's gap is not known).
+  - [ ] One earlier play slipped by about 0.8 ms once, around when Internet Explorer opened. Not seen
+    again, cause not found.
+  - [ ] Recording and MIDI in Vista are not tested.
+- [x] About 30 ms of the 3 s off in most recordings: the test setup, not the card. SDL's disk audio
+  takes a block of 1024 samples (21.33 ms) every SDL_DISKAUDIODELAY ms, with 21 it runs dry once
+  every 2 s. With 22 there are no gaps.
+- An older Windows 98 installation with the driver installed is fine on a quiet host (desktop within
+  46 s after the restart, sound and MIDI work). The build from before the IPR change hangs there when
+  a program opens MIDI in.
+- [x] With the card, Windows 98 did not start properly on a busy host (DOSBox-X on a CPU shared
+  with two busy loops, 2026-12-22): 0 of 30 starts had the desktop icons after 80 s, 9 of 62 failed
+  for good ("BIOS error: POST function called while in protected/vm86 mode" or a fatal exception 0E).
+  - Cause: the driver's DSP program (354 instructions, 65 tank registers) runs all the time, also in
+    silence, and took about 190 ms of host time per second. With cycles=max the guest was left with a
+    few hundred cycles per ms. Windows has the timer at 1000 Hz then, its handler took longer than
+    1 ms, the interrupts nested and the kernel stack ran over (traced: 74h bytes per two ticks).
+  - Fixed: the DSP program is prepared once (dsp_prepare), about 80 ms per second. The same output, bit
+    for bit, as before with 120000 samples of random programs and one second of Windows' program.
+    Under the same load 12 of 12 starts have the full desktop after 70 s.
+  - [x] The floor of the automatic cycles was 200 per ms, low enough for this on a busier host or with
+    another cause; now 2000 (CPU_CYCLES_AUTO_FLOOR, times the percentage of cycles=max). With twice
+    the load 4 of 12 starts got to the task bar or icons in 100 s against 0 of 12; with the old DSP
+    code and the first load no failure in 30 starts. DOS (Doom, Quake, Blood, Abuse, Crystal Dream,
+    Blackthorne's setup; normal and dynamic_x86): the same on a quiet host and with 6-9 busy loops per
+    CPU, where the cycles stay above the floor. With 14 loops and a forced hq3x scaler the floor is
+    reached: 81-86% of real time instead of 87-93%, and the programs get further.
+- Save states while the card plays (Windows 98, 2026-12-22, after the DSP change): a wave file with a
+  tone rising every 0.5 s and a MIDI scale go on at the saved step after loading in the same and in
+  a new process (KVM, dynamic_x86, normal), also with states saved by the build before the DSP change.
+  - [x] Loaded in a new process, Windows 98 used a host CPU all the time (KVM: sound with gaps): the
+    connection to the APM BIOS was not in the state, so the APM idle call failed. Now it is saved
+    (SerializeAPM in bios.cpp). Host time per second after loading: KVM 850 to 230 ms, dynamic_x86
+    860 to 195 ms.
 
 Not tested:
 - DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's

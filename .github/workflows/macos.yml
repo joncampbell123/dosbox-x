@@ -19,9 +19,12 @@ jobs:
         with:
           access_token: ${{ github.token }}
       - uses: actions/checkout@v7
+      - name: Setup MacPorts
+        uses: melusina-org/setup-macports@v1
+
       - name: Install libraries
         run: |
-          brew install autoconf automake nasm glfw glew coreutils sevenzip libslirp fluid-synth pkg-config libtool ffmpeg@7
+          sudo port install autoconf automake nasm glfw glew coreutils 7zip libslirp fluidsynth pkgconfig libtool ffmpeg
           mkdir -p package/dosbox-x
           mkdir -p package/dosbox-x-sdl2
           # cd vs/sdlnet && ./build-dosbox.sh

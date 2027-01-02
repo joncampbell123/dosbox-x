@@ -5493,6 +5493,7 @@ int GetMapperScaleFactor()
 }
 
 void MAPPER_RunInternal() {
+    GFX_MenuPopupClose();
     MAPPER_ReleaseAllKeys();
 
 #ifdef DOSBOXMENU_EXTERNALLY_MANAGED

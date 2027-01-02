@@ -523,6 +523,7 @@ typedef struct {
 	uint8_t disabled; // Used for disabling the screen.
 					// Bit0: screen disabled by attribute controller index
 					// Bit1: screen disabled by sequencer index 1 bit 5
+					// Bit4-7: monitor without sync signals (DPMS), see VGA_SetSyncControl()
 					// These are put together in one variable for performance reasons:
 					// the line drawing function is called maybe 60*480=28800 times/s,
 					// and we only need to check one variable for zero this way.
@@ -760,6 +761,13 @@ void VGA_DetermineMode(void);
 void VGA_SetupHandlers(void);
 void VGA_StartResize(Bitu delay=50);
 void VGA_SetupDrawing(Bitu val);
+/* the guest wrote a start address register (CRTC 0Ch/0Dh or an SVGA extension of it) */
+#define VGA_START_REG_CRTC_0C   0x01u
+#define VGA_START_REG_CRTC_0D   0x02u
+#define VGA_START_REG_S3_31     0x04u
+#define VGA_START_REG_S3_51     0x08u
+#define VGA_START_REG_S3_69     0x10u
+void VGA_StartAddressWritten(unsigned int reg);
 void VGA_CheckScanLength(void);
 void VGA_ChangedBank(void);
 

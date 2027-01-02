@@ -1,3 +1,9 @@
+# SLMIDI: MIDI bits of the interrupt status
+
+`slmidi.asm` (DOS, `nasm -f bin -o SLMIDI.COM slmidi.asm`) checks when the MIDI
+and timer bits of IPR are set, as the drivers of Windows need it. It has not run on
+a card.
+
 # SLPROBE: SB Live! (EMU10K1) hardware probe
 
 A 32-bit DOS program (DOS/4GW) that measures an SB Live! card for the DOSBox-X

@@ -48,6 +48,13 @@ memory location as disassembled x86 instructions. Normally, this
 is set to the instruction pointer, but it can be set anywhere.
 Decoding is based on the CPU mode.
 
+While the guest is in 64-bit mode (cputype=opteron or core_i7) the
+register window shows RAX to R15, RIP and the base address of GS, and
+the code and data views have addresses of 16 digits and no segment. Commands take 64-bit
+registers and addresses. In a terminal of 80 columns the data view has no
+space between the hexadecimal digits and the text, and long instructions
+show their first 7 bytes.
+
 The variable list is used when the debugger is given variables
 to debug by. Variable names can be used anywhere a debugger expression is
 accepted. Direct call and jump targets in the code view are also annotated

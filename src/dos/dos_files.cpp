@@ -23,6 +23,10 @@
 #include <stdlib.h>
 #include <time.h>
 #include <ctype.h>
+#include <sys/stat.h>
+#if defined(WIN32)
+#include <io.h>
+#endif
 #if defined(WIN32) && defined(__MINGW32__)
 # include <malloc.h>
 #endif
@@ -3248,7 +3252,6 @@ bool DOS_SetFileDate(uint16_t entry, uint16_t ntime, uint16_t ndate)
 	return true;
 }
 
-extern int swapInDisksSpecificDrive;
 void DOS_SetupFiles (void) {
 	/* Setup the File Handles */
 	Files = new DOS_File * [DOS_FILES];
@@ -3263,19 +3266,11 @@ void DOS_SetupFiles (void) {
 	}
 	for (int i=0; i<MAX_DISK_IMAGES; i++) {
 		if (imageDiskList[i]) {
-			delete imageDiskList[i];
+			imageDiskList[i]->Release(); /* the disk list may have it too */
 			imageDiskList[i] = NULL;
 		}
 	}
-	if (swapInDisksSpecificDrive != -1) {
-		for (size_t si=0;si < MAX_SWAPPABLE_DISKS;si++) {
-			if (diskSwap[si] != NULL) {
-				diskSwap[si]->Release();
-				diskSwap[si] = NULL;
-			}
-		}
-		swapInDisksSpecificDrive = -1;
-	}
+	for (int i=0;i < 2;i++) DiskSwap_Clear(i);
 	Drives[25]=new Virtual_Drive();
 }
 
@@ -3388,12 +3383,16 @@ static const char * const savestate_devices[] = {
 	"LPT1",
 	"PRN",
 	"AUX",
-	"EMMXXXX0" /* raiden needs this */
+	"EMMXXXX0", /* raiden needs this */
+	"CLOCK$",
+	"MVPROAS", /* the built-in Pro AudioSpectrum driver, pasdrv.cpp */
+	"COM1", "COM2", "COM3", "COM4", "LPT2", "LPT3" /* no room for more: FEh and FFh have other meanings */
 };
 static const uint8_t savestate_device_count = (uint8_t)(sizeof(savestate_devices) / sizeof(savestate_devices[0]));
 static const uint8_t savestate_device_first = 0xf0;
 
 static DOS_File *OpenSaveStateDevice( const char *name ) {
+	DOS_FindDevice( name ); /* a device driver of the guest is only in Devices[] after a program has opened it */
 	for( unsigned int i=0; i<DOS_DEVICES; i++ ) {
 		if( Devices[i] == NULL || !Devices[i]->IsName( name ) ) continue;
 		if( Devices[i]->GetInformation() & DeviceInfoFlags::ExternalDevice )
@@ -3572,6 +3571,8 @@ void DOS_EnableDriveMenu(char drv);
 void IDE_Auto(signed char &index,bool &slave);
 bool AttachToBiosByLetter(imageDisk* image, const char drive);
 bool AttachToBiosAndIdeByLetter(imageDisk* image, const char drive, const unsigned char ide_index, const bool ide_slave);
+bool AttachToBiosAndIdeByIndex(imageDisk* image, const unsigned char bios_drive_index, const unsigned char ide_index, const bool ide_slave);
+bool IDE_Hard_Disk_Place(unsigned char bios_disk_index,signed char &index,bool &slave);
 #if !defined(OSFREE)
 imageDiskMemory* CreateRamDrive(Bitu sizes[], const int reserved_cylinders, const bool forceFloppy, Program* obj);
 #endif
@@ -3585,6 +3586,164 @@ void unmount(int lcv) {
         DOS_EnableDriveMenu('A'+lcv);
         mem_writeb(Real2Phys(dos.tables.mediaid)+lcv*dos.tables.dpb_size,0);
     }
+}
+
+/* Two names of the same image file, for example one relative and one absolute */
+static bool SameImageFile(const std::string &a, const std::string &b) {
+    if (a.empty() || b.empty()) return false;
+    if (!strcasecmp(a.c_str(), b.c_str())) return true;
+#if defined(WIN32)
+    char pa[_MAX_PATH], pb[_MAX_PATH];
+    return _fullpath(pa, a.c_str(), sizeof(pa)) != NULL && _fullpath(pb, b.c_str(), sizeof(pb)) != NULL && !_stricmp(pa, pb);
+#else
+    struct stat sa, sb;
+    return stat(a.c_str(), &sa) == 0 && stat(b.c_str(), &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+}
+
+#if !defined(OSFREE)
+/* Open the image file of a BIOS disk as the save state describes it. The fatDrive constructor knows the image formats.
+ * The disk is there and usable for INT 13h and IDE also if there is no FAT file system on it (Windows NT's NTFS, a
+ * booter, an empty disk), so this does not ask for one. The caller releases the image. NULL if it cannot be opened. */
+static imageDisk *OpenSavedImage(const char *diskname, int mounttype, uint32_t bytesector, uint32_t cylsector, uint32_t headscyl, uint32_t cylinders) {
+    imageDisk *image = NULL;
+    if (mounttype == 3) {
+        if (imageDiskVHD::Open(diskname, false, &image) != imageDiskVHD::OPEN_SUCCESS) return NULL;
+        image->Addref();
+        return image;
+    }
+    std::vector<std::string> options;
+    fatDrive *drive = new fatDrive(diskname, bytesector, cylsector, headscyl, cylinders, options);
+    if (drive->loadedDisk != NULL && (drive->created_successfully ||
+        (drive->loadedDisk->heads != 0 && drive->loadedDisk->sectors != 0 && drive->loadedDisk->cylinders != 0))) {
+        image = drive->loadedDisk;
+        image->Addref();
+    }
+    delete drive;
+    return image;
+}
+#endif
+
+/* The hard disk images are not in a save state, only their names. The entry "Disk_Images" of the state tells in what
+ * condition they were, SaveState::load() checks that before it loads anything:
+ *  - A checksum of the first sector (boot code, partition table and Windows' disk signature). With it,
+ *    POD_Load_DOS_Files() knows whether a mounted disk is a copy of the disk of the state, or another one that the
+ *    guest must not write to.
+ *  - Whether the image was written to after saving: the guest has parts of the file system in its memory, which do not
+ *    fit then, and damages it with its next writes. */
+static uint64_t saved_boot_sector[MAX_DISK_IMAGES]; /* 0 = not known */
+
+static uint64_t BootSectorSum(imageDisk *disk) {
+    if (disk == NULL || !disk->hardDrive || disk->getSectSize() == 0 || disk->getSectSize() > 4096) return 0;
+    uint8_t sector[4096];
+    if (disk->Read_AbsoluteSector(0, sector) != Int13Status::NoError) return 0;
+    uint64_t sum = 0xCBF29CE484222325ull; /* FNV-1a, 64 bits */
+    for (uint32_t i=0; i < disk->getSectSize(); i++) sum = (sum ^ sector[i]) * 0x100000001B3ull;
+    return sum != 0 ? sum : 1;
+}
+
+/* time of the last write to the file, false if there is no such file */
+static bool ImageFileTime(const std::string &name, imageDisk *open_image, int64_t &sec, uint32_t &nsec) {
+    nsec = 0;
+    /* what the C library still has in its buffer would change the time later */
+    if (open_image != NULL && open_image->diskimg != NULL) fflush(open_image->diskimg);
+#if defined(WIN32)
+    /* Windows may update the time only when the file is closed or flushed */
+    if (open_image != NULL && open_image->diskimg != NULL) _commit(_fileno(open_image->diskimg));
+    struct _stati64 st;
+    if (_stati64(name.c_str(), &st) != 0) return false;
+#else
+    struct stat st;
+    if (stat(name.c_str(), &st) != 0) return false;
+# if defined(LINUX)
+    nsec = (uint32_t)st.st_mtim.tv_nsec;
+# endif
+#endif
+    sec = (int64_t)st.st_mtime;
+    return true;
+}
+
+static const uint32_t disk_images_version = 1;
+
+void DiskImages_Save(std::ostream &stream) {
+    const uint32_t version = disk_images_version;
+    const uint8_t guest = dos_kernel_disabled ? 1 : 0; /* an operating system was booted */
+    WRITE_POD( &version, version );
+    WRITE_POD( &guest, guest );
+    for (int d=0; d < MAX_DISK_IMAGES; d++) {
+        imageDisk *disk = imageDiskList[d];
+        const uint64_t sum = BootSectorSum(disk);
+        int64_t sec = 0;
+        uint32_t nsec = 0;
+        const uint8_t known = (d > 1 && disk != NULL && disk->hardDrive && disk->ffdd == NULL && !disk->diskname.empty() &&
+            ImageFileTime(disk->diskname, disk, sec, nsec)) ? 1 : 0;
+        WRITE_POD( &sum, sum );
+        WRITE_POD( &known, known );
+        if (!known) continue;
+        const uint32_t len = (uint32_t)disk->diskname.size();
+        WRITE_POD( &len, len );
+        stream.write(disk->diskname.data(), (std::streamsize)len);
+        WRITE_POD( &sec, sec );
+        WRITE_POD( &nsec, nsec );
+        WRITE_POD( &disk->instance, disk->instance );
+        WRITE_POD( &disk->write_count, disk->write_count );
+    }
+}
+
+/* nothing is known about the images of the state (it is older) */
+void DiskImages_Forget(void) {
+    for (int d=0; d < MAX_DISK_IMAGES; d++) saved_boot_sector[d] = 0;
+}
+
+/* Compare the images with those of the state. An empty string if all is well. */
+std::string DiskImages_Check(std::istream &stream, bool &guest) {
+    std::string problems;
+    uint32_t version = 0;
+    uint8_t g = 0;
+
+    DiskImages_Forget();
+    READ_POD( &version, version );
+    READ_POD( &g, g );
+    guest = g != 0;
+    if (!stream.good() || version != disk_images_version) return problems;
+
+    for (int d=0; d < MAX_DISK_IMAGES; d++) {
+        uint64_t sum = 0, instance = 0, writes = 0;
+        int64_t sec = 0, now_sec = 0;
+        uint32_t nsec = 0, now_nsec = 0, len = 0;
+        uint8_t known = 0;
+        READ_POD( &sum, sum );
+        READ_POD( &known, known );
+        if (!stream.good()) break;
+        saved_boot_sector[d] = sum;
+        if (!known) continue;
+        READ_POD( &len, len );
+        if (!stream.good() || len > 65536) break;
+        std::string name(len, 0);
+        stream.read(&name[0], (std::streamsize)len);
+        READ_POD( &sec, sec );
+        READ_POD( &nsec, nsec );
+        READ_POD( &instance, instance );
+        READ_POD( &writes, writes );
+        if (!stream.good()) break;
+
+        /* the image that POD_Load_DOS_Files() is going to use */
+        imageDisk *disk = imageDiskList[d];
+        if (disk != NULL && !SameImageFile(disk->diskname, name)) {
+            if (ImageFileTime(name, NULL, now_sec, now_nsec)) disk = NULL;
+            else if (sum != 0 && sum == BootSectorSum(disk)) name = disk->diskname;
+            else disk = NULL;
+        }
+        bool changed;
+        if (disk != NULL && disk->instance == instance) changed = disk->write_count != writes;
+        else if (!ImageFileTime(name, disk, now_sec, now_nsec)) {
+            problems += "Disk " + std::to_string(d) + " is missing: " + name + "\n";
+            continue;
+        }
+        else changed = now_sec != sec || now_nsec != nsec || (disk != NULL && disk->write_count != 0);
+        if (changed) problems += "Disk " + std::to_string(d) + " was changed after saving: " + name + "\n";
+    }
+    return problems;
 }
 
 void POD_Load_DOS_Files( std::istream& stream )
@@ -3709,6 +3868,8 @@ void POD_Load_DOS_Files( std::istream& stream )
                         mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, mediaid);
                         clist.push_back(lcv);
                     }
+                    else
+                        LOG_MSG("Error: Cannot restore drive %c: from CD image %s\n", 'A'+lcv, dinfo+9);
                 } else if (!strncmp(dinfo,"fatDrive ",9)) {
 #if !defined(OSFREE)
                     fatDrive* newDrive = NULL;
@@ -3743,11 +3904,12 @@ void POD_Load_DOS_Files( std::istream& stream )
                         DOS_EnableDriveMenu('A'+lcv);
                         mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, opts.mediaid);
                     } else if ((!opts.mounttype || opts.mounttype==3) && *(dinfo+9))
-                        LOG_MSG("Error: Cannot restore drive from image file %s\n", dinfo+9);
+                        LOG_MSG("Error: Cannot restore drive %c: from image file %s\n", 'A'+lcv, dinfo+9);
 #endif
                 }
             }
 			if( Drives[lcv] ) Drives[lcv]->LoadState(stream);
+			else DOS_Drive::SkipState(stream); /* its image is gone */
 		}
 
 		//Alien Carnage - game creates and unlinks temp files
@@ -3857,6 +4019,8 @@ void POD_Load_DOS_Files( std::istream& stream )
                     mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, mediaid);
                     clist.push_back(lcv);
                 }
+                else
+                    LOG_MSG("Error: Cannot restore drive %c: from CD image %s\n", 'A'+lcv, dinfo+9);
             }
         }
     }
@@ -3889,12 +4053,36 @@ void POD_Load_DOS_Files( std::istream& stream )
         Bitu sizes[4] = { 0,0,0,0 };
         ide_slave = false;
         ide_index = -1;
-        IDE_Auto(ide_index,ide_slave);
-        if( imageDiskList[d] && ((opts.mounttype==1 && dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[d])==NULL) || (opts.mounttype!=1 && strcasecmp(imageDiskList[d]->diskname.c_str(), diskname )))) {
-            if (d > 1) IDE_Hard_Disk_Detach(d);
-            imageDiskList[d]->Release();
-            imageDiskList[d] = NULL;
-            imageDiskChange[d] = true;
+        const bool is_file = (!opts.mounttype || opts.mounttype==3) && *diskname;
+        imageDisk *image_file = NULL;
+        if( imageDiskList[d] && ((opts.mounttype==1 && dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[d])==NULL) || (opts.mounttype!=1 && !SameImageFile(imageDiskList[d]->diskname, diskname)))) {
+            /* another image is mounted: open the one of the save state first, so that there is still a disk if it is gone */
+            bool keep = false;
+#if !defined(OSFREE)
+            if (is_file) {
+                image_file = OpenSavedImage(diskname, opts.mounttype, opts.bytesector, opts.cylsector, opts.headscyl, opts.cylinders);
+                keep = image_file == NULL && saved_boot_sector[d] != 0 && saved_boot_sector[d] == BootSectorSum(imageDiskList[d]);
+            }
+#endif
+            if (keep)
+                LOG_MSG("Save state: the image file %s of BIOS disk %d cannot be opened. The mounted image %s has the same boot sector and is used instead. It must be as it was when the state was saved",
+                    diskname, d, imageDiskList[d]->diskname.c_str());
+            else {
+                /* the new disk goes where the old one was */
+                if (d > 1) {
+                    if (!IDE_Hard_Disk_Place(d, ide_index, ide_slave)) ide_index = -1;
+                    IDE_Hard_Disk_Detach(d);
+                }
+                if (image_file != NULL)
+                    LOG_MSG("Save state: BIOS disk %d is the image file %s again, instead of %s", d, diskname, imageDiskList[d]->diskname.c_str());
+                imageDiskList[d]->Release();
+                imageDiskList[d] = NULL;
+                imageDiskChange[d] = true;
+            }
+        }
+        if (ide_index < 0) {
+            ide_slave = false;
+            IDE_Auto(ide_index,ide_slave);
         }
         if (imageDiskList[d])
             ;
@@ -3907,25 +4095,18 @@ void POD_Load_DOS_Files( std::istream& stream )
             imageDiskMemory* image = CreateRamDrive(sizes, 0, d < 2 && sizes[0] == 0, NULL);
             if (image != NULL && image->Format() == 0x00) AttachToBiosAndIdeByLetter(image, d, (unsigned char)ide_index, ide_slave);
 #endif
-        } else if (opts.mounttype==3 && *diskname) {
-            imageDisk* image = NULL;
-            if (imageDiskVHD::Open(diskname, false, &image)==imageDiskVHD::OPEN_SUCCESS)
-                AttachToBiosAndIdeByLetter(image, 'A'+d, (unsigned char)ide_index, ide_slave);
-            else
-                LOG_MSG("Warning: Cannot restore drive number from image file %s\n", diskname);
-            image = NULL;
-        } else if (!opts.mounttype && *diskname) {
+        } else if (is_file) {
 #if !defined(OSFREE)
-            std::vector<std::string> options;
-            fatDrive* newDrive = new fatDrive(diskname, opts.bytesector, opts.cylsector, opts.headscyl, opts.cylinders, options);
-            if (newDrive->created_successfully) {
-                imageDisk* image = newDrive->loadedDisk;
-                AttachToBiosAndIdeByLetter(image, 'A'+d, (unsigned char)ide_index, ide_slave);
-            } else
-                LOG_MSG("Warning: Cannot restore drive number from image file %s\n", diskname);
-            if (newDrive) delete newDrive;
+            if (image_file == NULL) image_file = OpenSavedImage(diskname, opts.mounttype, opts.bytesector, opts.cylsector, opts.headscyl, opts.cylinders);
+            if (image_file == NULL)
+                LOG_MSG("Save state: cannot open the image file %s of BIOS disk %d, the guest has no such disk now", diskname, d);
+            else if (d > 1 && image_file->hardDrive)
+                AttachToBiosAndIdeByIndex(image_file, (unsigned char)d, (unsigned char)ide_index, ide_slave);
+            else
+                AttachToBiosAndIdeByLetter(image_file, 'A'+d, (unsigned char)ide_index, ide_slave);
 #endif
         }
+        if (image_file != NULL) image_file->Release();
         if (i==MAX_DISK_IMAGES-1)
             for (auto &it : clist) {
                 ide_slave = false;

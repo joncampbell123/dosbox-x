@@ -1121,6 +1121,10 @@ CX	640x480	800x600	  1024x768/1280x1024
 				break;
 			}
 			break;
+		case 0x10:							/* VBE/PM: monitor power management */
+			reg_al=0x4f;
+			reg_ah=VESA_PowerManagement(reg_bl,reg_bh,reg_bl);
+			break;
 		case 0x0a:							/* Get Pmode Interface */
 			if (int10.vesa_oldvbe || int10.rom.pmode_interface == 0) {
 				reg_ax=0x014f;

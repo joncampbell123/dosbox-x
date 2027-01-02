@@ -1432,6 +1432,12 @@ bool RENDER_IsScalerCompatibleWithDoublescan(void) {
     return true;
 }
 
+/* normal3x, normal4x and normal5x multiply both directions, which needs a mode that is low resolution in both. VGA 320x200 with
+ * the doubled scan lines is 320x400, for which there is nothing but doubling the width. */
+bool RENDER_ScalerWantsUndoubledLowRes(void) {
+    return render.scale.op == scalerOpNormal && render.scale.size >= 3 && !render.scale.hardware;
+}
+
 void RENDER_UpdateScalerMenu(void) {
     const std::string scaler = RENDER_GetScaler();
 
@@ -1457,6 +1463,7 @@ void RENDER_UpdateFromScalerSetting(void) {
 #endif
 
     bool p_dscompat = RENDER_IsScalerCompatibleWithDoublescan();
+    bool p_undoubled = RENDER_ScalerWantsUndoubledLowRes();
     bool p_forced = render.scale.forced;
     unsigned int p_size = (unsigned int)(render.scale.size);
     bool p_hardware = render.scale.hardware;
@@ -1521,7 +1528,7 @@ void RENDER_UpdateFromScalerSetting(void) {
     if (p_op != render.scale.op) reset = true;
 
     if (reset) RENDER_CallBack(GFX_CallBackReset);
-    if (p_dscompat != dscompat) VGA_SetupDrawing(0);
+    if (p_dscompat != dscompat || p_undoubled != RENDER_ScalerWantsUndoubledLowRes()) VGA_SetupDrawing(0);
     vga.draw.must_complete_frame = true;
 }
 

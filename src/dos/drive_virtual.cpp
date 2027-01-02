@@ -21,6 +21,9 @@
 #include <string.h>
 #include <time.h>
 #include <vector>
+#include <string>
+#include <memory>
+#include <unordered_map>
 #include <cctype>
 #include <algorithm>
 
@@ -39,6 +42,7 @@ struct VFILE_Block {
 	const char * name;
 	const char * lname;
 	uint8_t * data;
+	std::shared_ptr<uint8_t> owner; /* of data, if the entry owns it (files of "drivez") */
 	uint32_t size;
 	uint16_t date;
 	uint16_t time;
@@ -49,10 +53,23 @@ struct VFILE_Block {
 	VFILE_Block * next;
 };
 
-#define MAX_VFILES 500
+/* The index of a folder goes into the 16-bit directory ID of the DTA */
+#define MAX_VFILES 65535u
+/* Entries that the host's "drivez" folder can't take, for the built-in files and AUTOEXEC.BAT */
+#define RESERVED_VFILES 2000u
 unsigned int vfpos=1, lfn_id[256];
 bool internal_program = false, skipintprog = false;
-char sfn[DOS_NAMELENGTH_ASCII],vfnames[MAX_VFILES][CROSS_LEN],vfsnames[MAX_VFILES][DOS_NAMELENGTH_ASCII];
+char sfn[DOS_NAMELENGTH_ASCII];
+/* Long and short name of each entry, by index. Index 0 is the root folder. The names stay where
+ * they are until VFILE_Reset(), because VFILE_Block points to them. */
+static std::vector<char*> vfnames(1, nullptr), vfsnames(1, nullptr);
+/* Names in use, as made by VFILE_NameKey(), with the index of the entry, so that a name does not
+ * have to be compared with those of all entries */
+typedef std::unordered_multimap<std::string, unsigned int> VFILE_Keys;
+static VFILE_Keys vfname_keys, vfsname_keys;
+/* The folder that the last file was registered in */
+static std::string last_normalized_dir;
+static unsigned int last_resolved_onpos = 0;
 static VFILE_Block * first_file, * lfn_search[256], * parent_dir = NULL;
 
 extern int lfn_filefind_handle;
@@ -60,6 +77,57 @@ extern bool filename_not_8x3(const char *n), filename_not_strict_8x3(const char 
 extern void Add_VFiles(bool usecp), PROGRAMS_Shutdown(void);
 extern char * DBCS_upcase(char * str);
 std::string hidefiles="";
+
+static std::string VFILE_NameKey(const char *name, unsigned int onpos) {
+	std::string key(name);
+	for (char &c : key) c = (char)tolower((unsigned char)c);
+	return key + '/' + std::to_string(onpos);
+}
+
+static void VFILE_ForgetName(VFILE_Keys &keys, const std::vector<char*> &names, const char *name, unsigned int onpos) {
+	const auto range = keys.equal_range(VFILE_NameKey(name, onpos));
+	for (auto it = range.first; it != range.second; ++it) {
+		if (names[it->second] == name) {
+			keys.erase(it);
+			return;
+		}
+	}
+}
+
+/* Index of the first entry with this short or long name in the folder onpos, 0 if there is none */
+static unsigned int VFILE_FindIndex(const char *name, unsigned int onpos) {
+	const std::string key = VFILE_NameKey(name, onpos);
+	unsigned int index = 0;
+	for (const VFILE_Keys *keys : {&vfsname_keys, &vfname_keys}) {
+		const auto range = keys->equal_range(key);
+		for (auto it = range.first; it != range.second; ++it)
+			if (index == 0 || it->second < index) index = it->second;
+	}
+	return index;
+}
+
+/* Removes all entries */
+static void VFILE_Reset(void) {
+	while (first_file != NULL) {
+		VFILE_Block *n = first_file->next;
+		delete first_file;
+		first_file = n;
+	}
+	for (char *n : vfnames) free(n);
+	for (char *n : vfsnames) free(n);
+	vfnames.assign(1, nullptr);
+	vfsnames.assign(1, nullptr);
+	vfname_keys.clear();
+	vfsname_keys.clear();
+	last_normalized_dir.clear();
+	last_resolved_onpos = 0;
+	vfpos = 1;
+}
+
+/* False if the files of the host's "drivez" folder have taken all entries that they can have */
+bool VFILE_RoomForHostFiles(void) {
+	return vfpos < MAX_VFILES - RESERVED_VFILES;
+}
 
 /* Generate 8.3 names from LFNs, with tilde usage (from ~1 to ~999999). */
 void GenerateSFN(char *lfn, unsigned int k, unsigned int &i, unsigned int &t) {
@@ -171,16 +239,10 @@ char* VFILE_Generate_SFN(const char *name, unsigned int onpos) {
 		strcpy(lfn, name);
 	if (!strlen(lfn)) return NULL;
 	unsigned int k=1, i, t=1000000;
-	const VFILE_Block* cur_file;
 	while (k<1000000) {
         GenerateSFN(lfn, k, i, t);
-        cur_file = first_file;
-        bool found=false;
-        while (cur_file) {
-            if (onpos==cur_file->onpos&&(strcasecmp(sfn,cur_file->name)==0||(uselfn&&strcasecmp(sfn,cur_file->lname)==0))) {found=true;break;}
-            cur_file=cur_file->next;
-        }
-        if (!found) return sfn;
+        const std::string key = VFILE_NameKey(sfn, onpos);
+        if (!vfsname_keys.count(key) && !(uselfn && vfname_keys.count(key))) return sfn;
 		k++;
 	}
 	return nullptr;
@@ -193,12 +255,7 @@ void VFILE_Shutdown(void) {
         delete parent_dir;
         parent_dir = NULL;
     }
-	while (first_file != NULL) {
-		VFILE_Block *n = first_file->next;
-		delete first_file;
-		first_file = n;
-	}
-    vfpos=1;
+	VFILE_Reset();
 }
 
 void VFILE_RegisterBuiltinFileBlob(const struct BuiltinFileBlob &b, const char *dir) {
@@ -214,9 +271,12 @@ bool case_insensitive_equal(const std::string& str1, const std::string& str2) {
         });
 }
 
-void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* dir) {
-    if(vfpos >= MAX_VFILES) return;
+static void VFILE_Add(const char* name, uint8_t* data, uint32_t size, const char* dir, const std::shared_ptr<uint8_t>& owner) {
     if(!name || !dir) return; // Null pointer guard
+    if(vfpos >= MAX_VFILES) {
+        LOG_MSG("Drive Z: is full, %s is missing", name);
+        return;
+    }
 
     std::string name_str(name);
     std::string dir_str(dir);
@@ -227,9 +287,6 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
     bool isdir = (dir_str == "/" || name_str == "." || name_str == "..") || (data == nullptr && size == 0);
 
     unsigned int onpos = 0;
-
-    static std::string last_normalized_dir = "";
-    static unsigned int last_resolved_onpos = 0;
 
     std::string current_normalized_dir = dir_str;
     if(!current_normalized_dir.empty() && (current_normalized_dir.front() == '/' || current_normalized_dir.front() == '\\')) current_normalized_dir.erase(0, 1);
@@ -259,30 +316,7 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
                 unsigned int current_lookup_onpos = 0;
 
                 for(const auto& comp : components) {
-                    unsigned int next_onpos = 0;
-
-                    // Safe because the search target is strictly limited to entries that have already been fully registered (less than the current vfpos).
-                    for(unsigned int i = 1; i < vfpos; i++) {
-                        if(strcasecmp(vfsnames[i], comp.c_str()) == 0 || strcasecmp(vfnames[i], comp.c_str()) == 0) {
-
-                            const VFILE_Block* scan = first_file;
-                            bool context_matched = false;
-                            while(scan) {
-                                if(scan->onpos == current_lookup_onpos &&
-                                    (scan->name == vfsnames[i] || scan->lname == vfnames[i])) {
-                                    context_matched = true;
-                                    break;
-                                }
-                                scan = scan->next;
-                            }
-
-                            if(context_matched) {
-                                next_onpos = i;
-                                break;
-                            }
-                        }
-                    }
-
+                    const unsigned int next_onpos = VFILE_FindIndex(comp.c_str(), current_lookup_onpos);
                     if(next_onpos != 0) {
                         current_lookup_onpos = next_onpos;
                     }
@@ -303,11 +337,7 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
     }
 
     // Deduplication check
-    const VFILE_Block* cur_file = first_file;
-    while(cur_file) {
-        if(onpos == cur_file->onpos && case_insensitive_equal(name_str, cur_file->name)) return;
-        cur_file = cur_file->next;
-    }
+    if(vfsname_keys.count(VFILE_NameKey(name, onpos))) return;
 
     // Standard SFN generation
     std::string sname = filename_not_strict_8x3(name) ? VFILE_Generate_SFN(name, onpos) : name;
@@ -349,11 +379,10 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
         return; // Reject malformed overly long paths safely
     }
 
-    // Safely assign data to structural boundaries
-    strncpy(vfnames[assigned_index], trimmed_name.c_str(), CROSS_LEN - 1);
-    vfnames[assigned_index][CROSS_LEN - 1] = '\0';
-    strncpy(vfsnames[assigned_index], trimmed_sname.c_str(), DOS_NAMELENGTH_ASCII - 1);
-    vfsnames[assigned_index][DOS_NAMELENGTH_ASCII - 1] = '\0';
+    vfnames.push_back(strdup(trimmed_name.c_str()));
+    vfsnames.push_back(strdup(trimmed_sname.c_str()));
+    vfname_keys.emplace(VFILE_NameKey(vfnames[assigned_index], onpos), assigned_index);
+    vfsname_keys.emplace(VFILE_NameKey(vfsnames[assigned_index], onpos), assigned_index);
 
     VFILE_Block* new_file = new VFILE_Block;
     new_file->name = vfsnames[assigned_index];
@@ -362,6 +391,7 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
 
     new_file->intprog = internal_program;
     new_file->data = data;
+    new_file->owner = owner;
     new_file->size = size;
     new_file->date = fztime || fzdate ? fzdate : DOS_PackDate(2002, 10, 1);
     new_file->time = fztime || fzdate ? fztime : DOS_PackTime(12, 34, 56);
@@ -374,6 +404,16 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
 
     //LOG_MSG("[DEBUG Register] SUCCESS: Created entry '%s' at array slot index: %u (Parent onpos context: %u, isdir: %d)",
     //    name, assigned_index, new_file->onpos, new_file->isdir);
+}
+
+/* The data has to stay valid as long as the entry exists */
+void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* dir) {
+    VFILE_Add(name, data, size, dir, nullptr);
+}
+
+/* The data is freed with the entry, or when the last DOS file handle to it is closed */
+void VFILE_RegisterOwned(const char* name, const std::shared_ptr<uint8_t>& data, uint32_t size, const char* dir) {
+    VFILE_Add(name, data.get(), size, dir, data);
 }
 
 void VFILE_Remove(const char *name,const char *dir = "") {
@@ -392,6 +432,8 @@ void VFILE_Remove(const char *name,const char *dir = "") {
 		if (onpos==chan->onpos && (strcmp(name,chan->name) == 0 || strcmp(name,chan->lname) == 0)) {
 			*where = chan->next;
 			if(chan == first_file) first_file = chan->next;
+			VFILE_ForgetName(vfname_keys, vfnames, chan->lname, onpos);
+			VFILE_ForgetName(vfsname_keys, vfsnames, chan->name, onpos);
 			delete chan;
 			return;
 		}
@@ -423,7 +465,7 @@ uint32_t VFILE_GetCPIData(const char *filename, std::vector<uint8_t> &cpibuf) {
 
 class Virtual_File : public DOS_File {
 public:
-	Virtual_File(uint8_t * in_data,uint32_t in_size);
+	Virtual_File(uint8_t * in_data,uint32_t in_size,const std::shared_ptr<uint8_t> &in_owner);
 	bool Read(uint8_t * data,uint16_t * size) override;
 	bool Write(const uint8_t * data,uint16_t * size) override;
 	bool Seek(uint32_t * new_pos,uint32_t type) override;
@@ -433,9 +475,10 @@ private:
 	uint32_t file_size;
     uint32_t file_pos = 0;
 	uint8_t * file_data;
+	std::shared_ptr<uint8_t> owner; /* keeps the data if the drive is rescanned while the file is open */
 };
 
-Virtual_File::Virtual_File(uint8_t* in_data, uint32_t in_size) : file_size(in_size), file_data(in_data) {
+Virtual_File::Virtual_File(uint8_t* in_data, uint32_t in_size, const std::shared_ptr<uint8_t>& in_owner) : file_size(in_size), file_data(in_data), owner(in_owner) {
 	date=DOS_PackDate(2002,10,1);
 	time=DOS_PackTime(12,34,56);
 	open=true;
@@ -586,7 +629,7 @@ bool Virtual_Drive::FileOpen(DOS_File** file, const char* name, uint32_t flags) 
                 (strcasecmp(target_file_name.c_str(), cur_file->lname) == 0);
 
             if(match) {
-                Virtual_File* vfile = new Virtual_File(cur_file->data, cur_file->size);
+                Virtual_File* vfile = new Virtual_File(cur_file->data, cur_file->size, cur_file->owner);
                 vfile->SetName(cur_file->name);
                 vfile->flags = flags;
                 *file = vfile;
@@ -859,27 +902,7 @@ bool Virtual_Drive::FindFirst(const char * _dir,DOS_DTA & dta,bool fcb_findfirst
 
             unsigned int current_lookup_onpos = 0;
             for(const auto& comp : components) {
-                unsigned int next_onpos = 0;
-                // Accurately search for an entry with the same name whose parent is the layer currently being searched (current_lookup_onpos).
-                for(unsigned int i = 1; i < vfpos; i++) {
-                    if(strcasecmp(vfsnames[i], comp.c_str()) == 0 || strcasecmp(vfnames[i], comp.c_str()) == 0) {
-                        const VFILE_Block* scan = first_file;
-                        bool context_matched = false;
-                        while(scan) {
-                            if((scan->name == vfsnames[i] || scan->lname == vfnames[i]) &&
-                                scan->onpos == current_lookup_onpos) {
-                                context_matched = true;
-                                break;
-                            }
-                            scan = scan->next;
-                        }
-                        if(context_matched) {
-                            next_onpos = i;
-                            break;
-                        }
-                    }
-                }
-
+                const unsigned int next_onpos = VFILE_FindIndex(comp.c_str(), current_lookup_onpos);
                 if(next_onpos != 0) {
                     current_lookup_onpos = next_onpos;
                 }
@@ -1190,12 +1213,7 @@ char const* Virtual_Drive::GetLabel(void) {
 }
 
 void Virtual_Drive::EmptyCache(void) {
-	while (first_file != NULL) {
-		VFILE_Block *n = first_file->next;
-		delete first_file;
-		first_file = n;
-	}
-    vfpos=1;
+	VFILE_Reset();
     PROGRAMS_Shutdown();
     Add_VFiles(true);
 }

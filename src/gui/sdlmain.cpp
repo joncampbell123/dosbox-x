@@ -146,6 +146,7 @@ char* revert_escape_newlines(const char* aMessage);
 #include "bitop.h"
 #include "ptrop.h"
 #include "mapper.h"
+#include "usb.h"
 #include "sdlmain.h"
 #include "zipfile.h"
 #include "glidedef.h"
@@ -285,6 +286,7 @@ typedef enum PROCESS_DPI_AWARENESS {
 #include "vga.h"
 #include "keyboard.h"
 #include "cpu.h"
+#include "paging.h"
 #include "fpu.h"
 #include "logging.h"
 #include "cross.h"
@@ -1497,6 +1499,7 @@ void GFX_SDL_Overscan(void) {
                 for (Bitu i=0; i<4; i++)
                     SDL_FillRect(sdl.surface, &sdl.updateRects[i], (Uint32)border_color);
 
+                GFX_MenuOverlay overlay;
 #if defined(C_SDL2)
                 SDL_UpdateWindowSurfaceRects(sdl.window, sdl.updateRects, 4);
 #else
@@ -1626,6 +1629,8 @@ void PauseWithInterrupts_mapper_shortcut(bool pressed) {
 void PauseDOSBoxLoop(Bitu /*unused*/) {
     bool paused = true;
     SDL_Event event;
+
+    GFX_MenuPopupClose();
 
     /* reflect in the menu that we're paused now */
     mainMenu.get_item("mapper_pause").check(true).refresh_item(mainMenu);
@@ -1804,6 +1809,7 @@ void GFX_UpdateWindowSurface(void) {
 #if C_VULKAN_OUTPUT
     if (OUTPUT_VULKAN_UpdateOverlay()) return;
 #endif
+    GFX_MenuOverlay overlay;
     SDL_UpdateWindowSurface(sdl.window);
 }
 
@@ -1811,6 +1817,7 @@ void GFX_UpdateWindowSurfaceRects(const SDL_Rect *rects, int numrects) {
 #if C_VULKAN_OUTPUT
     if (OUTPUT_VULKAN_UpdateOverlay()) return;
 #endif
+    GFX_MenuOverlay overlay;
     SDL_UpdateWindowSurfaceRects(sdl.window, rects, numrects);
 }
 
@@ -2023,6 +2030,7 @@ void GFX_UpdateWindowSurface(void) {
 #if C_VULKAN_OUTPUT
     if (OUTPUT_VULKAN_UpdateOverlay()) return;
 #endif
+    GFX_MenuOverlay overlay;
     SDL_Flip(sdl.surface);
 }
 
@@ -2030,6 +2038,7 @@ void GFX_UpdateWindowSurfaceRects(const SDL_Rect *rects, int numrects) {
 #if C_VULKAN_OUTPUT
     if (OUTPUT_VULKAN_UpdateOverlay()) return;
 #endif
+    GFX_MenuOverlay overlay;
     SDL_UpdateRects(sdl.surface, numrects, (SDL_Rect*)rects);
 }
 #endif
@@ -2220,6 +2229,8 @@ void GFX_TearDown(void) {
 
 #if DOSBOXMENU_TYPE == DOSBOXMENU_SDLDRAW
 bool DOSBox_isMenuVisible(void);
+static void MenuPopupResized(void);
+static void MenuPopupCheckPending(void);
 void MenuShadeRect(int x,int y,int w,int h);
 void MenuDrawRect(int x,int y,int w,int h,Bitu color);
 void GFX_DrawSDLMenu(DOSBoxMenu &menu, DOSBoxMenu::displaylist &dl) {
@@ -2287,6 +2298,10 @@ Bitu GFX_SetSize(Bitu width, Bitu height, Bitu flags, double scalex, double scal
 
     if (sdl.updating)
         GFX_EndUpdate(nullptr);
+
+#if DOSBOXMENU_TYPE == DOSBOXMENU_SDLDRAW
+    MenuPopupResized();
+#endif
 
     sdl.must_redraw_all = true;
 
@@ -2728,6 +2743,11 @@ void GFX_SetShader(const char* src) {
 void GFX_ReleaseMouse(void) {
     if (sdl.mouse.locked)
         GFX_CaptureMouse();
+}
+
+/* with the USB tablet the guest's cursor follows the host's: give the mouse back */
+void GFX_TabletUsed(void) {
+    if (USB_TabletExclusive()) GFX_ReleaseMouse();
 }
 
 void GFX_CaptureMouse(void) {
@@ -3687,6 +3707,12 @@ void ResetSystem(bool pressed) {
     throw int(3);
 }
 
+/* Reset for a save state of DOSBox-X's own DOS (savestates.cpp), without the BIOS startup screen */
+void ResetForLoadState(void) {
+	bootfast=true;
+	ResetSystem(true);
+}
+
 void RebootGuest(bool pressed) {
     if (!pressed) return;
 
@@ -4126,8 +4152,8 @@ static void GUI_StartUp() {
 #endif
 
     void GEN_PowerButton(bool pressed);
-    MAPPER_AddHandler(&GEN_PowerButton,MK_nothing,0,"pwrbutton","APM power button", &item);
-    item->set_text("APM power button");
+    MAPPER_AddHandler(&GEN_PowerButton,MK_nothing,0,"pwrbutton","APM/ACPI power button", &item);
+    item->set_text("APM/ACPI power button");
 
     MAPPER_AddHandler(&HideMenu_mapper_shortcut, MK_escape, MMODHOST, "togmenu", "Toggle menu bar", &item);
     item->set_text("Hide/show menu bar");
@@ -4622,10 +4648,14 @@ void GFX_HandleVideoResize(int width, int height) {
         sdl.desktop.full.height = height;
     }
 
+    /* Read the maximized state BEFORE deciding whether this size is the user's choice.
+     * Otherwise the size of a just-maximized window is remembered as the preferred
+     * window size, and restoring the window can't get back to the original size. */
+    UpdateWindowDimensions();
+
     /* assume the resize comes from user preference UNLESS the window
-     * is fullscreen or maximized */
+     * is fullscreen or maximized (or is just now being un-maximized) */
     if (!menu.maxwindow && !sdl.desktop.fullscreen && !sdl.init_ignore && NonUserResizeCounter == 0 && !window_was_maximized) {
-        UpdateWindowDimensions();
         UpdateWindowDimensions((unsigned int)width, (unsigned int)height);
 
         /* if the dimensions actually changed from our surface dimensions, then
@@ -4635,13 +4665,6 @@ void GFX_HandleVideoResize(int width, int height) {
         if (width != sdl.surface->w || height != sdl.surface->h) {
             userResizeWindowWidth = (unsigned int)width;
             userResizeWindowHeight = (unsigned int)height;
-        }
-    }
-    else {
-        UpdateWindowDimensions();
-        if (window_was_maximized && !menu.maxwindow) {
-            userResizeWindowWidth = currentWindowWidth == static_cast<Bitu>(sdl.surface->w) ? 0 : static_cast<unsigned int>(currentWindowWidth);
-            userResizeWindowHeight = currentWindowHeight == static_cast<Bitu>(sdl.surface->h) ? 0 : static_cast<unsigned int>(currentWindowHeight);
         }
     }
 
@@ -4819,7 +4842,33 @@ void UpdateUserCursorScreenDimensions(void) {
 	}
 }
 
+/* the middle of the pixel, so that it is the same one in the guest whether that rounds up or down. The first and the last
+ * one reach the edge of the guest's screen even if that has more pixels */
+static double tablet_part(int at,int size) {
+    if (at <= 0) return 0.0;
+    if (at >= size - 1) return 1.0;
+    return (at + 0.5) / size;
+}
+
+/* The guest that uses the USB tablet draws the cursor where the host's is: hide that one over its screen, but not over the
+ * menu or around the screen */
+static void TabletCursor(const SDL_MouseMotionEvent *motion) {
+    static bool hidden = false;
+
+    if (sdl.mouse.locked) { /* GFX_CaptureMouse() and GFX_ReleaseMouse() do it */
+        hidden = false;
+        return;
+    }
+    const bool over = motion->x >= sdl.clip.x && motion->x < sdl.clip.x + sdl.clip.w && motion->y >= sdl.clip.y && motion->y < sdl.clip.y + sdl.clip.h;
+    const bool hide = USB_TabletExclusive() && !is_paused && (over || Mouse_GetButtonState() != 0);
+    if (hide) SDL_ShowCursor(SDL_DISABLE); /* always, others show it again, such as a new video mode */
+    else if (hidden) SDL_ShowCursor(SDL_ENABLE);
+    hidden = hide;
+}
+
 static void HandleMouseMotion(SDL_MouseMotionEvent * motion) {
+    TabletCursor(motion);
+
     bool inputToScreen = false;
 
     /* limit mouse input to whenever the cursor is on the screen, or near the edge of the screen. */
@@ -4901,6 +4950,14 @@ static void HandleMouseMotion(SDL_MouseMotionEvent * motion) {
 
     UpdateUserCursorScreenDimensions();
 
+    /* USB tablet: the position in the guest's screen. If the user captures the mouse nevertheless, it moves on from there */
+    if (sdl.mouse.locked)
+        USB_TabletMovedBy((motion->xrel * sdl.mouse.xsensitivity) / (100.0 * user_cursor_sw),
+                          (motion->yrel * sdl.mouse.ysensitivity) / (100.0 * user_cursor_sh));
+    else
+        USB_TabletMoved(tablet_part(user_cursor_x,user_cursor_sw),tablet_part(user_cursor_y,user_cursor_sh));
+    if (USB_TabletExclusive()) return;
+
     auto xrel = static_cast<float>(motion->xrel) * sdl.mouse.xsensitivity / 100.0f;
     auto yrel = static_cast<float>(motion->yrel) * sdl.mouse.ysensitivity / 100.0f;
     auto x    = static_cast<float>(motion->x - sdl.clip.x) / (sdl.clip.w - 1) * sdl.mouse.xsensitivity / 100.0f;
@@ -4948,54 +5005,538 @@ static void HandleMouseMotion(SDL_MouseMotionEvent * motion) {
 }
 
 #if DOSBOXMENU_TYPE == DOSBOXMENU_SDLDRAW /* SDL drawn menus */
-void MenuFullScreenRedraw(void) {
-    GFX_UpdateWindowSurface();
+/* The open menus. The events of the window go to MenuPopupEvent() while there are any. Emulation goes on meanwhile, unless
+ * the setting "menu pauses emulation" is on: then MenuPopupOpen() returns when the menus are closed.
+ *
+ * They are drawn above the emulated screen each time something is shown. sdl.surface does not contain them otherwise,
+ * because the emulated screen is only updated where it changes. The surface of the Vulkan output is only for menus, there
+ * they stay in it until they change. */
+static struct {
+    bool                                    active = false;
+    bool                                    wait = false;           /* emulation waits */
+    bool                                    pending = false;        /* draw when the frame is complete */
+    bool                                    button_holding = false;
+    std::vector<DOSBoxMenu::item_handle_t>  stack;                  /* the menus, from the menu bar on */
+    DOSBoxMenu::item_handle_t               psel_item = DOSBoxMenu::unassigned_item_handle; /* the last one that was clicked */
+    SDL_Rect                                shown = {0,0,0,0};      /* what they cover in the window */
+    SDL_Rect                                saved = {0,0,0,0};      /* what is underneath */
+    std::vector<unsigned char>              pixels;
+    int                                     overlay = 0;
+} menuPopup;
+
+static bool MenuPopupPersistent(void) {
+#if C_VULKAN_OUTPUT
+    return sdl.desktop.type == SCREEN_VULKAN;
+#else
+    return false;
+#endif
 }
 
-static struct {
-    unsigned char*      bmp = NULL;
-    unsigned int        stride = 0,height = 0;
-} menuSavedScreen;
+/* Can the menus be shown while frames are drawn? */
+static bool MenuPopupCanRun(void) {
+#if defined(USE_TTF)
+    if (ttf.inUse) return true;
+#endif
+    switch (sdl.desktop.type) {
+        case SCREEN_SURFACE:
+#if C_VULKAN_OUTPUT
+        case SCREEN_VULKAN:
+#endif
+            return true;
+#if C_OPENGL
+        case SCREEN_OPENGL:
+            return sdl_opengl.program_object == 0; /* the menus are not made for GLSL shaders */
+#endif
+        default:
+            return false;
+    }
+}
 
-void MenuSaveScreen(void) {
-    if (!OpenGL_using()) {
-        if (menuSavedScreen.bmp == NULL) {
-            menuSavedScreen.height = (unsigned int)sdl.surface->h;
-            menuSavedScreen.stride = (unsigned int)sdl.surface->pitch;
-            menuSavedScreen.bmp = new unsigned char[menuSavedScreen.height * menuSavedScreen.stride];
+static SDL_Rect MenuPopupRegion(void) {
+    int x1 = mainMenu.menuBox.x + (int)DOSBoxMenu::dropshadowX;
+    int y1 = mainMenu.menuBox.y + mainMenu.menuBox.h;
+    int x2 = mainMenu.menuBox.x + mainMenu.menuBox.w + (int)DOSBoxMenu::dropshadowX;
+    int y2 = y1 + (int)DOSBoxMenu::dropshadowY;
+
+    for (const auto id : menuPopup.stack) {
+        const DOSBoxMenu::item &item = mainMenu.get_item(id);
+        if (item.get_type() != DOSBoxMenu::submenu_type_id) continue;
+
+        const SDL_Rect &box = item.get_popup_box();
+        x1 = std::min(x1,(int)box.x);
+        y1 = std::min(y1,(int)box.y);
+        x2 = std::max(x2,(int)box.x + (int)box.w + (int)DOSBoxMenu::dropshadowX);
+        y2 = std::max(y2,(int)box.y + (int)box.h + (int)DOSBoxMenu::dropshadowY);
+    }
+
+    x1 = std::max(x1,0);
+    y1 = std::max(y1,0);
+    x2 = std::max(x1,std::min(x2,sdl.surface->w));
+    y2 = std::max(y1,std::min(y2,sdl.surface->h));
+
+    SDL_Rect region;
+    region.x = x1;
+    region.y = y1;
+    region.w = x2 - x1;
+    region.h = y2 - y1;
+    return region;
+}
+
+/* Draw the menus, but not the menu bar */
+void GFX_DrawMenuPopups(void) {
+    if (!menuPopup.active) return;
+
+    /* give the menu bar a drop shadow */
+    MenuShadeRect(
+            (int)mainMenu.menuBox.x + (int)DOSBoxMenu::dropshadowX,
+            (int)mainMenu.menuBox.y + (int)mainMenu.menuBox.h,
+            (int)mainMenu.menuBox.w,
+            (int)DOSBoxMenu::dropshadowY - 1/*menubar border*/);
+
+    for (const auto id : menuPopup.stack) {
+        DOSBoxMenu::item &item = mainMenu.get_item(id);
+        if (item.get_type() == DOSBoxMenu::submenu_type_id) {
+            item.check_layout();
+            item.drawBackground(mainMenu);
+            item.display_list.DrawDisplayList(mainMenu,/*updateScreen*/false);
+        }
+    }
+}
+
+static void MenuPopupCopyRegion(bool save) {
+    const SDL_Rect &r = menuPopup.saved;
+    const size_t bpp = sdl.surface->format->BytesPerPixel;
+    const size_t row = (size_t)r.w * bpp;
+
+    if (r.w == 0 || r.h == 0 || r.x + r.w > sdl.surface->w || r.y + r.h > sdl.surface->h) return;
+    if (save) menuPopup.pixels.resize(row * (size_t)r.h);
+    else if (menuPopup.pixels.size() != row * (size_t)r.h) return;
+
+    if (SDL_MUSTLOCK(sdl.surface) && SDL_LockSurface(sdl.surface)) return;
+    unsigned char *surface = (unsigned char*)sdl.surface->pixels + (size_t)r.y * (size_t)sdl.surface->pitch + (size_t)r.x * bpp;
+    unsigned char *copy = menuPopup.pixels.data();
+    for (int y=0;y < (int)r.h;y++) {
+        memcpy(save ? copy : surface,save ? surface : copy,row);
+        surface += sdl.surface->pitch;
+        copy += row;
+    }
+    if (SDL_MUSTLOCK(sdl.surface)) SDL_UnlockSurface(sdl.surface);
+}
+
+/* Around everything that shows sdl.surface or parts of it */
+GFX_MenuOverlay::GFX_MenuOverlay() {
+    if (menuPopup.overlay++ != 0 || !menuPopup.active || OpenGL_using() || MenuPopupPersistent()) return;
+
+    drawn = true;
+    menuPopup.shown = menuPopup.saved = MenuPopupRegion();
+    MenuPopupCopyRegion(/*save*/true);
+    GFX_DrawMenuPopups();
+}
+
+GFX_MenuOverlay::~GFX_MenuOverlay() {
+    menuPopup.overlay--;
+    if (drawn) MenuPopupCopyRegion(/*save*/false);
+}
+
+bool GFX_MenuPopupActive(void) {
+    return menuPopup.active;
+}
+
+/* The window or its surface is another one */
+static void MenuPopupResized(void) {
+    if (!menuPopup.active) return;
+    if (MenuPopupPersistent() && sdl.surface != NULL) MenuPopupCopyRegion(/*save*/false);
+    menuPopup.saved = SDL_Rect();
+    menuPopup.pending = true;
+}
+
+/* Show the current state of the menus, or that there are none any more */
+static void MenuPopupRefresh(void) {
+    /* The surface is locked while a frame is drawn on it */
+    if (sdl.updating && !menuPopup.wait && !OpenGL_using() && !MenuPopupPersistent() && SDL_MUSTLOCK(sdl.surface)) {
+        menuPopup.pending = true;
+        return;
+    }
+    menuPopup.pending = false;
+
+    if (OpenGL_using()) {
+#if C_OPENGL
+        GFX_OpenGL_MakeCurrent();
+        glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+
+        GFX_OpenGLRedrawScreen();
+
+        mainMenu.setRedraw();
+        GFX_DrawSDLMenu(mainMenu,mainMenu.display_list);
+        GFX_DrawMenuPopups();
+
+# if defined(C_SDL2)
+        SDL_GL_SwapWindow(sdl.window);
+# else
+        SDL_GL_SwapBuffers();
+# endif
+
+        if (!menuPopup.active) {
+            sdl_opengl.clear_countdown = 2;
+            sdl_opengl.menudraw_countdown = 2; // two GL buffers
+        }
+#endif
+        return;
+    }
+
+    const bool bar = mainMenu.isVisible() && !sdl.desktop.fullscreen;
+    SDL_Rect rects[2];
+
+    if (MenuPopupPersistent()) {
+        MenuPopupCopyRegion(/*save*/false);
+        if (bar) mainMenu.display_list.DrawDisplayList(mainMenu,/*updateScreen*/false);
+        if (menuPopup.active) {
+            menuPopup.saved = MenuPopupRegion();
+            MenuPopupCopyRegion(/*save*/true);
+            GFX_DrawMenuPopups();
+        }
+        else {
+            menuPopup.saved = SDL_Rect();
+        }
+        /* now, not when the frame is complete: there is no next frame while emulation waits */
+        const bool updating = sdl.updating;
+        sdl.updating = false;
+        rects[0] = mainMenu.menuBox;
+        GFX_UpdateWindowSurfaceRects(rects,1); /* all of it */
+        sdl.updating = updating;
+        return;
+    }
+
+    /* what the menus covered until now, too */
+    const SDL_Rect before = menuPopup.shown;
+    if (bar) mainMenu.display_list.DrawDisplayList(mainMenu,/*updateScreen*/false);
+
+    GFX_MenuOverlay overlay;
+    if (!menuPopup.active) menuPopup.shown = SDL_Rect();
+
+    int count = 0;
+    rects[count++] = mainMenu.menuBox;
+    if (menuPopup.shown.w != 0 || before.w != 0) {
+        const SDL_Rect a = menuPopup.shown.w != 0 ? menuPopup.shown : before;
+        const SDL_Rect b = before.w != 0 ? before : a;
+        const int x = std::min((int)a.x,(int)b.x), y = std::min((int)a.y,(int)b.y);
+        SDL_Rect &both = rects[count++];
+
+        both.x = x;
+        both.y = y;
+        both.w = std::max((int)a.x + (int)a.w,(int)b.x + (int)b.w) - x;
+        both.h = std::max((int)a.y + (int)a.h,(int)b.y + (int)b.h) - y;
+        SDL_rect_cliptoscreen(both);
+    }
+#if C_DIRECT3D
+    if (sdl.desktop.type == SCREEN_DIRECT3D && menuPopup.wait) GFX_UpdateWindowSurface(); else
+#endif
+    GFX_UpdateWindowSurfaceRects(rects,count);
+}
+
+/* What could not be drawn before */
+static void MenuPopupCheckPending(void) {
+    if (menuPopup.active && (!mainMenu.isVisible() || sdl.desktop.fullscreen || !MenuPopupCanRun())) GFX_MenuPopupClose();
+    if (menuPopup.pending) MenuPopupRefresh();
+}
+
+/* OpenGL output: show the emulated screen with the menus, if one is open */
+bool GFX_MenuPopupPresent(void) {
+    if (!menuPopup.active || !OpenGL_using()) return false;
+    MenuPopupRefresh();
+    return true;
+}
+
+void GFX_MenuPopupClose(void) {
+    if (!menuPopup.active) return;
+    menuPopup.active = false;
+
+#if defined(C_SDL2)
+    /* force touchscreen mapping to let go */
+    touchscreen_finger_lock = no_finger_id;
+    touchscreen_touch_lock = no_touch_id;
+#endif
+
+    for (const auto id : menuPopup.stack) {
+        DOSBoxMenu::item &item = mainMenu.get_item(id);
+
+        for (auto &sub : item.display_list.get_disp_list())
+            mainMenu.get_item(sub).setHilight(mainMenu,false).setHover(mainMenu,false);
+
+        item.setHilight(mainMenu,false).setHover(mainMenu,false);
+    }
+    menuPopup.stack.clear();
+
+    if (mainMenu.menuUserHoverAt != DOSBoxMenu::unassigned_item_handle)
+        mainMenu.get_item(mainMenu.menuUserHoverAt).setHilight(mainMenu,false).setHover(mainMenu,false);
+    mainMenu.menuUserHoverAt = DOSBoxMenu::unassigned_item_handle;
+    mainMenu.menuUserAttentionAt = DOSBoxMenu::unassigned_item_handle;
+
+    MenuPopupRefresh();
+}
+
+static void MenuPopupMotion(int x,int y) {
+    DOSBoxMenu::item_handle_t sel_item = DOSBoxMenu::unassigned_item_handle;
+    size_t level = menuPopup.stack.size();
+
+    while (level > 0) {
+        sel_item = mainMenu.get_item(menuPopup.stack[level-1]).display_list.itemFromPoint(mainMenu,x,y);
+        if (sel_item != DOSBoxMenu::unassigned_item_handle) break;
+        level--;
+    }
+    if (sel_item == DOSBoxMenu::unassigned_item_handle)
+        sel_item = mainMenu.display_list.itemFromPoint(mainMenu,x,y);
+
+    /* at this point:
+     *  sel_item = item under cursor, or unassigned if no item
+     *  level = number of menus that stay open if the item is selected */
+
+    if (mainMenu.menuUserHoverAt == sel_item) return;
+
+    if (mainMenu.menuUserHoverAt != DOSBoxMenu::unassigned_item_handle) {
+        DOSBoxMenu::item &item = mainMenu.get_item(mainMenu.menuUserHoverAt);
+        item.setHover(mainMenu,false);
+        if (item.get_type() == DOSBoxMenu::item_type_id) item.setHilight(mainMenu,false);
+    }
+
+    if (sel_item != DOSBoxMenu::unassigned_item_handle) {
+        DOSBoxMenu::item &item = mainMenu.get_item(sel_item);
+        const bool submenu = item.get_type() == DOSBoxMenu::submenu_type_id;
+
+        /* nothing to close or open if the menu of the item is open, or if it is disabled */
+        if (!submenu || (!item.isHilight() && item.is_enabled())) {
+            for (size_t i=level;i < menuPopup.stack.size();i++) {
+                DOSBoxMenu::item &old = mainMenu.get_item(menuPopup.stack[i]);
+
+                for (auto &id : old.display_list.get_disp_list())
+                    mainMenu.get_item(id).setHilight(mainMenu,false).setHover(mainMenu,false);
+                old.setHilight(mainMenu,false).setHover(mainMenu,false);
+            }
+            menuPopup.stack.resize(level);
+        }
+        if (submenu && !item.isHilight() && item.is_enabled()) {
+            item.setHilight(mainMenu,true);
+            item.check_layout();
+            menuPopup.stack.push_back(sel_item);
         }
 
-        if (SDL_MUSTLOCK(sdl.surface))
-            SDL_LockSurface(sdl.surface);
+        item.setHover(mainMenu,true);
+        if (item.get_type() == DOSBoxMenu::item_type_id && menuPopup.button_holding)
+            item.setHilight(mainMenu,true);
+    }
 
-        memcpy(menuSavedScreen.bmp, sdl.surface->pixels, menuSavedScreen.height * menuSavedScreen.stride);
+    mainMenu.menuUserHoverAt = sel_item;
+    MenuPopupRefresh();
+}
 
-        if (SDL_MUSTLOCK(sdl.surface))
-            SDL_UnlockSurface(sdl.surface);
+/* Handle an event of the window while a menu is open. False if it is not for the menus. */
+static bool MenuPopupEvent(SDL_Event &event) {
+#if defined(C_SDL2) && !defined(IGNORE_TOUCHSCREEN)
+    switch (event.type) {
+        case SDL_FINGERDOWN:
+        case SDL_FINGERUP:
+        case SDL_FINGERMOTION:
+            {
+                const Uint32 type = event.type;
+                const int x = (int)(event.tfinger.x * currentWindowWidth);
+                const int y = (int)(event.tfinger.y * currentWindowHeight);
+
+                if (type == SDL_FINGERDOWN) {
+                    if (touchscreen_finger_lock != no_finger_id || touchscreen_touch_lock != no_touch_id) return true;
+                    touchscreen_finger_lock = event.tfinger.fingerId;
+                    touchscreen_touch_lock = event.tfinger.touchId;
+                }
+                else {
+                    if (touchscreen_finger_lock != event.tfinger.fingerId || touchscreen_touch_lock != event.tfinger.touchId) return true;
+                    if (type == SDL_FINGERUP) {
+                        touchscreen_finger_lock = no_finger_id;
+                        touchscreen_touch_lock = no_touch_id;
+                    }
+                }
+
+                memset(&event,0,sizeof(event));
+                if (type == SDL_FINGERMOTION) {
+                    event.type = SDL_MOUSEMOTION;
+                    event.motion.x = x;
+                    event.motion.y = y;
+                }
+                else {
+                    /* there is no motion before a touch */
+                    if (type == SDL_FINGERDOWN) MenuPopupMotion(x,y);
+                    event.type = type == SDL_FINGERDOWN ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+                    event.button.x = x;
+                    event.button.y = y;
+                }
+            }
+            break;
+        case SDL_MOUSEMOTION: /* mouse events faked by the touchscreen */
+            if (event.motion.which == SDL_TOUCH_MOUSEID) return true;
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            if (event.button.which == SDL_TOUCH_MOUSEID) return true;
+            break;
+    }
+#endif
+
+    switch (event.type) {
+        case SDL_KEYDOWN:
+            return true;
+        case SDL_KEYUP:
+            if (event.key.keysym.sym != SDLK_ESCAPE) return false; /* the emulated keyboard has to know */
+            GFX_MenuPopupClose();
+            return true;
+#if defined(C_SDL2)
+        case SDL_TEXTINPUT:
+        case SDL_TEXTEDITING:
+        case SDL_MOUSEWHEEL:
+            return true;
+        case SDL_WINDOWEVENT:
+            switch (event.window.event) {
+                case SDL_WINDOWEVENT_ENTER:
+                case SDL_WINDOWEVENT_LEAVE:
+                    return true;
+                case SDL_WINDOWEVENT_RESIZED:
+                case SDL_WINDOWEVENT_FOCUS_LOST:
+                    GFX_MenuPopupClose();
+                    return false;
+                case SDL_WINDOWEVENT_EXPOSED:
+                    menuPopup.pending = true;
+                    return false;
+                default:
+                    return false;
+            }
+#else
+        case SDL_VIDEORESIZE:
+            GFX_MenuPopupClose();
+            return false;
+        case SDL_VIDEOEXPOSE:
+            menuPopup.pending = true;
+            return false;
+        case SDL_ACTIVEEVENT:
+            if (!event.active.gain && (event.active.state & (SDL_APPINPUTFOCUS | SDL_APPACTIVE))) {
+                GFX_MenuPopupClose();
+                return false;
+            }
+            return event.active.state == SDL_APPMOUSEFOCUS;
+#endif
+        case SDL_MOUSEBUTTONDOWN:
+            menuPopup.button_holding = true;
+            if (mainMenu.menuUserHoverAt != DOSBoxMenu::unassigned_item_handle) {
+                mainMenu.get_item(mainMenu.menuUserHoverAt).setHilight(mainMenu,true);
+                MenuPopupRefresh();
+            }
+            else {
+                /* clicking on nothing should dismiss */
+                GFX_MenuPopupClose();
+            }
+            return true;
+        case SDL_MOUSEBUTTONUP:
+            {
+                const DOSBoxMenu::item_handle_t choice_item = mainMenu.menuUserHoverAt;
+
+                menuPopup.button_holding = false;
+                if (choice_item == DOSBoxMenu::unassigned_item_handle || /* not selecting anything counts as a reason to exit */
+                    choice_item == menuPopup.psel_item) { /* clicking something twice should dismiss */
+                    GFX_MenuPopupClose();
+                    return true;
+                }
+                menuPopup.psel_item = choice_item;
+
+                DOSBoxMenu::item &item = mainMenu.get_item(choice_item);
+                if (item.get_type() == DOSBoxMenu::item_type_id && item.is_enabled()) {
+                    GFX_MenuPopupClose();
+                    mainMenu.dispatchItemCommand(item); /* action! */
+                }
+            }
+            return true;
+        case SDL_MOUSEMOTION:
+            MenuPopupMotion(event.motion.x,event.motion.y);
+            return true;
+        default:
+            return false;
     }
 }
 
-void MenuRestoreScreen(void) {
-    if (!OpenGL_using()) {
-        if (menuSavedScreen.bmp == NULL)
-            return;
+/* Open the menu of an item of the menu bar */
+static void MenuPopupOpen(DOSBoxMenu::item_handle_t id) {
+    DOSBoxMenu::item &item = mainMenu.get_item(id);
+    Section_prop *section = static_cast<Section_prop *>(control->GetSection("sdl"));
 
-        if (SDL_MUSTLOCK(sdl.surface))
-            SDL_LockSurface(sdl.surface);
+    menuPopup.wait = is_paused || !MenuPopupCanRun() || section->Get_bool("menu pauses emulation");
+    menuPopup.button_holding = true;
+    menuPopup.psel_item = DOSBoxMenu::unassigned_item_handle;
+    menuPopup.shown = menuPopup.saved = SDL_Rect();
+    menuPopup.stack.clear();
+    menuPopup.stack.push_back(id);
+    menuPopup.active = true;
 
-        memcpy(sdl.surface->pixels, menuSavedScreen.bmp, menuSavedScreen.height * menuSavedScreen.stride);
+    item.check_layout();
+    item.setHilight(mainMenu,true).setHover(mainMenu,true);
+    mainMenu.menuUserHoverAt = id;
+    mainMenu.menuUserAttentionAt = DOSBoxMenu::unassigned_item_handle;
 
-        if (SDL_MUSTLOCK(sdl.surface))
-            SDL_UnlockSurface(sdl.surface);
+#if C_DIRECT3D
+    if (sdl.desktop.want_type == SCREEN_DIRECT3D) {
+        /* In output=direct3d mode, SDL still has a surface but this code ignores SDL
+         * and draws directly to a Direct3D9 backbuffer which is presented to the window
+         * client area. However, GDI output to the window still works, and this code
+         * uses the SDL surface still. Therefore, for menus to draw correctly atop the
+         * Direct3D output, this code copies the Direct3D backbuffer to the SDL surface
+         * first.
+         *
+         * WARNING: This happens to work with Windows (even Windows 10 build 18xx as of
+         * 2018/05/21) because Windows appears to permit mixing Direct3D and GDI rendering
+         * to the window.
+         *
+         * Someday, if Microsoft should break that ability, this code will need to be
+         * revised to send screen "updates" to the Direct3D backbuffer first, then
+         * Present to the window client area. */
+        if (d3d) d3d->UpdateRectToSDLSurface(0, 0, sdl.surface->w, sdl.surface->h);
     }
-}
+#endif
 
-void MenuFreeScreen(void) {
-    if (menuSavedScreen.bmp == NULL)
-        return;
+    MenuPopupRefresh();
 
-    delete[] menuSavedScreen.bmp;
-    menuSavedScreen.bmp = NULL;
+    /* the emulator does not run until the menus are closed */
+    while (menuPopup.active && menuPopup.wait) {
+        SDL_Event event;
+
+#if C_EMSCRIPTEN
+        emscripten_sleep(0);
+        if (!SDL_PollEvent(&event)) continue;
+#else
+        if (!SDL_WaitEvent(&event)) break;
+#endif
+        if (!MenuPopupEvent(event)) {
+            switch (event.type) {
+                case SDL_QUIT:
+                    if (CheckQuit()) throw(0);
+                    break;
+                case SDL_KEYUP:
+                    MAPPER_CheckEvent(&event);
+                    break;
+#if defined(C_SDL2)
+                case SDL_WINDOWEVENT:
+                    if (event.window.event == SDL_WINDOWEVENT_RESIZED)
+                        GFX_HandleVideoResize(event.window.data1, event.window.data2);
+                    else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+                        SDL_PushEvent(&event); /* the menus are closed now, GFX_Events() does the rest */
+                    break;
+#else
+                case SDL_ACTIVEEVENT:
+                    if (!menuPopup.active) SDL_PushEvent(&event); /* GFX_Events() does the rest */
+                    break;
+                case SDL_VIDEORESIZE:
+                    UpdateWindowDimensions(); // FIXME: Use SDL window dimensions, except that on Windows, SDL won't tell us our actual dimensions
+                    HandleVideoResize(&event.resize);
+                    break;
+#endif
+            }
+        }
+        if (menuPopup.pending) MenuPopupRefresh();
+    }
 }
 #endif
 
@@ -5028,469 +5569,7 @@ static void HandleMouseButton(SDL_MouseButtonEvent * button, SDL_MouseMotionEven
         if (button->state == SDL_PRESSED) {
             GFX_SDLMenuTrackHilight(mainMenu,mainMenu.menuUserHoverAt);
             if (mainMenu.menuUserHoverAt != DOSBoxMenu::unassigned_item_handle && mainMenu.get_item(mainMenu.menuUserHoverAt).is_enabled()) {
-                std::vector<DOSBoxMenu::item_handle_t> popup_stack;
-                DOSBoxMenu::item_handle_t choice_item;
-                DOSBoxMenu::item_handle_t psel_item;
-                DOSBoxMenu::item_handle_t sel_item;
-                bool button_holding=true;
-                bool redrawAll=false;
-                bool resized=false;
-                bool runloop=true;
-                SDL_Rect uprect;
-                SDL_Event event;
-
-                psel_item = DOSBoxMenu::unassigned_item_handle;
-                choice_item = mainMenu.menuUserHoverAt = mainMenu.menuUserAttentionAt;
-
-                mainMenu.get_item(mainMenu.menuUserAttentionAt).check_layout();
-                popup_stack.push_back(mainMenu.menuUserAttentionAt);
-
-#if C_DIRECT3D
-                if (sdl.desktop.want_type == SCREEN_DIRECT3D) {
-                    /* In output=direct3d mode, SDL still has a surface but this code ignores SDL
-                     * and draws directly to a Direct3D9 backbuffer which is presented to the window
-                     * client area. However, GDI output to the window still works, and this code
-                     * uses the SDL surface still. Therefore, for menus to draw correctly atop the
-                     * Direct3D output, this code copies the Direct3D backbuffer to the SDL surface
-                     * first.
-                     *
-                     * WARNING: This happens to work with Windows (even Windows 10 build 18xx as of
-                     * 2018/05/21) because Windows appears to permit mixing Direct3D and GDI rendering
-                     * to the window.
-                     *
-                     * Someday, if Microsoft should break that ability, this code will need to be
-                     * revised to send screen "updates" to the Direct3D backbuffer first, then
-                     * Present to the window client area. */
-                    if (d3d) d3d->UpdateRectToSDLSurface(0, 0, sdl.surface->w, sdl.surface->h);
-                }
-#endif
-
-                if (OpenGL_using()) {
-#if C_OPENGL
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHilight(mainMenu,false);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHover(mainMenu,false);
-
-                    /* show the menu */
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHilight(mainMenu,true);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHover(mainMenu,true);
-
-                    GFX_OpenGL_MakeCurrent();
-                    glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
-                    glClear(GL_COLOR_BUFFER_BIT);
-
-                    GFX_OpenGLRedrawScreen();
-
-                    /* give the menu bar a drop shadow */
-                    MenuShadeRect(
-                            (int)mainMenu.menuBox.x + (int)DOSBoxMenu::dropshadowX,
-                            (int)mainMenu.menuBox.y + (int)mainMenu.menuBox.h,
-                            (int)mainMenu.menuBox.w,
-                            (int)DOSBoxMenu::dropshadowY - 1/*menubar border*/);
-
-                    mainMenu.setRedraw();
-                    GFX_DrawSDLMenu(mainMenu,mainMenu.display_list);
-
-                    for (auto i=popup_stack.begin();i!=popup_stack.end();i++) {
-                        if (mainMenu.get_item(*i).get_type() == DOSBoxMenu::submenu_type_id) {
-                            mainMenu.get_item(*i).drawBackground(mainMenu);
-                            mainMenu.get_item(*i).display_list.DrawDisplayList(mainMenu,/*updateScreen*/false);
-                        }
-                    }
-
-# if defined(C_SDL2)
-                    SDL_GL_SwapWindow(sdl.window);
-# else
-                    SDL_GL_SwapBuffers();
-# endif
-#endif
-                }
-                else {
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHilight(mainMenu,false);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHover(mainMenu,false);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).drawMenuItem(mainMenu);
-                    MenuSaveScreen();
-
-                    /* give the menu bar a drop shadow */
-                    MenuShadeRect(
-                            (int)mainMenu.menuBox.x + (int)DOSBoxMenu::dropshadowX,
-                            (int)mainMenu.menuBox.y + (int)mainMenu.menuBox.h,
-                            (int)mainMenu.menuBox.w,
-                            (int)DOSBoxMenu::dropshadowY - 1/*menubar border*/);
-
-                    uprect.x = 0;
-                    uprect.y = mainMenu.menuBox.y + mainMenu.menuBox.h;
-                    uprect.w = mainMenu.menuBox.w;
-                    uprect.h = DOSBoxMenu::dropshadowY;
-                    GFX_UpdateWindowSurfaceRects(&uprect, 1);
-
-                    /* show the menu */
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHilight(mainMenu,true);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).setHover(mainMenu,true);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).drawBackground(mainMenu);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).display_list.DrawDisplayList(mainMenu,/*updateScreen*/false);
-                    mainMenu.get_item(mainMenu.menuUserAttentionAt).updateScreenFromPopup(mainMenu);
-                }
-
-                /* hack */
-                mainMenu.menuUserAttentionAt = DOSBoxMenu::unassigned_item_handle;
-
-                /* fall into another loop to process the menu */
-                while (runloop) {
-#if C_EMSCRIPTEN
-                    emscripten_sleep(0);
-                    if (!SDL_PollEvent(&event)) continue;
-#else
-                    if (!SDL_WaitEvent(&event)) break;
-#endif
-
-#if defined(C_SDL2) && !defined(IGNORE_TOUCHSCREEN)
-                    switch (event.type) {
-                        case SDL_FINGERDOWN:
-                            if (touchscreen_finger_lock == no_finger_id &&
-                                touchscreen_touch_lock == no_touch_id) {
-                                touchscreen_finger_lock = event.tfinger.fingerId;
-                                touchscreen_touch_lock = event.tfinger.touchId;
-                                Sint32 x,y;
-
-                                x = (Sint32)(event.tfinger.x * currentWindowWidth);
-                                y = (Sint32)(event.tfinger.y * currentWindowHeight);
-
-                                memset(&event.button,0,sizeof(event.button));
-                                event.type = SDL_MOUSEBUTTONDOWN;
-                                event.button.x = x;
-                                event.button.y = y;
-                            }
-                            else {
-                                event.type = -1;
-                            }
-                            break;
-                        case SDL_FINGERUP:
-                            if (touchscreen_finger_lock == event.tfinger.fingerId &&
-                                touchscreen_touch_lock == event.tfinger.touchId) {
-                                touchscreen_finger_lock = no_finger_id;
-                                touchscreen_touch_lock = no_touch_id;
-                                Sint32 x,y;
-
-                                x = (Sint32)(event.tfinger.x * currentWindowWidth);
-                                y = (Sint32)(event.tfinger.y * currentWindowHeight);
-
-                                memset(&event.button,0,sizeof(event.button));
-                                event.type = SDL_MOUSEBUTTONUP;
-                                event.button.x = x;
-                                event.button.y = y;
-                            }
-                            else {
-                                event.type = -1;
-                            }
-                            break;
-                        case SDL_FINGERMOTION:
-                            if (touchscreen_finger_lock == event.tfinger.fingerId &&
-                                touchscreen_touch_lock == event.tfinger.touchId) {
-                                Sint32 x,y;
-
-                                x = (Sint32)(event.tfinger.x * currentWindowWidth);
-                                y = (Sint32)(event.tfinger.y * currentWindowHeight);
-
-                                memset(&event.button,0,sizeof(event.button));
-                                event.type = SDL_MOUSEMOTION;
-                                event.button.x = x;
-                                event.button.y = y;
-                            }
-                            else if (touchscreen_finger_lock != no_finger_id ||
-                                     touchscreen_touch_lock != no_touch_id) {
-                                event.type = -1;
-                            }
-                            break;
-                    }
-#endif
-
-                    switch (event.type) {
-                        case SDL_QUIT:
-                            if (CheckQuit()) throw(0);
-                            break;
-                        case SDL_KEYUP:
-                            if (event.key.keysym.sym == SDLK_ESCAPE) {
-                                choice_item = DOSBoxMenu::unassigned_item_handle;
-                                runloop = false;
-                            }
-                            break;
-#if defined(C_SDL2)
-                        case SDL_WINDOWEVENT:
-                            switch (event.window.event) {
-                                case SDL_WINDOWEVENT_RESIZED:
-                                    GFX_HandleVideoResize(event.window.data1, event.window.data2);
-                                    runloop = false;
-                                    resized = true;
-                                    break;
-                                default:
-                                    break;
-                            }
-#endif
-#if !defined(C_SDL2)
-                        case SDL_VIDEORESIZE:
-                            UpdateWindowDimensions(); // FIXME: Use SDL window dimensions, except that on Windows, SDL won't tell us our actual dimensions
-                            HandleVideoResize(&event.resize);
-
-                            runloop = false;
-                            resized = true;
-                            break;
-#endif
-                        case SDL_MOUSEBUTTONDOWN:
-                            button_holding=true;
-                            choice_item = mainMenu.menuUserHoverAt;
-                            if (choice_item != DOSBoxMenu::unassigned_item_handle) {
-                                DOSBoxMenu::item &item = mainMenu.get_item(choice_item);
-                                item.setHilight(mainMenu,true);
-                                item.drawMenuItem(mainMenu);
-                                if (OpenGL_using())
-                                    redrawAll = true;
-                                else
-                                    item.updateScreenFromItem(mainMenu);
-                            }
-                            else {
-                                /* clicking on nothing should dismiss */
-                                runloop = false;
-                            }
-                            break;
-                        case SDL_MOUSEBUTTONUP:
-                            button_holding=false;
-                            choice_item = mainMenu.menuUserHoverAt;
-                            if (choice_item != DOSBoxMenu::unassigned_item_handle) {
-                                if (choice_item == psel_item) { /* clicking something twice should dismiss */
-                                    runloop = false;
-                                }
-                                else {
-                                    DOSBoxMenu::item &item = mainMenu.get_item(choice_item);
-                                    if (item.get_type() == DOSBoxMenu::item_type_id && item.is_enabled())
-                                        runloop = false;
-                                }
-
-                                psel_item = choice_item;
-                            }
-                            else {
-                                /* not selecting anything counts as a reason to exit */
-                                runloop = false;
-                            }
-                            break;
-                        case SDL_MOUSEMOTION:
-                            {
-                                sel_item = DOSBoxMenu::unassigned_item_handle;
-
-                                auto search = popup_stack.end();
-                                if (search != popup_stack.begin()) {
-                                    do {
-                                        search--;
-
-                                        sel_item = mainMenu.get_item(*search).display_list.itemFromPoint(mainMenu,event.button.x,event.button.y);
-                                        if (sel_item != DOSBoxMenu::unassigned_item_handle) {
-                                            assert(search != popup_stack.end());
-                                            search++;
-                                            break;
-                                        }
-                                    } while (search != popup_stack.begin());
-                                }
-
-                                if (sel_item == DOSBoxMenu::unassigned_item_handle)
-                                    sel_item = mainMenu.display_list.itemFromPoint(mainMenu,event.button.x,event.button.y);
-
-                                /* at this point:
-                                 *  sel_item = item under cursor, or unassigned if no item
-                                 *  search = iterator just past the item's level (to remove items if changing) */
-
-                                if (mainMenu.menuUserHoverAt != sel_item) {
-                                    bool noRedrawNew = false,noRedrawOld = false;
-
-                                    if (mainMenu.menuUserHoverAt != DOSBoxMenu::unassigned_item_handle) {
-                                        mainMenu.get_item(mainMenu.menuUserHoverAt).setHover(mainMenu,false);
-                                        if (mainMenu.get_item(mainMenu.menuUserHoverAt).get_type() == DOSBoxMenu::item_type_id)
-                                            mainMenu.get_item(mainMenu.menuUserHoverAt).setHilight(mainMenu,false);
-                                        else if (mainMenu.get_item(mainMenu.menuUserHoverAt).get_type() == DOSBoxMenu::submenu_type_id) {
-                                            if (mainMenu.get_item(mainMenu.menuUserHoverAt).isHilight()) {
-                                                noRedrawOld = true;
-                                            }
-                                        }
-                                    }
-
-                                    if (sel_item != DOSBoxMenu::unassigned_item_handle) {
-                                        if (mainMenu.get_item(sel_item).get_type() == DOSBoxMenu::submenu_type_id) {
-                                            if (!mainMenu.get_item(sel_item).isHilight() && mainMenu.get_item(sel_item).is_enabled()) {
-                                                /* use a copy of the iterator to scan forward and un-hilight the menu items.
-                                                 * then use the original iterator to erase from the vector. */
-                                                for (auto ss=search;ss != popup_stack.end();ss++) {
-                                                    for (auto &id : mainMenu.get_item(*ss).display_list.get_disp_list())
-                                                        mainMenu.get_item(id).setHilight(mainMenu,false).setHover(mainMenu,false);
-
-                                                    mainMenu.get_item(*ss).setHilight(mainMenu,false).setHover(mainMenu,false);
-                                                }
-
-                                                popup_stack.erase(search,popup_stack.end());
-                                                mainMenu.get_item(sel_item).setHilight(mainMenu,true).setHover(mainMenu,true);
-                                                mainMenu.get_item(sel_item).check_layout();
-                                                popup_stack.push_back(sel_item);
-                                                redrawAll = true;
-                                            }
-                                            else {
-                                                /* no change in item state, don't bother redrawing */
-                                                noRedrawNew = true;
-                                            }
-                                        }
-                                        else {
-                                            /* use a copy of the iterator to scan forward and un-hilight the menu items.
-                                             * then use the original iterator to erase from the vector. */
-                                            for (auto ss=search;ss != popup_stack.end();ss++) {
-                                                for (auto &id : mainMenu.get_item(*ss).display_list.get_disp_list())
-                                                    mainMenu.get_item(id).setHilight(mainMenu,false).setHover(mainMenu,false);
-
-                                                mainMenu.get_item(*ss).setHilight(mainMenu,false).setHover(mainMenu,false);
-                                                redrawAll = true;
-                                            }
-
-                                            popup_stack.erase(search,popup_stack.end());
-                                        }
-
-                                        if (OpenGL_using())
-                                            redrawAll = true;
-
-                                        mainMenu.get_item(sel_item).setHover(mainMenu,true);
-                                        if (mainMenu.get_item(sel_item).get_type() == DOSBoxMenu::item_type_id && button_holding)
-                                            mainMenu.get_item(sel_item).setHilight(mainMenu,true);
-                                    }
-                                    else {
-                                        if (OpenGL_using())
-                                            redrawAll = true;
-                                    }
-
-                                    if (mainMenu.menuUserHoverAt != DOSBoxMenu::unassigned_item_handle && !OpenGL_using() && !redrawAll && !noRedrawOld) {
-                                        if (mainMenu.get_item(mainMenu.menuUserHoverAt).checkResetRedraw()) {
-                                            mainMenu.get_item(mainMenu.menuUserHoverAt).drawMenuItem(mainMenu);
-                                            mainMenu.get_item(mainMenu.menuUserHoverAt).updateScreenFromItem(mainMenu);
-                                        }
-                                    }
-
-                                    mainMenu.menuUserHoverAt = sel_item;
-
-                                    if (mainMenu.menuUserHoverAt != DOSBoxMenu::unassigned_item_handle && !OpenGL_using() && !redrawAll && !noRedrawNew) {
-                                        if (mainMenu.get_item(mainMenu.menuUserHoverAt).checkResetRedraw()) {
-                                            mainMenu.get_item(mainMenu.menuUserHoverAt).drawMenuItem(mainMenu);
-                                            mainMenu.get_item(mainMenu.menuUserHoverAt).updateScreenFromItem(mainMenu);
-                                        }
-                                    }
-                                }
-                            }
-                            break;
-                    }
-
-                    if (redrawAll) {
-                        redrawAll = false;
-
-#if 0/*DEBUG*/
-                        LOG_MSG("Redraw %u",(unsigned int)SDL_GetTicks());
-#endif
-
-                        if (OpenGL_using()) {
-#if C_OPENGL
-                            GFX_OpenGL_MakeCurrent();
-                            glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
-                            glClear(GL_COLOR_BUFFER_BIT);
-
-                            GFX_OpenGLRedrawScreen();
-
-                            mainMenu.setRedraw();
-                            GFX_DrawSDLMenu(mainMenu,mainMenu.display_list);
-#endif
-                        }
-                        else {
-                            MenuRestoreScreen();
-                            mainMenu.display_list.DrawDisplayList(mainMenu,/*updateScreen*/false);
-                        }
-
-                        /* give the menu bar a drop shadow */
-                        MenuShadeRect(
-                                (int)mainMenu.menuBox.x + (int)DOSBoxMenu::dropshadowX,
-                                (int)mainMenu.menuBox.y + (int)mainMenu.menuBox.h,
-                                (int)mainMenu.menuBox.w,
-                                (int)DOSBoxMenu::dropshadowY - 1/*menubar border*/);
-
-                        for (auto i=popup_stack.begin();i!=popup_stack.end();i++) {
-                            if (mainMenu.get_item(*i).get_type() == DOSBoxMenu::submenu_type_id) {
-                                mainMenu.get_item(*i).drawBackground(mainMenu);
-                                mainMenu.get_item(*i).display_list.DrawDisplayList(mainMenu,/*updateScreen*/false);
-                            }
-                        }
-
-#if C_OPENGL
-                        if (OpenGL_using()) {
-# if defined(C_SDL2)
-                            SDL_GL_SwapWindow(sdl.window);
-# else
-                            SDL_GL_SwapBuffers();
-# endif
-                        }
-                        else
-#endif
-                            MenuFullScreenRedraw();
-                    }
-                }
-
-#if defined(C_SDL2)
-                /* force touchscreen mapping to let go */
-                touchscreen_finger_lock = no_finger_id;
-                touchscreen_touch_lock = no_touch_id;
-#endif
-
-                /* then return */
-                GFX_SDLMenuTrackHilight(mainMenu,DOSBoxMenu::unassigned_item_handle);
-                GFX_SDLMenuTrackHover(mainMenu,DOSBoxMenu::unassigned_item_handle);
-                if (!resized) {
-                    MenuRestoreScreen();
-                    if (!OpenGL_using())
-                        MenuFullScreenRedraw();
-                }
-                MenuFreeScreen();
-
-                while (!popup_stack.empty()) {
-                    DOSBoxMenu::item &item = mainMenu.get_item(popup_stack.back());
-
-                    for (auto &id : item.display_list.get_disp_list()) {
-                        mainMenu.get_item(id).setHilight(mainMenu,false);
-                        mainMenu.get_item(id).setHover(mainMenu,false);
-                    }
-
-                    item.setHilight(mainMenu,false);
-                    item.setHover(mainMenu,false);
-                    popup_stack.pop_back();
-                }
-
-                if (OpenGL_using()) {
-#if C_OPENGL
-                    GFX_OpenGL_MakeCurrent();
-                    glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
-                    glClear(GL_COLOR_BUFFER_BIT);
-
-                    GFX_OpenGLRedrawScreen();
-
-                    mainMenu.setRedraw();
-                    GFX_DrawSDLMenu(mainMenu,mainMenu.display_list);
-
-# if defined(C_SDL2)
-                    SDL_GL_SwapWindow(sdl.window);
-# else
-                    SDL_GL_SwapBuffers();
-# endif
-
-                    sdl_opengl.clear_countdown = 2;
-                    sdl_opengl.menudraw_countdown = 2; // two GL buffers
-#endif
-                }
-
-                /* action! */
-                if (!resized && choice_item != DOSBoxMenu::unassigned_item_handle) {
-                    DOSBoxMenu::item &item = mainMenu.get_item(choice_item);
-
-                    if (item.get_type() == DOSBoxMenu::item_type_id && item.is_enabled())
-                        mainMenu.dispatchItemCommand(item);
-                }
-
+                MenuPopupOpen(mainMenu.menuUserHoverAt);
                 return;
             }
         }
@@ -5530,14 +5609,14 @@ static void HandleMouseButton(SDL_MouseButtonEvent * button, SDL_MouseMotionEven
 			break;
 		} else
 #endif
-        if (sdl.mouse.requestlock && !vmware_mouse && !sdl.mouse.locked && mouse_notify_mode == 0) {
+        if (sdl.mouse.requestlock && !vmware_mouse && !USB_TabletExclusive() && !sdl.mouse.locked && mouse_notify_mode == 0) {
             CaptureMouseNotify();
             GFX_CaptureMouse();
             // Don't pass click to mouse handler
             break;
         }
         munlock = section->Get_string("middle_unlock");
-        if (((munlock == "manual" && !sdl.mouse.autoenable) || (munlock == "auto" && sdl.mouse.autoenable) || munlock == "both") && mouse_notify_mode == 0 && button->button == SDL_BUTTON_MIDDLE) {
+        if (((munlock == "manual" && !sdl.mouse.autoenable) || (munlock == "auto" && sdl.mouse.autoenable) || munlock == "both") && mouse_notify_mode == 0 && !USB_TabletExclusive() && button->button == SDL_BUTTON_MIDDLE) {
             GFX_CaptureMouse();
             break;
         }
@@ -6006,6 +6085,10 @@ void GFX_Events() {
         }
 #endif
 
+#if DOSBOXMENU_TYPE == DOSBOXMENU_SDLDRAW
+        if (menuPopup.active && MenuPopupEvent(event)) continue;
+#endif
+
         switch (event.type) {
 #if defined(WIN32) && !defined(HX_DOS)
         case SDL_SYSWMEVENT:
@@ -6091,6 +6174,9 @@ void GFX_Events() {
 #endif
                 continue;
             case SDL_WINDOWEVENT_RESTORED:
+                /* The window is no longer maximized. Learn that before redrawing, or the redraw
+                 * asks for the old maximized size and overrides the size being restored. */
+                UpdateWindowDimensions();
                 GFX_ResetScreen();
                 eatRestoredWindow = true;
                 continue;
@@ -6453,6 +6539,10 @@ void GFX_Events() {
         }
 #endif
         /* end patch fragment */
+
+#if DOSBOXMENU_TYPE == DOSBOXMENU_SDLDRAW
+        if (menuPopup.active && MenuPopupEvent(event)) continue;
+#endif
 
         switch (event.type) {
 #ifdef __WIN32__
@@ -6850,6 +6940,9 @@ void GFX_Events() {
         }
     }
 #endif
+#if DOSBOXMENU_TYPE == DOSBOXMENU_SDLDRAW
+    MenuPopupCheckPending();
+#endif
     // start emendelson from dbDOS; improved by Wengier
     // Disabled multiple characters per dispatch b/c occasionally
     // keystrokes get lost in the spew. (Prob b/c of DI usage on Win32, sadly..)
@@ -7111,6 +7204,12 @@ void SDL_SetupConfigSection() {
 
     Pbool = sdl_sec->Add_bool("showmenu", Property::Changeable::Always, true);
     Pbool->Set_help("Whether to show the menu bar (if supported). Default true.");
+    Pbool->SetBasic(true);
+
+    Pbool = sdl_sec->Add_bool("menu pauses emulation", Property::Changeable::Always, false);
+    Pbool->Set_help("If set, emulation stops while a menu of the menu bar is open. If not set, the emulated system keeps running.\n"
+                    "This applies to the menus that DOSBox-X draws itself (for example on Linux), not to the native menus of Windows and macOS.\n"
+                    "With some outputs (Direct3D, Game Link, or OpenGL with a GLSL shader) emulation always stops.");
     Pbool->SetBasic(true);
 
 //  Pint = sdl_sec->Add_int("overscancolor",Property::Changeable::Always, 0);
@@ -7545,7 +7644,7 @@ bool DOSBOX_parse_argv() {
             fprintf(stderr,"                                          Make sure to surround the command in quotes to cover spaces.\n");
             fprintf(stderr,"  -set <section property=value>           Set the config option (overriding the config file).\n");
             fprintf(stderr,"                                          Make sure to surround the string in quotes to cover spaces.\n");
-            fprintf(stderr,"  -time-limit <n>                         Kill the emulator after 'n' seconds\n");
+            fprintf(stderr,"  -time-limit <n>                         Kill the emulator after 'n' seconds of emulated time\n");
             fprintf(stderr,"  -fastlaunch                             Fast launch mode (skip the BIOS logo and welcome banner)\n");
 #if C_DEBUG
             fprintf(stderr,"  -helpdebug                              Show debug-related options\n");
@@ -7852,14 +7951,18 @@ bool DOSBOX_parse_argv() {
         size_t argpos = std::string::npos;
         size_t p = 0;
         while((p = tmp.find('.', p)) != std::string::npos) {
-            size_t end = p + 4;
-            if((end == tmp.size() || tmp[end] == ' ') &&
-                (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
-                argpos = end;
+            if(tmp.size() - p >= 4) {
+                size_t end = p + 4;
+                if((end == tmp.size() || tmp[end] == ' ') &&
+                    (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
+                    argpos = end;
+                }
+                p = end;
             }
-            p = end;
+            else
+                break;
         }
         if(argpos != std::string::npos && argpos < tmp.size()) {
             args = tmp.substr(argpos);
@@ -7967,6 +8070,12 @@ void INNOVA_Init();
 void WSS_Init();
 void AUDIOPCI_Init();
 void EMU10K1_Init();
+void AC97_Init();
+void HDAudio_Init();
+void SCSI_Init();
+void AHCI_Init();
+void USB_Init();
+void PC88_Init();
 void PCSPEAKER_Init();
 void TANDYSOUND_Init();
 void DISNEY_Init();
@@ -7997,6 +8106,11 @@ void IPX_Init();
 #endif
 void IDE_Init();
 void NE2K_Init();
+#if !defined(OSFREE)
+void DOSNET_Init();
+void ASPI_Init();
+void PASDriver_Init();
+#endif
 void FDC_Primary_Init();
 void AUTOEXEC_Init();
 void DOS_InitClock();
@@ -8763,7 +8877,11 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
     configfile = "";
     exepath = GetDOSBoxXPath();
     std::string config_path = Cross::GetPlatformConfigDir();
+#if defined(LINUX)
+    std::string workdiropt = "noprompt";
+#else
     std::string workdiropt = "default";
+#endif
     std::string workdirdef = "";
     std::string res_path = Cross::GetPlatformResDir();
     std::string tmp = Cross::GetPlatformConfigName();
@@ -8906,6 +9024,32 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         *  isatty() returns true even though STDIN/STDOUT/STDERR do not exist even if run from the command prompt. */
         if (control->opt_promptfolder < 0)
             control->opt_promptfolder = !default_config ? 1 : 0;
+#elif defined(LINUX)
+	/*
+         * Linux desktop applications should not require the user to select
+         * a working directory on startup.
+         *
+         * Preserve explicitly requested folder prompting, but don't prompt
+         * merely because the working directory option is "default", stdin
+         * is not a terminal, or the current directory is "/".
+         *
+         * Use the user's home directory when the inherited working directory
+         * is unavailable or is the filesystem root.
+         */
+        std::unique_ptr<char[]> cwd(new char[PATH_MAX]);
+
+        if (getcwd(cwd.get(), PATH_MAX) == nullptr ||
+            !strcmp(cwd.get(), "/")) {
+            const char *home = getenv("HOME");
+
+            if (home != nullptr && home[0] != '\0')
+                (void)chdir(home);
+        }
+
+        if (control->opt_promptfolder < 0)
+            control->opt_promptfolder =
+                (workdiropt == "autoprompt") ? 1 : 0;
+
 #else
         std::unique_ptr<char[]> cwd(new char[PATH_MAX]);
         if (control->opt_promptfolder < 0 && getcwd(cwd.get(), PATH_MAX) != nullptr)
@@ -9943,11 +10087,17 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         DISNEY_Init();
         GUS_Init();
         IDE_Init();
+        SCSI_Init();
+        AHCI_Init();
+        USB_Init();
+        PC88_Init();
         IMFC_Init();
         INNOVA_Init();
         WSS_Init();
         AUDIOPCI_Init();
         EMU10K1_Init();
+        AC97_Init();
+        HDAudio_Init();
         BIOS_Init();
         INT10_Init();
         SERIAL_Init();
@@ -9957,6 +10107,11 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 #endif
         PARALLEL_Init();
         NE2K_Init();
+#if !defined(OSFREE)
+        DOSNET_Init();
+        ASPI_Init();
+        PASDriver_Init();
+#endif
 
 #if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
         Reflect_Menu();
@@ -10088,6 +10243,9 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 
         bool MENU_get_mute(void);
         mainMenu.get_item("mixer_mute").check(MENU_get_mute()).refresh_item(mainMenu);
+
+        void update_recording_source_menu(void);
+        update_recording_source_menu();
 
         mainMenu.get_item("mapper_fscaler").check(render.scale.forced).refresh_item(mainMenu);
         mainMenu.get_item("3dfx_voodoo").check(strcasecmp(static_cast<Section_prop *>(control->GetSection("voodoo"))->Get_string("voodoo_card"), "false")).refresh_item(mainMenu);
@@ -10420,6 +10578,8 @@ fresh_boot:
 #if C_DEBUG
             if (control->opt_break_start) DEBUG_EnableDebugger();
 #endif
+            /* a reset or reboot wrote ROM code again, the dynamic cores may have code from the last run */
+            MEM_CodeWritten(0,0x110000);
             DOSBOX_RunMachine();
         } catch (int x) {
             if (x == 2) { /* booting a guest OS. "boot" has already done the work to load the image and setup CPU registers */
@@ -10468,6 +10628,9 @@ fresh_boot:
                 // kill switch (see instances of throw(0) and throw(1) elsewhere in DOSBox)
                 run_machine = false;
                 dos_kernel_shutdown = false;
+#if C_DEBUG
+                DEBUG_CleanupBegin(); /* until DOSBox-X exits */
+#endif
             }
         }
         catch (...) {
@@ -10620,6 +10783,21 @@ fresh_boot:
                 PC98_show_cursor(false);
             }
 
+            /* A BIOS clears the memory in its power-on test, and some guests rely on it: the disk cache of
+             * Illusion City (PC-98) took what the DOS kernel and the shell had left for sectors in the cache.
+             * This has to wait until here, the shutdown of the DOS kernel still needs its memory blocks.
+             * The Extended BIOS Data Area is above the memory size of the BIOS and stays. */
+            if (!boot_code_image.empty()) {
+                const PhysPt from = IS_PC98_ARCH ? 0x600 : 0x501;
+                const PhysPt to = std::min((PhysPt)mem_readw(BIOS_MEMORY_SIZE) << 10u,(PhysPt)0xA0000);
+
+                if (from < to) {
+                    LOG(LOG_MISC,LOG_DEBUG)("BOOT: Clearing memory %x to %x",(unsigned int)from,(unsigned int)to);
+                    for (PhysPt p=from;p < to;p++) phys_writeb(p,0);
+                    MEM_CodeWritten(from,to - from);
+                }
+            }
+
             /* if BOOT gave us code to load, do it -- I hope you set boot_code_image_load_to to a nonzero value! */
             if (!boot_code_image.empty()) {
                 LOG_MSG("Loading %u bytes of boot code to %x",(unsigned int)boot_code_image.size(),(unsigned int)boot_code_image_load_to);
@@ -10634,6 +10812,13 @@ fresh_boot:
             /* just to be sure nothing during DOS kernel shutdown changed the stack pointer */
             SegSet16(ss,boot_code_image_stack_ss);
             reg_esp = boot_code_image_stack_sp;
+
+            /* A BIOS boots with the flags as they are after a reset, except IF. The DOS kernel returns from a program with
+             * IOPL 3 and NT set (as MS-DOS does), they would stay. Illusion City (PC-98) crashed with them: its disk cache
+             * takes the flags that an INT 21h has left in its memory for an entry of a table. */
+            Bitu FillFlags(void);
+            FillFlags();
+            reg_flags = (reg_flags & ~(FLAG_NT|FLAG_IOPL|FLAG_TF|FLAG_DF)) | FLAG_IF;
 
             LOG_MSG("Alright: DOS kernel shutdown, booting a guest OS\n");
             LOG_MSG("  CS:IP=%04x:%04x SS:SP=%04x:%04x AX=%04x BX=%04x CX=%04x DX=%04x\n",

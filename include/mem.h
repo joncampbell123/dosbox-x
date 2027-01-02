@@ -72,6 +72,7 @@ MemHandle                   MEM_NextHandle(MemHandle handle);
 MemHandle                   MEM_NextHandleAt(MemHandle handle,Bitu where);
 
 uint32_t                    MEM_HardwareAllocate(const char *name,uint32_t sz);
+uint32_t                    MEM_DeviceBaseOutsideRAM(const char *name,uint32_t base);
 
 static constexpr bool build_memlimit_32bit(void) {
 	return sizeof(void*) < 8;
@@ -99,6 +100,9 @@ static INLINE uint16_t host_readw(ConstHostPt off) {
 }
 static INLINE uint32_t host_readd(ConstHostPt off) {
     return __builtin_bswap32(*(uint32_t *)off);
+}
+static INLINE uint64_t host_readq(ConstHostPt off) {
+    return __builtin_bswap64(*(uint64_t *)off);
 }
 static INLINE void host_writew(HostPt const off, const uint16_t val) {
     *(uint16_t *)off = __builtin_bswap16(val);
@@ -197,15 +201,10 @@ void mem_writeb(const LinearPt address,const uint8_t val);
 void mem_writew(const LinearPt address,const uint16_t val);
 void mem_writed(const LinearPt address,const uint32_t val);
 
-static INLINE uint64_t mem_readq(const LinearPt address) {
-    return static_cast<uint64_t>(mem_readd(address)) |
-           (static_cast<uint64_t>(mem_readd(address + 4u)) << 32u);
-}
-
-static INLINE void mem_writeq(const LinearPt address,const uint64_t val) {
-    mem_writed(address,      static_cast<uint32_t>(val));
-    mem_writed(address + 4u, static_cast<uint32_t>(val >> 32u));
-}
+/* 64-bit access: one TLB lookup and one host access when the 8 bytes are in one page of host
+ * memory, else the low and then the high dword (mem_readq_inline/mem_writeq_inline, paging.h) */
+uint64_t mem_readq(const LinearPt address);
+void mem_writeq(const LinearPt address,const uint64_t val);
 
 void phys_writes(PhysPt addr, const char* string, Bitu length);
 

@@ -42,6 +42,8 @@ static const Bitu MEMMASK_ISA_20BIT = 0x000000FFU; /* ISA 20-bit decode (20 - 12
 static const Bitu MEMMASK_ISA_24BIT = 0x00000FFFU; /* ISA 24-bit decode (24 - 12 = 12) */
 static const Bitu MEMMASK_FULL      = 0x000FFFFFU; /* full 32-bit decode (32 - 12 = 20) */
 
+extern bool do_pse,do_pae;	/* CR4.PSE, CR4.PAE */
+extern bool do_nxe;		/* EFER.NXE: bit 63 of the page table entries of PAE is NX (no execute) */
 extern uint8_t enable_pse_extmask;
 
 /* WARNING: Will only produce a correct result if 'x' is a nonzero power of two.
@@ -100,6 +102,9 @@ public:
 	virtual bool writeb_checked(PhysPt addr,uint8_t val);
 	virtual bool writew_checked(PhysPt addr,uint16_t val);
 	virtual bool writed_checked(PhysPt addr,uint32_t val);
+	/* bytes start to end (offsets in the page) were written without this handler: a page with
+	 * translated code discards what was made from them (see MEM_CodeWritten()) */
+	virtual void CodeWritten(Bitu start,Bitu end) { (void)start; (void)end; }
 
 	Bitu getFlags() const {
 		return flags;
@@ -109,6 +114,11 @@ public:
 	}
 
 	Bitu flags;
+	/* Optional, for the dynamic cores: a write of 1, 2 or 4 bytes (direct_write[0], [1], [2]) at
+	 * the linear address that does what write*_checked does and never faults, called directly
+	 * from the generated code (the value in the low bits of val). Only for a handler whose
+	 * write*_checked does nothing else; nullptr: the generated code calls the C helper. */
+	void (*direct_write[3])(PhysPt addr,uint32_t val) = {nullptr,nullptr,nullptr};
 private:
 	PageHandler(const PageHandler&);
 
@@ -243,13 +253,21 @@ void PAGING_DebugSetPages(const uint32_t *pages,unsigned int count);
 
 Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
+bool PAGING_CheckPDPTEs(uint32_t cr3);	/* false: MOV to a control register, or a task switch, is #GP */
+void PAGING_LoadPDPTEs(void);		/* from memory at CR3 */
+uint64_t PAGING_ReadEntry64(const PhysPt64 addr);
+void PAGING_WriteEntry(const PhysPt64 addr,const uint32_t low);	/* the low half: accessed, dirty */
+bool PAGING_LongTranslate(const uint64_t lin,uint64_t &phys);	/* long mode, see cpu_state.h */
+bool PAGING_GetEntries(LinearPt lin_addr,uint64_t &dir,uint64_t &table,bool &large);
 void PAGING_InitTLB(void);
 void PAGING_ClearTLB(void);
+/* page faults whose handler runs in a nested loop (see PAGING_NewPageFault()) */
+unsigned int PAGING_NestedFaults(void);
+/* they will not be returned to (the CPU was reset): back to the core that ran before them */
+void PAGING_AbandonNestedFaults(void);
 
-/* DOSBox-X changed the guest's page tables itself (its EMM386 mapping EMS pages): the TLB is
- * cleared, DOSBox-X's and, through the hook, that of a CPU core that keeps its own (KVM) */
-void PAGING_GuestPageTablesChanged(void);
-extern void (*PAGING_GuestPageTablesHook)(void);
+/* counts the PAGING_ClearTLB() calls, for a CPU core that has a TLB of its own (KVM) */
+extern uint32_t PAGING_ClearTLBCount;
 
 void PAGING_LinkPage(PageNum lin_page,PageNum phys_page);
 void PAGING_UnlinkPages(PageNum lin_page,PageNum pages);
@@ -275,12 +293,12 @@ static constexpr tlbentry_t PHYSPAGE_ACCESS_BITS = bitop::bitcount2masklsb<2u,PH
 /* bit 29: dirty bit */
 static constexpr tlbentry_t PHYSPAGE_DIRTY_SHIFT = tlbentry_bits - 3u;
 static constexpr tlbentry_t PHYSPAGE_DIRTY = bitop::bit2mask<PHYSPAGE_DIRTY_SHIFT,tlbentry_t>();
-/* bits 28: not defined */
+/* bit 28: no execute */
+static constexpr tlbentry_t PHYSPAGE_NX_SHIFT = tlbentry_bits - 4u;
+static constexpr tlbentry_t PHYSPAGE_NX = bitop::bit2mask<PHYSPAGE_NX_SHIFT,tlbentry_t>();
 /* bits 27-0: physical page. 40-bit addresses, that's as far as we can go, and the limits of PSE anyway */
-static constexpr tlbentry_t PHYSPAGE_ADDR =
-	build_memlimit_32bit() ?
-		bitop::bitcount2masklsb<20,0,tlbentry_t>() : /* 32-bit builds limited to 1GB no point emulating past 4GB (20+12) = 32 */
-		bitop::bitcount2masklsb<28,0,tlbentry_t>();  /* 64-bit builds allowed up to 1TB (28+12) = 40 */
+/* 32-bit builds too: they have no memory above 4GB (28+12 = 40), but an address there must not wrap to low memory */
+static constexpr tlbentry_t PHYSPAGE_ADDR = bitop::bitcount2masklsb<28,0,tlbentry_t>();
 
 struct X86_PageEntryBlock{ // Page Table Entry, though it keeps the PageEntryBlock name to avoid breaking all this code
 #ifdef WORDS_BIGENDIAN
@@ -440,6 +458,8 @@ struct PagingBlock {
 	uint32_t	firstmb[LINK_START]; /* does not use flags and does not reach beyond 1MB, does not need more than 32 bits */
 	bool		enabled;
 	bool		wp;
+	uint64_t	pdpte[4];	/* with PAE: the CPU's copy of the page directory pointers, see PAGING_LoadPDPTEs() */
+	bool		pdpte_valid;	/* false: read them from memory when they are needed */
 };
 
 extern PagingBlock paging; 
@@ -447,6 +467,11 @@ extern PagingBlock paging;
 /* Some support functions */
 
 PageHandler * MEM_GetPageHandler(const Bitu phys_page);
+
+/* Call after writing guest memory directly (phys_write*(), DMA), which the page handlers do not
+ * see, when the guest may run code from there: the dynamic cores then discard what they
+ * translated from the old contents. */
+void MEM_CodeWritten(PhysPt addr,Bitu len);
 
 
 /* Unaligned address handlers */
@@ -464,6 +489,28 @@ bool mem_unalignedwrited_checked(const LinearPt address,uint32_t const val);
 /* raise (or with prepare_only, prepare) the page fault a write to lin_addr would cause, without
  * writing. For writes that cross a page boundary, see paging.cpp */
 bool PAGING_CheckWritable(const LinearPt lin_addr,const bool prepare_only);
+
+/* raise (or with prepare_only, prepare: then it returns true) the page fault that fetching an instruction byte from
+ * lin_addr would cause, with NX (no execute) enabled */
+bool PAGING_CheckFetch(const LinearPt lin_addr,const bool prepare_only);
+
+/* The same for the len bytes at lin_addr. The cores call this when they fetch without knowing that the page is a code
+ * page. Other faults than those of NX come from the read that follows. */
+static INLINE void PAGING_FetchNX(const LinearPt lin_addr,const unsigned int len) {
+	if (GCC_UNLIKELY(do_nxe) && do_pae && paging.enabled) {
+		PAGING_CheckFetch(lin_addr,false);
+		const LinearPt last = lin_addr + len - 1u;
+		if (((lin_addr ^ last) & ~(LinearPt)0xFFFu) != 0) PAGING_CheckFetch(last & ~(LinearPt)0xFFFu,false);
+	}
+}
+
+/* The normal core's instruction fetch cache: the read TLB entry of the code page it last fetched from
+ * (host address = paging_fetch_host + linear address). Every change of the read TLB invalidates it. */
+extern uint32_t paging_fetch_page;
+extern HostPt paging_fetch_host;
+static INLINE void PAGING_FetchCacheInvalidate(void) {
+	paging_fetch_page = 0xFFFFFFFFu;
+}
 
 static INLINE HostPt get_tlb_read(const LinearPt address) {
 	return paging.tlb.read[address>>12];
@@ -543,6 +590,30 @@ static INLINE void mem_writed_inline(const LinearPt address,const uint32_t val) 
 	} else mem_unalignedwrited(address,val);
 }
 
+/* 64-bit access. Within one page of host memory (TLB pointer): one host access. Otherwise (a page
+ * handler without a host pointer, MMIO, page crossing, page fault): the low dword and then the
+ * high dword, as two mem_readd/mem_writed calls did before. */
+static INLINE uint64_t mem_readq_inline(const LinearPt address) {
+	if ((address & 0xfffu)<0xff9u) {
+		const HostPt tlb_addr=get_tlb_read(address);
+		if (tlb_addr) return host_readq(tlb_addr+address);
+	}
+	const uint64_t lo=mem_readd_inline(address);
+	return lo | ((uint64_t)mem_readd_inline(address+4u) << 32u);
+}
+
+static INLINE void mem_writeq_inline(const LinearPt address,const uint64_t val) {
+	if ((address & 0xfffu)<0xff9u) {
+		const HostPt tlb_addr=get_tlb_write(address);
+		if (tlb_addr) {
+			host_writeq(tlb_addr+address,val);
+			return;
+		}
+	}
+	mem_writed_inline(address,(uint32_t)val);
+	mem_writed_inline(address+4u,(uint32_t)(val >> 32u));
+}
+
 
 static INLINE bool mem_readb_checked(const LinearPt address, uint8_t * const val) {
 	const HostPt tlb_addr=get_tlb_read(address);
@@ -602,7 +673,13 @@ static INLINE bool mem_writed_checked(const LinearPt address,const uint32_t val)
 
 extern bool dosbox_allow_nonrecursive_page_fault;	/* when set, do nonrecursive mode (when executing instruction) */
 
-class GuestPageFaultException : public std::exception {
+/* What the memory access of an instruction can throw, the base of GuestPageFaultException and of
+ * CoreSegLimitFault (core_normal/seglimit.h): lets one handler catch both */
+struct CoreAccessFault {
+	unsigned int vector = 0;	/* the exception for a segment limit violation, 0 for a guest page fault */
+};
+
+class GuestPageFaultException : public std::exception, public CoreAccessFault {
 public:
 	const char *what() const throw() override {
 		return "Guest page fault exception";

@@ -70,6 +70,14 @@ public:
 			}
 		}
 	}
+	/* after a write of the guest, once for its whole size. A device that moves its ports or memory does it here:
+	 * config_write() is called for each byte, and in the middle of a base address it would be at the wrong place,
+	 * where it can take the ports of another device away. */
+	virtual void config_written(uint8_t regnum,Bitu iolen) { (void)regnum; (void)iolen; }
+	/* true if the write touched one of the registers first to last */
+	static bool config_touches(uint8_t regnum,Bitu iolen,unsigned int first,unsigned int last) {
+		return regnum <= last && regnum + iolen > first;
+	}
 	virtual uint32_t config_read(uint8_t regnum,Bitu iolen) {
 		/* subdivide into 8-bit I/O */
 		uint32_t v=0;
@@ -89,9 +97,20 @@ public:
 
 		return v;
 	}
+
+	/* save states: true if the device's own component has its configuration space (IDE, sound cards) */
+	virtual bool config_saved_elsewhere() const { return false; }
+	/* save states: the writable bits of config[] have been loaded, do what a write to them does */
+	virtual void config_loaded() { }
 };
 
 bool PCI_IsInitialized();
+
+/* PCI device number of the PCI to ISA bridge on bus 0, -1 if there is none */
+int PCI_GetISABridgeSlot(void);
+
+/* class and subclass of a device (0300h = VGA), -1 if there is none */
+int PCI_GetDeviceClass(unsigned int bus,unsigned int slot);
 
 void PCI_AddSVGAS3_Device(void);
 void PCI_RemoveSVGAS3_Device(void);
@@ -106,6 +125,7 @@ void PCI_AddSST_Device(Bitu type);
 void PCI_RemoveSST_Device(void);
 
 RealPt PCI_GetPModeInterface(void);
+bool PCI_BIOS_Call(void); /* bios.cpp */
 bool has_pcibus_enable(void);
 
 extern bool pcibus_enable;

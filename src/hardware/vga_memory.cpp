@@ -83,7 +83,7 @@ bool vga_memio_lfb_delay = false;
 void VGAMEM_USEC_read_delay() {
 	VGA_MemReadCount++;
 	if (vga_memio_delay_ns > 0) {
-		Bits delaycyc = (CPU_CycleMax * vga_memio_delay_ns) / 1000000;
+		Bits delaycyc = (Bits)(((int64_t)CPU_CycleMax * vga_memio_delay_ns) / 1000000); /* Bits has 32 bits on 32-bit hosts */
 //		if(GCC_UNLIKELY(CPU_Cycles < 3*delaycyc)) delaycyc = 0; //Else port access will set cycles to 0. which might trigger problem with games which read 16 bit values
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
@@ -92,7 +92,7 @@ void VGAMEM_USEC_read_delay() {
 
 void VGAMEM_USEC_write_delay() {
 	if (vga_memio_delay_ns > 0) {
-		Bits delaycyc = (CPU_CycleMax * vga_memio_delay_ns * 3) / (1000000 * 4);
+		Bits delaycyc = (Bits)(((int64_t)CPU_CycleMax * vga_memio_delay_ns * 3) / (1000000 * 4));
 //		if(GCC_UNLIKELY(CPU_Cycles < 3*delaycyc)) delaycyc = 0; //Else port access will set cycles to 0. which might trigger problem with games which read 16 bit values
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
@@ -431,7 +431,11 @@ template <const bool chained> static inline void VGA_Generic_Write_Handler(PhysP
 // performance"
 class VGA_ChainedVGA_Handler : public PageHandler {
 public:
-	VGA_ChainedVGA_Handler() : PageHandler(PFLAG_NOCODE) {}
+	VGA_ChainedVGA_Handler() : PageHandler(PFLAG_NOCODE) {
+		direct_write[0]=direct_writeb;
+		direct_write[1]=direct_writew;
+		direct_write[2]=direct_writed;
+	}
 	template <typename T> static INLINE bool withinplanes(const PhysPt a) {
 		/* NTS: Comparing against template parameter is optimized down to the line of code matching size of type T with no runtime compare */
 		if (sizeof(T) == 4) return (a & 3u) == 0;
@@ -492,6 +496,26 @@ public:
 	}
 	void writed(PhysPt addr,uint32_t val) override {
 		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val);
+	}
+	/* what write*_checked do, for the dynamic cores (PageHandler::direct_write) */
+	static void direct_writeb(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint8_t>(addr,(uint8_t)val);
+	}
+	static void direct_writew(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint16_t>(addr,(uint16_t)val);
+	}
+	static void direct_writed(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val);
+	}
+	/* the checked writes (the dynamic cores' slow path) without a second virtual call */
+	bool writeb_checked(PhysPt addr,uint8_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint8_t>(addr,val); return false;
+	}
+	bool writew_checked(PhysPt addr,uint16_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint16_t>(addr,val); return false;
+	}
+	bool writed_checked(PhysPt addr,uint32_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val); return false;
 	}
 };
 
@@ -681,7 +705,11 @@ public:
 // code because it's uncommon to read back and the unchained mode has planar actions to it.
 class VGA_UnchainedVGA_Fast_Handler : public VGA_UnchainedVGA_Handler {
 public:
-	VGA_UnchainedVGA_Fast_Handler() : VGA_UnchainedVGA_Handler() {}
+	VGA_UnchainedVGA_Fast_Handler() : VGA_UnchainedVGA_Handler() {
+		direct_write[0]=direct_writeb;
+		direct_write[1]=direct_writew;
+		direct_write[2]=direct_writed;
+	}
 
 	/* must mask for writing because the write handler does array lookup */
 	static INLINE PhysPt map(const PhysPt addr) {
@@ -714,6 +742,26 @@ public:
 	}
 	void writed(PhysPt addr,uint32_t val) override {
 		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val);
+	}
+	/* what write*_checked do, for the dynamic cores (PageHandler::direct_write) */
+	static void direct_writeb(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint8_t>(addr,(uint8_t)val);
+	}
+	static void direct_writew(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint16_t>(addr,(uint16_t)val);
+	}
+	static void direct_writed(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val);
+	}
+	/* the checked writes (the dynamic cores' slow path) without a second virtual call */
+	bool writeb_checked(PhysPt addr,uint8_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint8_t>(addr,val); return false;
+	}
+	bool writew_checked(PhysPt addr,uint16_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint16_t>(addr,val); return false;
+	}
+	bool writed_checked(PhysPt addr,uint32_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val); return false;
 	}
 };
 
@@ -1945,7 +1993,7 @@ class VGA_PC98_256Planar_PageHandler : public PageHandler {
 			pegc_plane_write(pegc_plane_offset(addr),val,1);
 		}
 		uint16_t readw(PhysPt addr) override {
-			if (addr & 1u) return (uint16_t)(readb(addr) | (readb(addr+1u) << 8u));
+			if (addr & 1u) { const uint8_t lo = readb(addr); return (uint16_t)(lo | (readb(addr+1u) << 8u)); } /* in this order */
 			return (uint16_t)pegc_plane_read(pegc_plane_offset(addr),2);
 		}
 		void writew(PhysPt addr,uint16_t val) override {
@@ -1953,7 +2001,7 @@ class VGA_PC98_256Planar_PageHandler : public PageHandler {
 			pegc_plane_write(pegc_plane_offset(addr),val,2);
 		}
 		uint32_t readd(PhysPt addr) override {
-			if (addr & 3u) return (uint32_t)readw(addr) | ((uint32_t)readw(addr+2u) << 16u);
+			if (addr & 3u) { const uint16_t lo = readw(addr); return lo | ((uint32_t)readw(addr+2u) << 16u); }
 			return pegc_plane_read(pegc_plane_offset(addr),4);
 		}
 		void writed(PhysPt addr,uint32_t val) override {
@@ -3297,7 +3345,32 @@ void VGA_ChainedShadowStore(const VGA_ChainedShadowMap &m,const uint8_t *shadow,
 
 bool Mach32_Aperture(Bitu &base,Bitu &size,Bitu &offset); /* vga_mach8.cpp */
 
+bool PCI_GetLFB(uint32_t &base,bool &enabled); /* pci_bus.cpp */
+
+/* Can the video memory be at this address of the PCI bus? Not over the memory of the machine, nor at the end of the 4GB
+ * where the BIOS and the interrupt controllers are. That is where it would be for a moment when the guest writes all
+ * ones to the base address register to learn the size. */
+static bool VGA_PCIWindowPossible(const uint32_t base) {
+	return base >= (uint64_t)MEM_TotalPages() * 4096u && (uint64_t)base + vga.mem.memsize <= 0xFEC00000u;
+}
+
+/* The guest wrote to the PCI command register or (moved) to the base address register of the video card.
+ * S3: "Bits 15-0 [of CR59-5A] are common with bits 31-16 of the base address programmed into the PCI Base Address 0
+ * register" (ViRGE/VX data book, 18-23). Not done here: a write to CR59-5A does not change the PCI register. The Windows
+ * 3.1 driver puts the window to A0000h while a DOS box has the screen, and the BIOS puts it back to S3_LFB_BASE.
+ * S3_LFB_BASE is what the VESA BIOS reports. */
+void VGA_PCIWindowChanged(uint32_t base,uint32_t mask,bool moved) {
+	if (VGA_PCIWindowPossible(base)) S3_LFB_BASE = base;
+	if (moved && svgaCard == SVGA_S3Trio)
+		vga.s3.la_window = (uint16_t)((vga.s3.la_window & ~(mask >> 16u)) | ((base & mask) >> 16u));
+	VGA_StartUpdateLFB();
+}
+
 void VGA_StartUpdateLFB(void) {
+	uint32_t pci_base = 0;
+	bool pci_enabled = false;
+	const bool pci = (svgaCard == SVGA_S3Trio || svgaCard == SVGA_DOSBoxIG) && PCI_GetLFB(pci_base,pci_enabled);
+
 	if (svgaCard == SVGA_ATI) {
 		/* ATI Mach32: the memory aperture (MEM_CFG), 1MB showing one page of the memory or 4MB. The page handler subtracts
 		 * vga.lfb.page, which is moved back by the page so that the aperture starts there. */
@@ -3320,6 +3393,11 @@ void VGA_StartUpdateLFB(void) {
 		vga.lfb.page = (unsigned int)(S3_LFB_BASE >> 12ul);
 		vga.lfb.addr = (unsigned int)S3_LFB_BASE;
 		vga.lfb.handler = vga_memio_lfb_delay ? &vgaph.lfb_slow : &vgaph.lfb;
+		if (pci && (!pci_enabled || !VGA_PCIWindowPossible(pci_base))) {
+			vga.lfb.handler = NULL;
+			MEM_SetLFB(0,0,NULL,NULL);
+			return;
+		}
 		MEM_SetLFB(vga.lfb.page,(unsigned int)vga.mem.memsize/4096u, vga.lfb.handler, NULL);
 		LOG(LOG_MISC,LOG_DEBUG)("DOSBox Integrated Device setting LFB at 0x%lx size 0x%lx",
 			(unsigned long)vga.lfb.addr,(unsigned long)vga.mem.memsize);
@@ -3356,7 +3434,9 @@ void VGA_StartUpdateLFB(void) {
 		/* The LFB register has an enable bit. On the ViRGE, bit 4 of MM850C (Advanced Function Control)
 		 * is ORed with it: "This bit is ORed with bit 4 of CR58 and is equivalent to it." */
 		const bool lfb_enable = (vga.s3.reg_58 & 0x10) || (s3Card >= S3_ViRGE && (vga.s3.virge_advfunc & 0x10));
-		if (!lfb_enable) {
+		const uint32_t la_base = (uint32_t)(vga.s3.la_window & la_winmsk) << 16u;
+		const bool lfb_hidden = pci && (!pci_enabled || (uint64_t)la_base + vga.mem.memsize > 0xFEC00000u);
+		if (!lfb_enable || lfb_hidden) {
 			vga.lfb.page = (unsigned int)(vga.s3.la_window & la_winmsk) << 4u;
 			vga.lfb.addr = (unsigned int)(vga.s3.la_window & la_winmsk) << 16u;
 			vga.lfb.handler = NULL;

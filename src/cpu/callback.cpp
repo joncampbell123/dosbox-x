@@ -117,6 +117,91 @@ void CALLBACK_Dump(void) {
 	LOG(LOG_CPU,LOG_DEBUG)("--------------");
 }
 
+/* Guest code of DOSBox-X's own in the code area of consecutive callback slots (CB_SIZE bytes
+ * each), taken when it is first needed, so that no callback allocated at start-up changes its
+ * number (save states keep them in memory) and the ROM BIOS layout stays the same. The slots are
+ * marked by a handler of the caller's, which never runs (the code returns with RETF); they are
+ * taken again if the callbacks were reset. Returns 0 when there are not enough free slots. */
+static RealPt CALLBACK_CodeInSlots(uint8_t &cb,CallBack_Handler marker,const uint8_t *code,size_t size,const char *descr) {
+	const unsigned int n = (unsigned int)((size + CB_SIZE - 1u) / CB_SIZE);
+	bool valid = cb != 0;
+	for (unsigned int j=0;valid && j < n;j++) valid = CallBack_Handlers[cb+j] == marker;
+	if (!valid) {
+		cb = 0;
+		for (unsigned int i=1;i+n <= CB_MAX && cb == 0;i++) {
+			unsigned int j = 0;
+			while (j < n && CallBack_Handlers[i+j] == &illegal_handler) j++;
+			if (j == n) cb = (uint8_t)i;
+		}
+		if (cb == 0) return 0;
+		for (unsigned int j=0;j < n;j++) {
+			CallBack_Handlers[cb+j] = marker;
+			CALLBACK_SetDescription(cb+j,descr);
+		}
+		const PhysPt p = CALLBACK_PhysPointer(cb);
+		for (size_t i=0;i < size;i++) phys_writeb((PhysPt)(p+i),code[i]);
+		MEM_CodeWritten(p,size); /* the slots held other code before, which may have run */
+	}
+	return CALLBACK_RealPointer(cb);
+}
+
+/* The fake BIOS sector read of the IDE emulation (int13fakev86io, see ide.cpp), as one stub
+ * instead of a round trip into the guest for each port access. In: DX = base port, BL =
+ * drive/head, BH/CL/CH = sector registers 3/4/5, SI = alternate status port, BP = PIC command
+ * port, AH = specific EOI, ES:DI = buffer for the data (REP INSW, as a BIOS does). */
+static Bitu fakeio_sector_marker(void) {
+	return CBRET_NONE;
+}
+
+RealPt CALLBACK_FakeIOSectorReadStub(void) {
+	static const uint8_t code[] = {
+		0x83,0xC2,0x07,		/* ADD DX,7 */
+		0xEC,			/* IN AL,DX		status */
+		0x4A,			/* DEC DX */
+		0x88,0xD8,		/* MOV AL,BL */
+		0xEE,			/* OUT DX,AL		drive/head */
+		0x42,			/* INC DX */
+		0xEC,			/* IN AL,DX		status */
+		0x83,0xEA,0x05,		/* SUB DX,5 */
+		0xB0,0x01,		/* MOV AL,1 */
+		0xEE,			/* OUT DX,AL		sector count */
+		0x42,			/* INC DX */
+		0x88,0xF8,		/* MOV AL,BH */
+		0xEE,			/* OUT DX,AL		sector number / LBA 0-7 */
+		0x42,			/* INC DX */
+		0x88,0xC8,		/* MOV AL,CL */
+		0xEE,			/* OUT DX,AL		cylinder low / LBA 8-15 */
+		0x42,			/* INC DX */
+		0x88,0xE8,		/* MOV AL,CH */
+		0xEE,			/* OUT DX,AL		cylinder high / LBA 16-23 */
+		0x42,			/* INC DX */
+		0x88,0xD8,		/* MOV AL,BL */
+		0xEE,			/* OUT DX,AL		drive/head */
+		0x42,			/* INC DX */
+		0xEC,			/* IN AL,DX		status */
+		0xB0,0x20,		/* MOV AL,20h */
+		0xEE,			/* OUT DX,AL		READ SECTORS */
+		0x87,0xD6,		/* XCHG DX,SI */
+		0xEC,			/* IN AL,DX		alternate status... */
+		0xA8,0x80,		/* TEST AL,80h */
+		0x75,0xFB,		/* JNZ -5		...until not busy */
+		0x87,0xD6,		/* XCHG DX,SI */
+		0xEC,			/* IN AL,DX		status */
+		0x83,0xEA,0x07,		/* SUB DX,7 */
+		0xB9,0x00,0x01,		/* MOV CX,256 */
+		0xFC,			/* CLD */
+		0xF3,0x6D,		/* REP INSW		the data */
+		0x83,0xC2,0x07,		/* ADD DX,7 */
+		0xEC,			/* IN AL,DX		status */
+		0x89,0xEA,		/* MOV DX,BP */
+		0x88,0xE0,		/* MOV AL,AH */
+		0xEE,			/* OUT DX,AL		specific EOI */
+		0xCB			/* RETF */
+	};
+	static uint8_t cb = 0;
+	return CALLBACK_CodeInSlots(cb,&fakeio_sector_marker,code,sizeof(code),"vm86 fake I/O sector read");
+}
+
 void CALLBACK_Shutdown(void) {
 	for (Bitu i=0;(i<CB_MAX);i++) {
 		CallBack_Handlers[i] = &illegal_handler;
@@ -130,6 +215,19 @@ uint8_t CALLBACK_Allocate(void) {
 			if (CallBack_Description[i] != NULL) LOG_MSG("CALLBACK_Allocate() warning: empty slot still has description string!\n");
 			CallBack_Handlers[i]=nullptr;
 			return i;
+		}
+	}
+	E_Exit("CALLBACK:Can't allocate handler.");
+	return 0;
+}
+
+/* The highest free callback, for additions: the callbacks allocated after it keep their numbers,
+ * which save states have in memory. */
+uint8_t CALLBACK_AllocateLast(void) {
+	for (unsigned int i=CB_MAX-1u;i != 0;i--) {
+		if (CallBack_Handlers[i]==&illegal_handler) {
+			CallBack_Handlers[i]=nullptr;
+			return (uint8_t)i;
 		}
 	}
 	E_Exit("CALLBACK:Can't allocate handler.");
@@ -175,24 +273,30 @@ void CALLBACK_Idle(void) {
  * main loop; this one halts the CPU instead (as HLT would, but set from here, so it works in V86
  * mode too), which takes the time up to the next interrupt or event in one step. An interrupt ends
  * the halt as usual and its handler returns into the stub; a PIC event at the end time moves EIP
- * past the halt position otherwise. Returns at the end time at the latest. It uses the stub of
+ * past the halt position otherwise. Returns at the end time at the latest: true after a wait,
+ * false when the end time is already reached, so callers loop until it returns false (an interrupt
+ * ends the wait early). It uses the stub of
  * CALLBACK_Idle() (NOPs, then the stop callback), halted on its first NOP: no callback of its own,
  * which would renumber the later callbacks that save states keep in memory. */
 bool CPU_IsHLTed(void);
 
 static void CALLBACK_IdleUntil_Wake(Bitu val) {
 	(void)val;
-	const uint32_t eip = CB_SOFFSET+call_idle*CB_SIZE;
-	if (CPU_IsHLTed() && cpu.hlt.cs == CB_SEG && cpu.hlt.eip == eip &&
-		SegValue(cs) == CB_SEG && reg_eip == eip)
-		reg_eip = eip + 1;	/* past the first NOP: HLT_Decode resumes, the stub runs to the stop callback */
+	/* the stub of CALLBACK_Idle(), or one of a callback that called CALLBACK_HaltFor() */
+	if (CPU_IsHLTed() && cpu.hlt.cs == CB_SEG && SegValue(cs) == CB_SEG && reg_eip == cpu.hlt.eip &&
+		phys_readb(PhysMake(CB_SEG,(uint16_t)reg_eip)) == 0x90)
+		reg_eip++;	/* past the first NOP: HLT_Decode resumes, the stub runs on */
 }
 
 void *CALLBACK_IdleUntil_Wake_PIC_Event = (void*)((uintptr_t)CALLBACK_IdleUntil_Wake);	/* save state table (pic.cpp) */
 
-void CALLBACK_IdleUntil(double endtime) {
-	const double delay = endtime - (double)PIC_FullIndex();
-	if (delay <= 0) return;
+bool CALLBACK_IdleUntil(double endtime) {
+	/* in pic_tickindex_t (long double on x86): rounded to double, the time left could come out
+	 * as 0 while the caller still saw time left, and it called again forever without the
+	 * machine running. Less than a cycle left counts as reached: an event that close fires
+	 * without advancing the time. */
+	const pic_tickindex_t delay = (pic_tickindex_t)endtime - PIC_FullIndex();
+	if (PIC_MakeCycles(delay) <= 0) return false;
 
 	Bitu oldIF=GETFLAG(IF);
 	SETFLAGBIT(IF,true);
@@ -213,6 +317,17 @@ void CALLBACK_IdleUntil(double endtime) {
 		CPU_CycleLeft += CPU_Cycles;
 		CPU_Cycles = 0;
 	}
+	return true;
+}
+
+/* For a callback whose stub polls (CB_INT16: NOPs and a jump back to the callback): halt the CPU on the NOP
+ * at CS:IP until an interrupt comes, or for 'ms' of emulated time at the most. Unlike CALLBACK_Idle() no
+ * machine loop runs in here, so a multitasker may switch to another task while this one waits. */
+void CALLBACK_HaltFor(double ms) {
+	if (SegValue(cs) != CB_SEG || !GETFLAG(IF) || CPU_IsHLTed()) return;
+	PIC_RemoveEvents(CALLBACK_IdleUntil_Wake);
+	PIC_AddEvent(CALLBACK_IdleUntil_Wake,ms);
+	CPU_HLT(reg_eip);
 }
 
 void CALLBACK_IdleNoInts(void) {
@@ -254,7 +369,10 @@ static Bitu default_handler(void) {
 	return CBRET_NONE;
 }
 
+bool DOS_FinishLostCall(void);
+
 static Bitu stop_handler(void) {
+	if (DOS_FinishLostCall()) return CBRET_NONE;
 	return CBRET_STOP;
 }
 
@@ -766,6 +884,21 @@ Bitu CALLBACK_SetupExtra(Bitu callback, Bitu type, PhysPt physAddress, bool use_
 		if (use_cb) CALLBACK_WriteInstr(physAddress+0x08,callback);	//Callback instruction
 		phys_writeb(physAddress+0x08+CALLBACK_InstrLength(),(uint8_t)0xCF);	//An IRET Instruction
 		return 0x09+CALLBACK_InstrLength();
+	case CB_IRQ13: {	// FPU exception, int75, without a callback instruction
+		static const uint8_t code[] = {
+			0x50,			// push ax
+			0x30, 0xc0,		// xor al, al
+			0xe6, 0xf0,		// out 0xF0, al		lowers IRQ 13
+			0xb0, 0x20,		// mov al, 0x20
+			0xe6, 0xa0,		// out 0xA0, al
+			0xe6, 0x20,		// out 0x20, al
+			0x58,			// pop ax
+			0xcd, 0x02,		// int 0x02
+			0xcf			// iret
+		};
+		for (const uint8_t b : code) phys_writeb(physAddress++,b);
+		return sizeof(code);
+	}
 	default:
 		E_Exit("CALLBACK:Setup:Illegal type %u",(unsigned int)type);
 	}
@@ -774,7 +907,8 @@ Bitu CALLBACK_SetupExtra(Bitu callback, Bitu type, PhysPt physAddress, bool use_
 
 bool CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,const char* descr) {
 	if (callback>=CB_MAX) return false;
-	CALLBACK_SetupExtra(callback,type,CALLBACK_PhysPointer(callback)+0,(handler!=NULL));
+	const Bitu csize=CALLBACK_SetupExtra(callback,type,CALLBACK_PhysPointer(callback)+0,(handler!=NULL));
+	MEM_CodeWritten(CALLBACK_PhysPointer(callback),csize);
 	CallBack_Handlers[callback]=handler;
 	CALLBACK_SetDescription(callback,descr);
 	return true;
@@ -783,6 +917,7 @@ bool CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,const char*
 Bitu CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,PhysPt addr,const char* descr) {
 	if (callback>=CB_MAX) return 0;
 	Bitu csize=CALLBACK_SetupExtra(callback,type,addr,(handler!=NULL));
+	MEM_CodeWritten(addr,csize);
 	if (csize>0) {
 		CallBack_Handlers[callback]=handler;
 		CALLBACK_SetDescription(callback,descr);
@@ -799,6 +934,7 @@ void CALLBACK_RemoveSetup(Bitu callback) {
 	for (uint8_t i = 0;i < CB_SIZE;i++) {
 		phys_writeb(CALLBACK_PhysPointer(callback)+i ,(uint8_t) 0x00);
 	}
+	MEM_CodeWritten(CALLBACK_PhysPointer(callback),CB_SIZE);
 }
 
 void CALLBACK_HandlerObject::Uninstall(){

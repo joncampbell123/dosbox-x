@@ -52,7 +52,10 @@ typedef struct {
 	UINT8	stepbit;
 	UINT8	reqirq;
 	UINT8	irqflag;
-	UINT8	padding[1];
+	UINT8	overflow;			/* recording: the FIFO was full, sound was lost */
+	UINT8	outvol[2];			/* output: volume (0 to 15) of the FM sound and of the line input and CD */
+	UINT8	recvol[2];			/* the same for the recording */
+	UINT8	mute;				/* A66Eh, bit 0: no output */
 
 	UINT8	buffer[PCM86_BUFSIZE];
 } _PCM86, *PCM86;
@@ -83,6 +86,12 @@ void SOUNDCALL pcm86gen_checkbuf(void);
 void SOUNDCALL pcm86gen_getpcm(void *hdl, SINT32 *pcm, UINT count);
 
 BOOL pcm86gen_intrq(void);
+
+/* A468h bit 6: the FIFO goes from the A/D converter to the CPU */
+#define PCM86_RECORDING		((pcm86.fifo & 0x40) != 0)
+
+UINT pcm86rec_rate8(void);
+void pcm86rec_put(const SINT16 *pcm, UINT frames);
 
 #ifdef __cplusplus
 }

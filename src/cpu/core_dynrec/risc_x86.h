@@ -370,6 +370,52 @@ static void gen_jmp_ptr(void * ptr,Bits imm=0) {
 }
 
 
+/* code that continues on another page is checked inline, see risc_x64.h */
+#define DRC_PAGE_CHECK
+
+static void gen_jmp_x(uint8_t * xto) {
+	cache_addb(0xe9);			// jmp rel32
+	cache_addd((uint32_t)(xto-((uint8_t*)cache_rwtox(cache.pos)+4)));
+}
+
+// ecx: what the TLB has for the page of CS:EIP, or for the one after it
+static void gen_load_code_tlb(bool next_page) {
+	cache_addw(0x0d8b);			// mov ecx,[cs base]
+	cache_addd((uint32_t)&Segs.phys[cs]);
+	cache_addw(0x0d03);			// add ecx,[eip]
+	cache_addd((uint32_t)&reg_eip);
+	cache_addw(0xe9c1);			// shr ecx,12
+	cache_addb(12);
+	cache_addb(0x8b);			// mov ecx,[ecx*4+readhandler]
+	cache_addw(0x8d0c);
+	cache_addd((uint32_t)&paging.tlb.readhandler[next_page ? 1 : 0]);
+}
+
+static uint8_t * drc_link_check_stub[2] = {nullptr,nullptr};
+static void gen_jmp_link_checked(void * ptr,Bitu index) {
+	gen_mov_word_to_reg(HOST_EAX,ptr,true);
+	gen_jmp_x(drc_link_check_stub[index]);
+}
+
+static void gen_link_check_init(Bitu index) {
+	drc_link_check_stub[index]=(uint8_t*)cache_rwtox(cache.pos);
+	gen_load_code_tlb(false);
+	cache_addw(0x883b);			// cmp ecx,[eax+page.handler]
+	cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.handler));
+	cache_addw(0x0675);			// jne over the jmp
+	cache_addw(0xa0ff);			// jmp [eax+cache.xstart]
+	cache_addd((uint32_t)offsetof(CacheBlockDynRec,cache.xstart));
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+static void gen_jmp_next_page_is(CodePageHandlerDynRec * next_page,uint8_t * xto) {
+	gen_load_code_tlb(true);
+	cache_addw(0xf981);			// cmp ecx,next_page
+	cache_addd((uint32_t)next_page);
+	cache_addw(0x0575);			// jne over the jmp
+	gen_jmp_x(xto);
+}
+
 // short conditional jump (+-127 bytes) if register is zero
 // the destination is set by gen_fill_branch() later
 static uint32_t gen_create_branch_on_zero(HostReg reg,bool dword) {
@@ -422,6 +468,36 @@ static uint32_t gen_create_branch_long_leqzero(HostReg reg) {
 	cache_addb(0x00);		// cmp reg,0
 
 	cache_addw(0x8e0f);		// jle
+	cache_addd(0);
+	return ((uint32_t)cache.pos-4);
+}
+
+// this backend supports translating code that can be restarted after a guest
+// page fault raised inside a helper (see dyn_pf_safe_call in decoder_basic.h)
+#define DRC_PAGING_SAFE
+
+// some helpers take their parameters on the stack and some are fastcall functions, so
+// the call wrapper needs the type of the helper; a pointer to a fastcall function
+#define DRC_PF_TYPED_CALL
+#if defined (WIN32)
+#define DRC_FC_PTR _fastcall *
+#else
+#define DRC_FC_PTR DRC_FC *
+#endif
+
+// move an address into memory, all registers keep their values
+static void INLINE gen_mov_direct_ptr_keep(void* dest,DRC_PTR_SIZE_IM imm) {
+	gen_mov_direct_dword(dest,(uint32_t)imm);
+}
+
+// conditional jump if the byte at flag is nonzero; all registers keep their values
+// the destination is set by gen_fill_branch_long() later
+static uint32_t gen_create_branch_long_on_byte_nonzero(void* flag) {
+	cache_addw(0x3d80);		// cmp byte [flag],0
+	cache_addd((uint32_t)flag);
+	cache_addb(0x00);
+
+	cache_addw(0x850f);		// jnz
 	cache_addd(0);
 	return ((uint32_t)cache.pos-4);
 }

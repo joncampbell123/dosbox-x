@@ -21,6 +21,7 @@
 
 #include <stdint.h>
 #include <string>
+#include "cpu.h"
 
 /* The complete architectural state of the emulated x86 CPU, in a form that does not depend on
  * how DOSBox-X keeps it, for moving the state between the emulated CPU cores and a hardware
@@ -75,7 +76,64 @@ struct CPU_FullState {
 
 	/* model specific registers */
 	uint32_t	sysenter_cs,sysenter_esp,sysenter_eip;
+	bool		nxe;		/* EFER.NXE */
+	uint64_t	pat;		/* page attribute table, only cputype=pentium_4, opteron and core_i7 can change it */
+
+	/* cputype=opteron and core_i7 only */
+	bool		sce,lme;	/* EFER.SCE, EFER.LME */
+	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base,tsc_aux;
 };
+
+/* What the CPU state has in long mode (cputype=opteron, core_i7) and the rest of DOSBox-X cannot hold. While 'active' is
+ * set, this is the state that counts: the registers, segments and tables are here in their full size, and the 32-bit ones
+ * (CPU_FullState and what it is made from) are the low halves, for reading only. Compatibility mode is long mode too. */
+struct CPU_LongSegment {
+	uint64_t	base;
+	uint32_t	limit;		/* in bytes, after granularity */
+	uint16_t	selector;
+	uint8_t		type;		/* descriptor type, 4 bits */
+	uint8_t		dpl;
+	uint8_t		s,present,db,l,g,avl,unusable;
+	uint8_t		padding;
+};
+
+struct CPU_LongState {
+	uint64_t	active;		/* bit 0: EFER.LMA, bit 1: CPU_LONG_HALTED */
+	uint64_t	reg[16];	/* RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8-R15. R8-R15 stay when the CPU leaves long mode:
+				 * the loader of 64-bit Windows Vista needs that for its BIOS calls */
+	uint64_t	rip,rflags;
+	CPU_LongSegment	seg[6];		/* indexed by SegNames */
+	CPU_LongSegment	tr,ldt;
+	uint64_t	gdt_base,idt_base;
+	uint32_t	gdt_limit,idt_limit;
+	uint64_t	cr0,cr2,cr3,cr4,cr8;
+	uint64_t	dr[4];
+	uint64_t	sysenter_esp,sysenter_eip;
+	uint8_t		xmm[8][16];	/* XMM8-XMM15. These stay when the CPU leaves long mode */
+};
+extern CPU_LongState cpu_long;
+#define CPU_LONG_HALTED	2u		/* the 64-bit core waits for an interrupt after HLT */
+
+/* Long mode can be used: cputype=opteron, and with core=kvm the host has it. The guest sees it in CPUID then */
+extern bool CPU_HasLongMode;
+bool CPU_CanHaveLongMode(void);		/* the CPU type and the settings allow it */
+
+/* The guest switched paging on with EFER.LME set while DOSBox-X ran it: the state as it is, but in long mode */
+void CPU_EnterLongMode(void);
+/* The guest switched paging off in compatibility mode: back to 32-bit protected mode. Without the decoder */
+void CPU_LeaveLongMode(void);
+
+/* The 64-bit core (core_long.cpp). cpudecoder is this while the guest is in long mode, whatever [cpu] core selects, except
+ * with the KVM core. */
+Bits CPU_Core_Long_Run(void);
+void CPU_LongStep(void);			/* one instruction, for the KVM core. The state has to be here (CPU_SyncState()) */
+Bits CPU_LongRun(void);			/* a time slice, for the KVM core while the debugger has to see each instruction */
+void CPU_LongDebugException(uint32_t dr6);	/* #DB, for the KVM core */
+bool CPU_LongUndo3DNow(void);			/* at the guest's #UD handler, for the KVM core: if the instruction is a 3DNow! one, back to
+						 * before it. The state has to be here */
+void CPU_LongInterrupt(uint8_t num);		/* from the PIC, or an NMI */
+CPU_Decoder *CPU_LongOuterCore(void);		/* cpudecoder, or what it is outside of long mode */
+void CPU_LongCheckCore(void);			/* in long mode: make cpudecoder the 64-bit core, if it is not the KVM core */
 
 void CPU_GetFullState(CPU_FullState &state);
 void CPU_SetFullState(const CPU_FullState &state);

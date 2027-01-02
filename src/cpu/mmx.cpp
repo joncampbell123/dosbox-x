@@ -101,17 +101,6 @@ uint16_t SaturateDwordSToWordU(int32_t value)
 
 void setFPUTagEmpty() {
 	fpu.sw.top = 0;
-#if !defined(HAS_LONG_DOUBLE)
-	fpu.use80[0] = false;
-	fpu.use80[1] = false;
-	fpu.use80[2] = false;
-	fpu.use80[3] = false;
-	fpu.use80[4] = false;
-	fpu.use80[5] = false;
-	fpu.use80[6] = false;
-	fpu.use80[7] = false;
-	fpu.use80[8] = false;
-#endif
     fpu.regvalid = {};
     // the 9th register is always valid, it's used for temporary storage
     fpu.regvalid[8] = true;

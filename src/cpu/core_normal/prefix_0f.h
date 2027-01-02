@@ -100,6 +100,8 @@
 					if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 					PAGING_ClearTLB();
 					break;
+				default:
+					goto illegal_opcode;
 				}
 			} else {
 				GetEArw;
@@ -115,6 +117,16 @@
 					break;
 				case 0x06:										/* LMSW */
 					if (CPU_LMSW(*earw)) RUNEXCEPTION();
+					break;
+				case 0x07:										/* RDTSCP */
+					if (rm != 0xF9 || !CPU_HasSSE4()) goto illegal_opcode;
+					if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
+					{
+						const int64_t tsc=CPU_RDTSC();
+						reg_edx=(uint32_t)(tsc>>32);
+						reg_eax=(uint32_t)(tsc&0xffffffff);
+						reg_ecx=CPU_TSC_AUX();
+					}
 					break;
 				default:
 					goto illegal_opcode;
@@ -265,6 +277,7 @@
 	CASE_0F_B(0x31)												/* RDTSC */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegal_opcode;
+			if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
 			/* Use a fixed number when in auto cycles mode as else the reported value changes constantly */
 			int64_t tsc=CPU_RDTSC();
 			reg_edx=(uint32_t)(tsc>>32);
@@ -274,13 +287,27 @@
 	CASE_0F_B(0x34)												/* SYSENTER */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto illegal_opcode;
-			if (!CPU_SYSENTER()) goto illegal_opcode;
+			if (!enable_syscall) goto illegal_opcode;
+			if (!CPU_SYSENTER()) EXCEPTION(EXCEPTION_GP);
 		}
 		continue;
 	CASE_0F_B(0x35)												/* SYSEXIT */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto illegal_opcode;
-			if (!CPU_SYSEXIT()) goto illegal_opcode;
+			if (!enable_syscall) goto illegal_opcode;
+			if (!CPU_SYSEXIT()) EXCEPTION(EXCEPTION_GP);
+		}
+		continue;
+
+	CASE_0F_B(0x05)												/* SYSCALL, AMD */
+		if (!CPU_HasSYSCALL()) goto illegal_opcode;
+		if (!CPU_SYSCALL((uint32_t)GETIP)) goto illegal_opcode;
+		continue;
+	CASE_0F_B(0x07)												/* SYSRET, AMD */
+		if (!CPU_HasSYSCALL()) goto illegal_opcode;
+		switch (CPU_SYSRET()) {
+			case 0: goto illegal_opcode;
+			case -1: EXCEPTION(EXCEPTION_GP);
 		}
 		continue;
 
@@ -347,14 +374,9 @@
 	CASE_0F_B(0x33)												/* RDPMC */
 		{
 			/* Pentium MMX and later. #GP(0) outside ring 0 (V86 mode included) unless CR4.PCE
-			 * is set, and for a counter other than 0 or 1. The performance counters are not
-			 * emulated: they read as 0, as an unprogrammed counter does on a real Pentium MMX
-			 * (checked against real hardware, ECX=2 and 3 fault there). */
+			 * is set, and for a counter that the CPU does not have. */
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-			if (cpu.pmode && cpu.cpl && !(cpu.cr4 & 0x100)) EXCEPTION(EXCEPTION_GP);
-			if (reg_ecx > 1) EXCEPTION(EXCEPTION_GP);
-			reg_eax = 0;
-			reg_edx = 0;
+			if (!CPU_RDPMC()) EXCEPTION(EXCEPTION_GP);
 		}
 		break;
 #if CPU_CORE >= CPU_ARCHTYPE_386
@@ -611,6 +633,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_386) goto illegal_opcode;
 		{
 			FillFlags();GetRM;
+			if ((rm & 0x38) < 0x20) goto illegal_opcode;	/* /0 to /3 are undefined */
 			if (rm >= 0xc0 ) {
 				GetEArw;
 				uint16_t mask=1 << (Fetchb() & 15);
@@ -627,8 +650,6 @@
 				case 0x38:										/* BTC */
 					*earw^=mask;
 					break;
-				default:
-					E_Exit("CPU:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			} else {
 				GetEAa;uint16_t old=LoadMw(eaa);
@@ -646,8 +667,6 @@
 				case 0x38:										/* BTC */
 					SaveMw(eaa,old ^ mask);
 					break;
-				default:
-					E_Exit("CPU:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			}
 			break;
@@ -678,13 +697,13 @@
 			if (rm >= 0xc0) { GetEArw; value=*earw; } 
 			else			{ GetEAa; value=LoadMw(eaa); }
 			FillFlags();
-			if (CPU_IsPentiumP5()) P5_BitScanFlags(value,16,false);	/* the Pentium's undefined flags */
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(value,16,false);	/* the Pentium's undefined flags */
 			if (value==0) {
 				SETFLAGBIT(ZF,true);
 			} else {
 				uint16_t result = 0;
 				while ((value & 0x01)==0) { result++; value>>=1; }
-				if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);
+				if (!CPU_UndefFlagsP5()) { SETFLAGBIT(ZF,false); }
 				*rmrw = result;
 			}
 			lflags.type=t_UNKNOWN;
@@ -698,13 +717,13 @@
 			if (rm >= 0xc0) { GetEArw; value=*earw; } 
 			else			{ GetEAa; value=LoadMw(eaa); }
 			FillFlags();
-			if (CPU_IsPentiumP5()) P5_BitScanFlags(value,16,true);	/* the Pentium's undefined flags */
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(value,16,true);	/* the Pentium's undefined flags */
 			if (value==0) {
 				SETFLAGBIT(ZF,true);
 			} else {
 				uint16_t result = 15;	// Operandsize-1
 				while ((value & 0x8000)==0) { result--; value<<=1; }
-				if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);
+				if (!CPU_UndefFlagsP5()) { SETFLAGBIT(ZF,false); }
 				*rmrw = result;
 			}
 			lflags.type=t_UNKNOWN;
@@ -755,6 +774,9 @@
 			if (((rm >> 3) & 7) == 1) { // CMPXCHG8B /1 r/m
 				if (rm >= 0xc0 ) goto illegal_opcode;
 				GetEAa;
+#ifdef CORE_EA_LIMIT_CHECK
+				Core_EALimitCheck(eaa,8u,true);
+#endif
 				CPU_CMPXCHG8B(eaa);
 			}
 			else {

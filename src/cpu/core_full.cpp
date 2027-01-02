@@ -25,12 +25,22 @@
 #include "lazyflags.h"
 #include "paging.h"
 #include "fpu.h"
+#include "mmx.h"
 #include "debug.h"
 #include "inout.h"
 #include "callback.h"
 
 extern bool do_lds_wraparound;
 extern bool ignore_opcode_63;
+extern bool enable_msr;
+extern bool enable_syscall;
+extern bool enable_cmpxchg8b;
+
+bool CPU_RDMSR();
+bool CPU_SYSENTER();
+bool CPU_SYSEXIT();
+bool CPU_WRMSR();
+void CPU_CMPXCHG8B(PhysPt eaa);
 
 #define CPU_OMIT_8086
 #define CPU_CORE CPU_ARCHTYPE_386
@@ -74,6 +84,34 @@ static INLINE uint8_t LockPrefixRead(PhysPt address) {
 		continue;											\
 	}
 
+#if C_FPU
+/* MMX and SSE run the code of the normal core (core_normal/prefix_0f_mmx.h, included in
+ * core_full/load.h). These are the names it uses, the ModR/M byte is already decoded there. */
+#define SUPPORT_SSE_ONLY
+#include "core_normal/support.h"
+#include "modrm.h"
+
+#undef GetRM
+#define GetRM			const uint8_t rm=(uint8_t)inst.rm
+#define GetEAa			const PhysPt eaa=inst.rm_eaa; (void)eaa
+#define LoadMq(off) (Core_SegLimitCheck(inst.rm_seg,off,8u),mem_readq_inline(off))
+#define SaveMq(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,8u,true),mem_writeq_inline(off,(uint64_t)(val)))
+#define SSE_LoadMq		LoadMq
+#define SSE_SaveMq		SaveMq
+#define CASE_0F_MMX(x)	case x:
+#define RUNEXCEPTION()	RunException()
+#define illegal_opcode	illegalopcode
+#define last_prefix		inst.opt_prefix
+#define MEDIA_ADDRESS		PhysPt
+#define MEDIA_OPCODE3()	inst.opcode3
+#define MEDIA_IMMEDIATE()	Fetchb()
+#define MEDIA_SIZE()		((inst.entry & 0x200u) ? 4u : 2u)
+#define BaseDS			((inst.prefix & PREFIX_SEG) ? inst.seg.base : SegBase(ds))
+#define TEST_PREFIX_ADDR	(inst.prefix & PREFIX_ADDR)
+
+static const uint32_t AddrMaskTable[2]={0x0000ffffu,0xffffffffu};
+#endif
+
 Bits CPU_Core_Normal_Trap_Run(void);
 
 Bits CPU_Core_Full_Run(void) {
@@ -114,6 +152,7 @@ Bits CPU_Core_Full_Run(void) {
 		LoadIP();
 		inst.entry=cpu.code.big*(Bitu)0x200u;
 		inst.prefix=cpu.code.big;
+		inst.opt_prefix=MP_NONE;
 		inst.rm_seg=CORE_EA_NONE;
 restartopcode:
 		inst.entry=(inst.entry & 0xffffff00u) | Fetchb();
@@ -133,17 +172,16 @@ restartopcode:
 			#include "core_full/op.h"
 			#include "core_full/save.h"
 		}
-		catch (const GuestPageFaultException &pf) {
-			(void)pf;
-			reg_flags = old_flags;
-			lflags = old_lflags;
+		/* One handler for both kinds: with two of them the Visual Studio 2026 compiler crashes here */
+		catch (const CoreAccessFault &f) {
 			reg_esp = old_esp;
-			reg_eip = old_eip;
-			throw;
-		}
-		catch (const CoreSegLimitFault &f) {
+			if (f.vector == 0) { /* guest page fault */
+				reg_flags = old_flags;
+				lflags = old_lflags;
+				reg_eip = old_eip;
+				throw;
+			}
 			/* segment limit violation of a memory operand or the stack, EIP is still at the instruction */
-			reg_esp = old_esp;
 			FillFlags();
 			CPU_Exception(f.vector,0);
 			continue;

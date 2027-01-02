@@ -20,6 +20,7 @@
 #include "control.h"
 #include "dosbox.h"
 #include "mem.h"
+#include "paging.h"
 #include "cpu.h"
 #include "bios.h"
 #include "regs.h"
@@ -29,6 +30,8 @@
 #include "callback.h"
 #include "inout.h"
 #include "pic.h"
+#include "apic.h"
+#include "ahci.h"
 #include "hardware.h"
 #include "pci_bus.h"
 #include "joystick.h"
@@ -57,6 +60,8 @@ extern bool PS1AudioCard;
 #include <sys/stat.h>
 #include "version_string.h"
 #include "floppy.h"
+#include "weitek.h"
+#include "hpet.h"
 
 #define DOSBOX_INCLUDE
 #include "iglib.h"
@@ -116,8 +121,48 @@ unsigned int ACPI_IO_BASE = 0x820;
 unsigned int ACPI_PM1A_EVT_BLK = 0x820;
 unsigned int ACPI_PM1A_CNT_BLK = 0x824;
 unsigned int ACPI_PM_TMR_BLK = 0x830;
+unsigned int ACPI_GPE0_BLK = 0x82C;
+static constexpr unsigned int ACPI_GPE0_BLK_LEN = 4; /* half status, half enable */
+/* reset register, ACPI 2.0 or later */
+static unsigned int ACPI_RESET_REG = 0x834;
+static constexpr unsigned char ACPI_RESET_VALUE = 0x01;
 /* debug region 0x840-0x84F */
 unsigned int ACPI_DEBUG_IO = 0x840;
+
+static constexpr unsigned int ACPI_IO_BASE_DEFAULT = 0x820;
+
+/* all ACPI ports, 48 of them */
+static void ACPI_SetIOBase(const unsigned int base) {
+	ACPI_IO_BASE = base;
+	ACPI_PM1A_EVT_BLK = base;
+	ACPI_PM1A_CNT_BLK = base + 0x04;
+	ACPI_SMI_CMD = base + 0x08;
+	ACPI_GPE0_BLK = base + 0x0C;
+	ACPI_PM_TMR_BLK = base + 0x10;
+	ACPI_RESET_REG = base + 0x14;
+	/* base + 0x18: INT10_EmuCallRead() */
+	ACPI_DEBUG_IO = base + 0x20;
+}
+
+/* "acpi iobase" */
+static void ACPI_ChooseIOBase(const unsigned int base) {
+	bool PCI_UsesIO(const uint32_t first,const uint32_t last);
+
+	ACPI_SetIOBase(ACPI_IO_BASE_DEFAULT);
+	if (base == 0) return;
+	/* bits 8 and 9: ISA cards decode 10 bits of the address, 100h to 3FFh are theirs. CF8h: the PCI configuration ports */
+	if (base < 0x800 || base > 0xFFC0 || (base & 0x31Fu) != 0 || (base + 0x2Fu >= 0xCF8 && base <= 0xCFF))
+		LOG_MSG("ACPI: \"acpi iobase\" cannot be %xh, using %xh. It has to be a multiple of 20h from 800h on, with 0, 4, 8 or C as the third digit from the right",
+			base,ACPI_IO_BASE_DEFAULT);
+	else if (pcibus_enable && PCI_UsesIO(base,base + 0x2Fu))
+		LOG_MSG("ACPI: \"acpi iobase\" %xh is in use by a PCI device, using %xh",base,ACPI_IO_BASE_DEFAULT);
+	else
+		ACPI_SetIOBase(base);
+}
+
+/* "acpi rsd ptr location": 1KB at the top of conventional memory, the Extended BIOS Data Area. 0 if there is none. */
+static bool ACPI_WantEBDA = false;
+static PhysPt BIOS_EBDA_base = 0;
 
 std::string ibm_rom_basic;
 size_t ibm_rom_basic_size = 0;
@@ -180,7 +225,7 @@ unsigned long APM_log_cpu_idle = 0;
 
 unsigned long APM_WakeupKeys = 0;
 
-/* APM events (eventually ACPI as well) */
+/* APM events (for ACPI see ACPI_PowerButtonEvent) */
 unsigned long PowerButtonClicks = 0;
 bool APM_ResumeNotificationFromSuspend = false;
 bool APM_ResumeNotificationFromStandby = false;
@@ -205,16 +250,28 @@ pic_tickindex_t ACPI_PMTIMER_BASE_TIME = 0;
 uint32_t ACPI_PMTIMER_BASE_COUNT = 0;
 uint32_t ACPI_PMTIMER_MASK = 0xFFFFFFu; /* 24-bit mode */
 
+static uint32_t ACPI_PMTIMER_At(const pic_tickindex_t when) {
+	const pic_tickindex_t pt = when - ACPI_PMTIMER_BASE_TIME;
+	/* through 64 bits: the count passes 32 bits after 20 minutes */
+	const uint64_t ct = (uint64_t)((pt * ACPI_PMTIMER_CLOCK_RATE) / 1000.0);
+	return (uint32_t)ct & ACPI_PMTIMER_MASK; /* the upper 8 bits of a 24-bit timer read 0 */
+}
+
 uint32_t ACPI_PMTIMER(void) {
-	pic_tickindex_t pt = PIC_FullIndex() - ACPI_PMTIMER_BASE_TIME;
-	uint32_t ct = (uint32_t)((pt * ACPI_PMTIMER_CLOCK_RATE) / 1000.0);
-	return ct;
+	return ACPI_PMTIMER_At(PIC_FullIndex());
 }
 
 void ACPI_PMTIMER_Event(Bitu /*val*/);
-void ACPI_PMTIMER_ScheduleNext(void) {
-	const uint32_t now_ct = ACPI_PMTIMER() & ACPI_PMTIMER_MASK;
-	const uint32_t next_delay_ct = (ACPI_PMTIMER_MASK + 1u) - now_ct;
+void ACPI_PMTIMER_ScheduleNext(bool from_event=false) {
+	/* TMR_STS is set each time the top bit changes, in either direction, not only when the timer wraps */
+	const uint32_t half = (ACPI_PMTIMER_MASK >> 1u) + 1u;
+	/* In an event this is the time that the event was meant for, PIC_AddEvent() counts from there as well. With the time now,
+	 * the next event was early if this one was late. Windows took an interrupt before the change of the upper bit for a
+	 * whole turn of the timer and its performance counter went 4.7 seconds ahead. */
+	const uint32_t now_ct = ACPI_PMTIMER_At(PIC_GetCurrentEventTime());
+	uint32_t next_delay_ct = half - (now_ct & (half - 1u)) + 1u/*not before the change*/;
+	/* the event may come a little early: do not signal the same change again */
+	if (from_event && next_delay_ct < (half / 2u)) next_delay_ct += half;
 	const pic_tickindex_t delay = (1000.0 * next_delay_ct) / (pic_tickindex_t)ACPI_PMTIMER_CLOCK_RATE;
 
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI PM TIMER SCHEDULE: now=0x%x next=0x%x delay=%.3f",now_ct,next_delay_ct,(double)delay);
@@ -253,7 +310,37 @@ static bool apm_realmode_connected = false;
 /* default bios type/version/date strings */
 const char*       bios_type_string = "IBM COMPATIBLE BIOS for DOSBox-X";
 const char* const bios_version_string = "DOSBox-X BIOS v1.0";
-const char* const bios_date_string = "01/01/92";
+const char* const bios_date_string_default = "01/01/92";
+/* Windows 2000/XP setup chooses ACPI only if the BIOS is from 01/01/1999 or later (ACPIBiosDate in TXTSETUP.SIF) */
+const char* const bios_date_string_acpi = "12/31/99";
+const char*       bios_date_string = bios_date_string_default;
+static char       bios_date_string_user[9] = "";
+
+/* "bios date" in dosbox.conf: MM/DD/YY, or "auto". Returns NULL for auto and for anything that is not a date. */
+static const char *BIOS_GetUserDate(const std::string &s) {
+	if (s.empty() || s == "auto") return NULL;
+
+	bool ok = s.length() == 8;
+	for (size_t i = 0; ok && i < 8; i++)
+		ok = (i == 2 || i == 5) ? (s[i] == '/') : (s[i] >= '0' && s[i] <= '9');
+	if (ok) {
+		const int month = atoi(s.substr(0,2).c_str());
+		const int day = atoi(s.substr(3,2).c_str());
+		ok = month >= 1 && month <= 12 && day >= 1 && day <= 31;
+	}
+	if (!ok) {
+		LOG_MSG("BIOS: '%s' is not a valid BIOS date (MM/DD/YY), using auto",s.c_str());
+		return NULL;
+	}
+
+	memcpy(bios_date_string_user,s.c_str(),9);
+	return bios_date_string_user;
+}
+
+/* system BIOS date at F000:FFF5 */
+static void BIOS_WriteDate(void) {
+	for (size_t i = 0; i < strlen(bios_date_string); i++) phys_writeb((PhysPt)(0xffff5u+i),(uint8_t)bios_date_string[i]);
+}
 
 bool                        APM_inactivity_timer = true;
 
@@ -264,16 +351,35 @@ Bitu                        rombios_minimum_size = 0x10000;
 
 static bool ACPI_SCI_EN = false;
 static bool ACPI_BM_RLD = false;
+static bool ACPI_SCI_Asserted = false; /* the SCI holds the IRQ line */
+static unsigned char ACPI_SLP_TYP = 0;
+
+/* SLP_TYPx values of the sleep states, the \_Sx objects in the DSDT give them to the guest */
+static constexpr unsigned char ACPI_SLP_TYP_S0 = 0;
+static constexpr unsigned char ACPI_SLP_TYP_S1 = 1;
+static constexpr unsigned char ACPI_SLP_TYP_S5 = 5;
+
+static bool ACPI_Sleeping = false; /* in S1, until a wake event */
 
 static IO_Callout_t acpi_iocallout = IO_Callout_t_none;
+static IO_Callout_t acpi_debug_iocallout = IO_Callout_t_none;
 
 static unsigned int ACPI_PM1_Enable = 0;
 static unsigned int ACPI_PM1_Status = 0;
+static unsigned int ACPI_GPE0_Enable = 0;
+static unsigned int ACPI_GPE0_Status = 0;
 static constexpr unsigned int ACPI_PM1_Enable_TMR_EN = (1u << 0u);
 static constexpr unsigned int ACPI_PM1_Enable_GBL_EN = (1u << 5u);
 static constexpr unsigned int ACPI_PM1_Enable_PWRBTN_EN = (1u << 8u);
 static constexpr unsigned int ACPI_PM1_Enable_SLPBTN_EN = (1u << 9u);
 static constexpr unsigned int ACPI_PM1_Enable_RTC_EN = (1u << 10u);
+static constexpr unsigned int ACPI_PM1_Status_WAK_STS = (1u << 15u); /* no enable bit, not an SCI */
+static constexpr unsigned int ACPI_PM1_Events = ACPI_PM1_Enable_TMR_EN | ACPI_PM1_Enable_GBL_EN | ACPI_PM1_Enable_PWRBTN_EN |
+	ACPI_PM1_Enable_SLPBTN_EN | ACPI_PM1_Enable_RTC_EN;
+
+/* bits of general purpose event block 0: the devices that wake the machine, see _PRW and \_GPE in the DSDT */
+static constexpr unsigned char ACPI_GPE_KEYBOARD = 3;
+static constexpr unsigned char ACPI_GPE_MOUSE = 4;
 
 unsigned int ACPI_buffer_global_lock = 0;
 
@@ -293,13 +399,25 @@ bool ACPI_GuestEnabled(void) {
 	return ACPI_SCI_EN;
 }
 
+/* The SCI is a level triggered interrupt: asserted as long as an enabled event has its status bit set */
 static void ACPI_SCI_Check(void) {
-	if (ACPI_SCI_EN) {
-		if (ACPI_PM1_Status & ACPI_PM1_Enable) {
-			LOG(LOG_MISC,LOG_DEBUG)("ACPI SCI interrupt");
-			PIC_ActivateIRQ(ACPI_IRQ);
-		}
+	if (ACPI_SCI_EN && ((ACPI_PM1_Status & ACPI_PM1_Enable & ACPI_PM1_Events) || (ACPI_GPE0_Status & ACPI_GPE0_Enable))) {
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI SCI interrupt");
+		ACPI_SCI_Asserted = true;
+		PIC_SetIRQLine(ACPI_IRQ,PIC_LINE_ACPI_SCI,true);
 	}
+	else if (ACPI_SCI_Asserted) {
+		ACPI_SCI_Asserted = false;
+		PIC_SetIRQLine(ACPI_IRQ,PIC_LINE_ACPI_SCI,false);
+	}
+}
+
+/* End of S1: the guest waits for WAK_STS */
+static void ACPI_Wake(const char *what) {
+	LOG_MSG("ACPI: the guest wakes up (%s)",what);
+	ACPI_Sleeping = false;
+	ACPI_PM1_Status |= ACPI_PM1_Status_WAK_STS;
+	ACPI_SCI_Check();
 }
 
 void ACPI_PowerButtonEvent(void) {
@@ -308,7 +426,24 @@ void ACPI_PowerButtonEvent(void) {
 			ACPI_PM1_Status |= ACPI_PM1_Enable_PWRBTN_EN;
 			ACPI_SCI_Check();
 		}
+		if (ACPI_Sleeping) ACPI_Wake("power button"); /* also without PWRBTN_EN */
 	}
+}
+
+/* A key or mouse button was pressed. It wakes the guest from S1 if the guest enabled the event of the device. */
+static void ACPI_WakeByDevice(const unsigned char gpe,const char *what) {
+	if (ACPI_Sleeping && (ACPI_GPE0_Enable & (1u << gpe))) {
+		ACPI_GPE0_Status |= 1u << gpe;
+		ACPI_Wake(what);
+	}
+}
+
+void ACPI_KeyboardWakeEvent(void) {
+	ACPI_WakeByDevice(ACPI_GPE_KEYBOARD,"keyboard");
+}
+
+void ACPI_MouseWakeEvent(void) {
+	ACPI_WakeByDevice(ACPI_GPE_MOUSE,"mouse");
 }
 
 void ACPI_PMTIMER_Event(Bitu /*val*/) {
@@ -317,16 +452,17 @@ void ACPI_PMTIMER_Event(Bitu /*val*/) {
 		ACPI_SCI_Check();
 	}
 
-	ACPI_PMTIMER_ScheduleNext();
+	ACPI_PMTIMER_ScheduleNext(true);
 }
 
 /* you can't very well write strings with this, but you could write codes */
 static void acpi_cb_port_debug_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI debug: 0x%x\n",(unsigned int)val);
+	LOG(LOG_MISC,LOG_DEBUG)("ACPI debug: 0x%x",(unsigned int)val);
 }
 
 static void acpi_cb_port_smi_cmd_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 	/* 8-bit SMI_CMD port */
+	val &= 0xFFu;
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI SMI_CMD %x",(unsigned int)val);
 
 	if (val == ACPI_ENABLE_CMD) {
@@ -342,85 +478,174 @@ static void acpi_cb_port_smi_cmd_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 			LOG(LOG_MISC,LOG_DEBUG)("Guest disabled ACPI");
 			ACPI_PMTIMER_CHECK();
 			ACPI_SCI_EN = false;
+			ACPI_SCI_Check();
 		}
 	}
 }
 
-static Bitu acpi_cb_port_cnt_blk_r(Bitu port,Bitu /*iolen*/) {
-	/* 16-bit register (PM1_CNT_LEN == 2) */
+void CPU_PowerOff_By_IO();
+void On_Software_CPU_Reset_By_IO();
+
+/* The guest wrote SLP_EN */
+static void ACPI_EnterSleepState(void) {
+	if (ACPI_SLP_TYP == ACPI_SLP_TYP_S5) {
+		LOG_MSG("ACPI: guest powered off (S5)");
+		CPU_PowerOff_By_IO();
+	}
+	else if (ACPI_SLP_TYP == ACPI_SLP_TYP_S1) {
+		/* The CPU of a real machine stops here and goes on with the next instruction after the wake event. The
+		 * guest cannot rely on where exactly it stops, it reads the status register until WAK_STS is set: the
+		 * CPU goes on here, and those reads leave the host idle (acpi_cb_port_pm1_r). */
+		ACPI_Sleeping = true;
+		LOG_MSG("ACPI: the guest is in standby (S1), the power button wakes it, or a key or mouse button if the guest allows it");
+		/* an event that came before is still pending */
+		if ((ACPI_PM1_Status & ACPI_PM1_Enable & ACPI_PM1_Enable_PWRBTN_EN) || (ACPI_GPE0_Status & ACPI_GPE0_Enable)) ACPI_Wake("pending event");
+	}
+	else {
+		/* the DSDT has no other sleep state */
+		LOG(LOG_MISC,LOG_WARN)("ACPI: guest asked for an unknown sleep state, SLP_TYP=%u",(unsigned int)ACPI_SLP_TYP);
+	}
+}
+
+/* PM1a event block (status, enable) and control block: three 16-bit registers in a row, that the guest may
+ * access as bytes or words. A dword access to the event block gets the status and enable register. */
+static uint8_t acpi_pm1_read8(const unsigned int ofs) {
+	switch (ofs) {
+		case 0: return (uint8_t)(ACPI_PM1_Status & 0xFFu);
+		case 1: return (uint8_t)(ACPI_PM1_Status >> 8u);
+		case 2: return (uint8_t)(ACPI_PM1_Enable & 0xFFu);
+		case 3: return (uint8_t)(ACPI_PM1_Enable >> 8u);
+		case 4: return (ACPI_SCI_EN ? 0x01u : 0x00u) | (ACPI_BM_RLD ? 0x02u : 0x00u); /* GBL_RLS is write only */
+		case 5: return (uint8_t)(ACPI_SLP_TYP << 2u); /* SLP_EN is write only */
+		default: return 0;
+	}
+}
+
+static Bitu acpi_cb_port_pm1_r(Bitu port,Bitu iolen) {
 	Bitu ret = 0;
-	if (ACPI_SCI_EN) ret |= (1u << 0u);
-	if (ACPI_BM_RLD) ret |= (1u << 1u);
-	/* GBL_RLS is write only */
-	/* TODO: bits 3-8 are "reserved by the ACPI driver"? So are they writeable then? */
-	/* TODO: SLP_TYPx */
-	/* SLP_EN is write-only */
+	for (unsigned int i=0;i < iolen;i++)
+		ret |= (Bitu)acpi_pm1_read8((unsigned int)(port - ACPI_PM1A_EVT_BLK) + i) << (i * 8u);
 
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_CNT_BLK read port %x ret %x",(unsigned int)port,(unsigned int)ret);
+	if (ACPI_Sleeping) {
+		/* waiting for WAK_STS: nothing to do until the next millisecond, like HLT */
+		if (CPU_Cycles > 0) {
+			CPU_IODelayRemoved += CPU_Cycles;
+			CPU_Cycles = 0;
+		}
+		return ret;
+	}
+
+	LOG(LOG_MISC,LOG_DEBUG)("ACPI PM1 read port %x ret %x iolen %x",(unsigned int)port,(unsigned int)ret,(unsigned int)iolen);
 	return ret;
 }
 
-static void acpi_cb_port_cnt_blk_w(Bitu port,Bitu val,Bitu iolen) {
-	/* 16-bit register (PM1_CNT_LEN == 2) */
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_CNT_BLK write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
+static void acpi_cb_port_pm1_w(Bitu port,Bitu val,Bitu iolen) {
+	bool sleep = false;
 
-	/* BIOS controls SCI_EN and therefore guest cannot change it */
-	ACPI_BM_RLD = !!(val & (1u << 1u));
-	/* GLB_RLS is write only and triggers an SMI interrupt to pass execution to the BIOS, usually to indicate a release of the global lock and set of pending bit */
-	if (val & (1u << 2u)/*GBL_RLS*/) ACPI_OnGuestGlobalRelease();
-	/* TODO: bits 3-8 are "reserved by the ACPI driver"? So are they writeable then? */
-	/* TODO: SLP_TYPx */
-	/* SLP_EN is write-only */
+	LOG(LOG_MISC,LOG_DEBUG)("ACPI PM1 write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
+
+	for (unsigned int i=0;i < iolen;i++) {
+		const unsigned int b = (unsigned int)(val >> (i * 8u)) & 0xFFu;
+
+		switch ((unsigned int)(port - ACPI_PM1A_EVT_BLK) + i) {
+			case 0: /* status: write 1 to clear */
+				ACPI_PM1_Status &= ~b;
+				break;
+			case 1:
+				ACPI_PM1_Status &= ~(b << 8u);
+				break;
+			case 2: /* enable */
+				ACPI_PM1_Enable = (ACPI_PM1_Enable & 0xFF00u) | b;
+				break;
+			case 3:
+				ACPI_PM1_Enable = (ACPI_PM1_Enable & 0x00FFu) | (b << 8u);
+				break;
+			case 4: /* control. BIOS controls SCI_EN and therefore guest cannot change it */
+				ACPI_BM_RLD = !!(b & 0x02u);
+				/* GLB_RLS is write only and triggers an SMI interrupt to pass execution to the BIOS, usually to indicate a release of the global lock and set of pending bit */
+				if (b & 0x04u) ACPI_OnGuestGlobalRelease();
+				break;
+			case 5: /* SLP_TYPx [12:10], SLP_EN [13] */
+				ACPI_SLP_TYP = (b >> 2u) & 7u;
+				if (b & 0x20u) sleep = true;
+				break;
+			default:
+				break;
+		}
+	}
+
+	ACPI_SCI_Check();
+	if (sleep) ACPI_EnterSleepState(); /* last, it may not return */
 }
 
-static Bitu acpi_cb_port_evtst_blk_r(Bitu port,Bitu /*iolen*/) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	Bitu ret = ACPI_PM1_Status;
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(status) read port %x ret %x",(unsigned int)port,(unsigned int)ret);
-	return ret;
+/* General purpose event block 0: status and enable register, for the keyboard and mouse as wake-up devices. The block
+ * must exist in any case: the ACPI specification allows a machine without one, but ACPI.SYS of Windows 98 then
+ * allocates 0 bytes for its event table and crashes in the VMM (exception 0E at 0028:C0014F0A). */
+static Bitu acpi_cb_port_gpe0_r(Bitu port,Bitu iolen) {
+	const Bitu block = ((Bitu)ACPI_GPE0_Enable << (ACPI_GPE0_BLK_LEN * 4u)) | ACPI_GPE0_Status;
+	const Bitu ret = block >> ((port - ACPI_GPE0_BLK) * 8u);
+
+	return iolen >= 4 ? ret : (ret & (((Bitu)1u << (iolen * 8u)) - 1u));
 }
 
-static void acpi_cb_port_evtst_blk_w(Bitu port,Bitu val,Bitu iolen) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(status) write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
-	ACPI_PM1_Status &= (~val);
+static void acpi_cb_port_gpe0_w(Bitu port,Bitu val,Bitu iolen) {
+	for (unsigned int i=0;i < iolen;i++) {
+		const unsigned int ofs = (unsigned int)(port - ACPI_GPE0_BLK) + i;
+		const unsigned int b = (unsigned int)(val >> (i * 8u)) & 0xFFu;
+
+		if (ofs >= (ACPI_GPE0_BLK_LEN / 2u)) {
+			const unsigned int sh = (ofs - (ACPI_GPE0_BLK_LEN / 2u)) * 8u;
+			ACPI_GPE0_Enable = (ACPI_GPE0_Enable & ~(0xFFu << sh)) | (b << sh);
+		}
+		else { /* status: write 1 to clear */
+			ACPI_GPE0_Status &= ~(b << (ofs * 8u));
+		}
+	}
+
 	ACPI_SCI_Check();
 }
 
-static Bitu acpi_cb_port_evten_blk_r(Bitu port,Bitu /*iolen*/) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	Bitu ret = ACPI_PM1_Enable;
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(enable) read port %x ret %x",(unsigned int)port,(unsigned int)ret);
-	return ret;
+static Bitu acpi_cb_port_tmr_r(Bitu /*port*/,Bitu /*iolen*/) {
+	/* 24 or 32-bit TMR_VAL (depends on the mask value and whether our ACPI structures tell the OS it's 32-bit wide).
+	 * Not logged, guests read this all the time. */
+	return (Bitu)ACPI_PMTIMER();
 }
 
-static Bitu acpi_cb_port_tmr_r(Bitu port,Bitu /*iolen*/) {
-	/* 24 or 32-bit TMR_VAL (depends on the mask value and whether our ACPI structures tell the OS it's 32-bit wide) */
-	Bitu ret = (Bitu)ACPI_PMTIMER();
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM_TMR read port %x ret %x",(unsigned int)port,(unsigned int)ret);
-	return ret;
+/* Reset register, for the guests that use it instead of the keyboard controller */
+static void acpi_cb_port_reset_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
+	if ((val & 0xFFu) == ACPI_RESET_VALUE) {
+		LOG_MSG("ACPI: reset register, the guest restarts");
+		On_Software_CPU_Reset_By_IO(); /* last, it may not return */
+	}
 }
 
-static void acpi_cb_port_evten_blk_w(Bitu port,Bitu val,Bitu iolen) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(enable) write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
-	ACPI_PM1_Enable = val;
-	ACPI_SCI_Check();
+/* PM1 registers: any width that does not cross a dword */
+static bool acpi_is_pm1(const Bitu port,const Bitu iolen) {
+	return port >= ACPI_PM1A_EVT_BLK && port < (ACPI_PM1A_CNT_BLK+2) && ((port & 3u) + iolen) <= 4u;
 }
+
+static bool acpi_is_gpe0(const Bitu port,const Bitu iolen) {
+	return port >= ACPI_GPE0_BLK && (port + iolen) <= (ACPI_GPE0_BLK + ACPI_GPE0_BLK_LEN);
+}
+
+/* INT 10h for guests that emulate the BIOS (int10_memory.cpp) */
+Bitu INT10_EmuCallRead(Bitu port,Bitu iolen);
+void INT10_EmuCallWrite(Bitu port,Bitu val,Bitu iolen);
+void INT10_SetupEmulatedCall(void);
 
 static IO_ReadHandler* acpi_cb_port_r(IO_CalloutObject &co,Bitu port,Bitu iolen) {
 	(void)co;
 	(void)iolen;
 
-	if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+0) && iolen >= 2)
-		return acpi_cb_port_evtst_blk_r;
-	else if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+2) && iolen >= 2)
-		return acpi_cb_port_evten_blk_r;
-	else if ((port & (~1u)) == ACPI_PM1A_CNT_BLK && iolen >= 2)
-		return acpi_cb_port_cnt_blk_r;
+	if (acpi_is_pm1(port,iolen))
+		return acpi_cb_port_pm1_r;
+	else if (acpi_is_gpe0(port,iolen))
+		return acpi_cb_port_gpe0_r;
 	/* The ACPI specification says nothing about reading SMI_CMD so assume that means write only */
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK && iolen >= 4)
 		return acpi_cb_port_tmr_r;
+	else if (port == (ACPI_IO_BASE+0x18u) && iolen <= 2)
+		return INT10_EmuCallRead;
 
 	return NULL;
 }
@@ -429,21 +654,30 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 	(void)co;
 	(void)iolen;
 
-	if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+0) && iolen >= 2)
-		return acpi_cb_port_evtst_blk_w;
-	else if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+2) && iolen >= 2)
-		return acpi_cb_port_evten_blk_w;
-	else if ((port & (~1u)) == ACPI_PM1A_CNT_BLK && iolen >= 2)
-		return acpi_cb_port_cnt_blk_w;
+	if (acpi_is_pm1(port,iolen))
+		return acpi_cb_port_pm1_w;
+	else if (acpi_is_gpe0(port,iolen))
+		return acpi_cb_port_gpe0_w;
 	else if ((port & (~3u)) == ACPI_SMI_CMD)
 		return acpi_cb_port_smi_cmd_w;
-	else if (port == ACPI_DEBUG_IO && iolen >= 4)
-		return acpi_cb_port_debug_w;
+	else if (port == ACPI_RESET_REG && ACPI_version >= 0x200)
+		return acpi_cb_port_reset_w;
+	else if (port == (ACPI_IO_BASE+0x18u) && iolen <= 2)
+		return INT10_EmuCallWrite;
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK) {
 		LOG(LOG_MISC,LOG_DEBUG)("write ACPI_PM_TMR_BLK port=0x%x iolen=%u",(unsigned int)port,(unsigned int)iolen);
 	}
 
 	return NULL;
+}
+
+/* the debug ports have a callout of their own: with the other registers they are 48 ports, not a power of 2 */
+static IO_ReadHandler* acpi_debug_cb_port_r(IO_CalloutObject &/*co*/,Bitu /*port*/,Bitu /*iolen*/) {
+	return NULL;
+}
+
+static IO_WriteHandler* acpi_debug_cb_port_w(IO_CalloutObject &/*co*/,Bitu port,Bitu iolen) {
+	return (port == ACPI_DEBUG_IO && iolen >= 4) ? acpi_cb_port_debug_w : NULL;
 }
 
 bool MEM_map_ROM_physmem(Bitu start,Bitu end);
@@ -512,19 +746,6 @@ static Bitu APM_SuspendedLoopFunc(void) {
         }
 
         return CBRET_NONE;
-}
-
-bool PowerManagementEnabledButton() {
-	if (IS_PC98_ARCH) /* power management not yet known or implemented */
-		return false;
-
-	if (ACPI_GuestEnabled())
-		ACPI_PowerButtonEvent();
-
-	if (apm_realmode_connected) /* guest has connected to the APM BIOS */
-		return true;
-
-	return false;
 }
 
 void APM_BeginSuspendedMode(void) {
@@ -1961,11 +2182,60 @@ void ISA_PNP_FreeAllDevs() {
 }
 
 void ISA_PNP_devreg(ISAPnPDevice *x) {
-    if (ISA_PNP_devnext < MAX_ISA_PNP_DEVICES) {
+    Bitu i = 0;
+
+    while (i < MAX_ISA_PNP_DEVICES && ISA_PNP_devs[i] != NULL) i++; /* the place of a card that was taken out, or the next */
+    if (i < MAX_ISA_PNP_DEVICES) {
         if (ISA_PNP_WPORT_BIOS == 0 && ISAPNPPORT) ISA_PNP_WPORT_BIOS = ISA_PNP_WPORT;
-        ISA_PNP_devs[ISA_PNP_devnext++] = x;
-        x->CSN = ISA_PNP_devnext;
+        ISA_PNP_devs[i] = x;
+        x->CSN = i + 1;
+        if (ISA_PNP_devnext <= i) ISA_PNP_devnext = i + 1;
     }
+}
+
+void ISA_PNP_devunreg(ISAPnPDevice *x) {
+    if (x == NULL) return;
+    if (ISA_PNP_selected == x) ISA_PNP_selected = NULL;
+    for (Bitu i=0;i < MAX_ISA_PNP_DEVICES;i++) {
+        if (ISA_PNP_devs[i] == x) {
+            ISA_PNP_devs[i] = NULL;
+            delete x;
+            return;
+        }
+    }
+}
+
+/* The BIOS reports the read port and number of CSNs it assigned at POST through PnP BIOS function 40h.
+ * If the guest OS changed either one and then rebooted, put them back so that the report is correct. */
+static void ISA_PNP_POST_Assign(void) {
+    if (ISA_PNP_WPORT_BIOS != 0) ISA_PNP_WPORT = ISA_PNP_WPORT_BIOS;
+
+    ISA_PNP_selected = NULL;
+    ISA_PNP_KEYMATCH = 0;
+    ISA_PNP_CUR_ADDR = 0;
+    ISA_PNP_CUR_STATE = ISA_PNP_WAIT_FOR_KEY;
+    for (Bitu i=0;i < ISA_PNP_devnext;i++) {
+        if (ISA_PNP_devs[i] != NULL) ISA_PNP_devs[i]->CSN = (unsigned char)(i + 1);
+    }
+}
+
+/* Trace of the ISA PnP configuration sequence, visible with misc=debug in the [log] section */
+static unsigned int ISA_PNP_res_read = 0; /* bytes of resource data read since the last wake or control command */
+
+static void ISA_PNP_trace(const char *what,const unsigned int val) {
+    char card[40] = "no card";
+
+    if (ISA_PNP_selected != NULL) {
+        const unsigned char *id = ISA_PNP_selected->ident;
+        snprintf(card,sizeof(card),"card %02x%02x%02x%02x CSN=%u",id[0],id[1],id[2],id[3],(unsigned int)ISA_PNP_selected->CSN);
+    }
+
+    if (ISA_PNP_res_read != 0) {
+        LOG(LOG_MISC,LOG_DEBUG)("ISA PnP: guest read %u bytes of resource data",ISA_PNP_res_read);
+        ISA_PNP_res_read = 0;
+    }
+
+    LOG(LOG_MISC,LOG_DEBUG)("ISA PnP: %s %02x (%s)",what,val,card);
 }
 
 static Bitu isapnp_read_port(Bitu port,Bitu /*iolen*/) {
@@ -1993,6 +2263,7 @@ static Bitu isapnp_read_port(Bitu port,Bitu /*iolen*/) {
                break;
         case 0x04:  /* read resource data */
                if (ISA_PNP_selected) {
+                   ISA_PNP_res_read++;
                    if (ISA_PNP_selected->resource_ident < 9)
                        ret = ISA_PNP_selected->ident[ISA_PNP_selected->resource_ident++];              
                    else {
@@ -2060,10 +2331,16 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
         switch (ISA_PNP_CUR_ADDR) {
             case 0x00: {    /* RD_DATA */
                 unsigned int np = ((val & 0xFF) << 2) | 3;
-                if (np != ISA_PNP_WPORT) {
+                ISA_PNP_trace("set read port",(unsigned int)val);
+                /* The specification only allows this in the isolation state. Cards ignore it otherwise. */
+                if (ISA_PNP_CUR_STATE != ISA_PNP_ISOLATE || ISA_PNP_selected == NULL) {
+                    if (np != ISA_PNP_WPORT)
+                        LOG(LOG_MISC,LOG_DEBUG)("ISA PnP: read port change to 0x%03X ignored, no card in isolation state",np);
+                }
+                else if (np != ISA_PNP_WPORT) {
                     if (ISAPNP_PNP_READ_PORT != NULL) {
-                        ISAPNP_PNP_READ_PORT = NULL;
                         delete ISAPNP_PNP_READ_PORT;
+                        ISAPNP_PNP_READ_PORT = NULL;
                     }
 
                     if (np >= 0x200 && np <= 0x3FF) { /* allowable port I/O range according to spec */
@@ -2087,6 +2364,7 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
                 }
             } break;
             case 0x02:  /* config control */
+                   ISA_PNP_trace("config control",(unsigned int)val);
                    if (val & 4) {
                        /* ALL CARDS RESET CSN to 0 */
                        for (i=0;i < MAX_ISA_PNP_DEVICES;i++) {
@@ -2104,6 +2382,9 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
                            ISA_PNP_devs[i]->resource_data_pos = 0;
                        }
                    }
+                   /* Cards waiting for the key ignore everything until the key is sent and they are woken up again.
+                    * Without this, stray writes to A79h could reconfigure the last card that was selected. */
+                   if (val & 2) ISA_PNP_selected = NULL;
                    break;
             case 0x03: {    /* wake[CSN] */
                 ISA_PNP_selected = NULL;
@@ -2115,13 +2396,18 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
                         ISA_PNP_selected->wakecsn(val);
                     }
                 }
+                ISA_PNP_trace("wake",(unsigned int)val);
                 if (val == 0)
                     ISA_PNP_CUR_STATE = ISA_PNP_ISOLATE;
                 else
                     ISA_PNP_CUR_STATE = ISA_PNP_CONFIG;
                 } break;
             case 0x06:  /* card select number */
-                if (ISA_PNP_selected) ISA_PNP_selected->CSN = val;
+                ISA_PNP_trace("assign CSN",(unsigned int)val);
+                if (ISA_PNP_selected) {
+                    ISA_PNP_selected->CSN = val;
+                    ISA_PNP_CUR_STATE = ISA_PNP_CONFIG; /* isolated card moves to configuration state */
+                }
                 break;
             case 0x07:  /* logical device number */
                 if (ISA_PNP_selected) ISA_PNP_selected->select_logical_device(val);
@@ -2881,7 +3167,8 @@ static bool Tandy_TransferInProgress(void) {
     else if (tandy_dac.port) tandy_dma = tandy_dac.dma;
 
     IO_Write(0x0c,0x00);
-    uint16_t datalen = (IO_ReadB(tandy_dma * 2 + 1)) + (IO_ReadB(tandy_dma * 2 + 1) << 8);
+    uint16_t datalen = (uint16_t)IO_ReadB(tandy_dma * 2 + 1); /* low byte first, in a statement of its own */
+    datalen |= (uint16_t)(IO_ReadB(tandy_dma * 2 + 1) << 8);
     if (datalen==0xffff) return false;  /* no DMA transfer */
     else if ((datalen<0x10) && (real_readb(0x40,0xd4)==0x0f) && (real_readw(0x40,0xd2)==0x1c)) {
         /* stop already requested */
@@ -3097,7 +3384,143 @@ static void InitRtc () {
     // pending interrupts, either! The periodic interrupt does not affect reading
     // the RTC clock. The point of this function and INT 15h code calling this
     // function is to read the clock.
-    WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7du/*clear=SET[7]|DM[2]*/) | 0x03u/*set=24/12[1]|DSE[0]*/);
+    //
+    // Nor the daylight saving bit: INT 1Ah AH=02h returns it in DL, and Windows 98's
+    // IO.SYS adds an hour to the time if it is set.
+    WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7bu/*clear=SET[7]|DM[2]*/) | 0x02u/*set=24/12[1]*/);
+}
+
+/* PCI BIOS function in AL, for INT 1Ah AH=B1h and the protected mode entry point (pci_bus.cpp). The registers are those of
+ * the guest. Returns false if the function failed: the caller sets the carry flag, which is in another place for each. */
+bool PCI_BIOS_Call(void) {
+    bool error = true;
+
+    if (!pcibus_enable) return false;
+
+    LOG(LOG_BIOS,LOG_WARN)("PCI BIOS call %2X",reg_al);
+    switch (reg_al) {
+        case 0x01:  // installation check
+            if (PCI_IsInitialized()) {
+                reg_ah=0x00;
+                reg_al=0x01;    // cfg space mechanism 1 supported
+                reg_bx=0x0210;  // ver 2.10
+                reg_cx=0x0000;  // only one PCI bus
+                reg_edx=0x20494350;
+                /* PCI BIOS 2.0c of Intel: physical address of the entry point. Later versions do not have it. */
+                if (PCI_GetPModeInterface() != 0) reg_edi=(uint32_t)PCI_GetPModeInterface();
+                error=false;
+            } else {
+                error=true;
+            }
+            break;
+        case 0x02: {    // find device
+            if (reg_dx==0xffff) { // what an empty slot has
+                reg_ah=0x83;    // bad vendor ID
+                error=true;
+                break;
+            }
+            Bitu devnr=0u;
+            Bitu count=0x100u;
+            uint32_t devicetag=((unsigned int)reg_cx<<16u)|reg_dx;
+            Bits found=-1;
+            for (Bitu i=0; i<=count; i++) {
+                IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
+                if (IO_ReadD(0xcfc)==devicetag) {
+                    if (devnr==reg_si) {
+                        found=(Bits)i;
+                        break;
+                    } else {
+                        // device found, but not the SIth device
+                        devnr++;
+                    }
+                }
+            }
+            if (found>=0) {
+                reg_ah=0x00;
+                reg_bh=0x00;    // bus 0
+                reg_bl=(uint8_t)(found&0xff);
+                error=false;
+            } else {
+                reg_ah=0x86;    // device not found
+                error=true;
+            }
+            }
+            break;
+        case 0x03: {    // find device by class code
+            Bitu devnr=0;
+            Bitu count=0x100u;
+            uint32_t classtag=reg_ecx&0xffffffu;
+            Bits found=-1;
+            for (Bitu i=0; i<=count; i++) {
+                IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
+                if (IO_ReadD(0xcfc)!=0xffffffffu) {
+                    IO_WriteD(0xcf8,0x80000000u|(i<<8u)|0x08u);
+                    if ((IO_ReadD(0xcfc)>>8u)==classtag) {
+                        if (devnr==reg_si) {
+                            found=(Bits)i;
+                            break;
+                        } else {
+                            // device found, but not the SIth device
+                            devnr++;
+                        }
+                    }
+                }
+            }
+            if (found>=0) {
+                reg_ah=0x00;
+                reg_bh=0x00;    // bus 0
+                reg_bl=(uint8_t)found & 0xffu;
+                error=false;
+            } else {
+                reg_ah=0x86;    // device not found
+                error=true;
+            }
+            }
+            break;
+        case 0x08:  // read configuration byte
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_cl=IO_ReadB(0xcfc+(reg_di&3u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x09:  // read configuration word
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_cx=IO_ReadW(0xcfc+(reg_di&2u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0a:  // read configuration dword
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_ecx=IO_ReadD(0xcfc+(reg_di&3u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0b:  // write configuration byte
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteB(0xcfc+(reg_di&3u),reg_cl);
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0c:  // write configuration word
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteW(0xcfc+(reg_di&2u),reg_cx);
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0d:  // write configuration dword
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteD(0xcfc+((unsigned int)reg_di&3u),reg_ecx);
+            error=false;
+            reg_ah=0x00;
+            break;
+        default:
+            LOG(LOG_BIOS,LOG_ERROR)("PCI BIOS: unknown function %x (%x %x %x)",
+                reg_ax,reg_bx,reg_cx,reg_dx);
+            reg_ah=0x81;    // function not supported
+            error=true;
+            break;
+    }
+    return !error;
 }
 
 static Bitu INT1A_Handler(void) {
@@ -3136,7 +3559,7 @@ static Bitu INT1A_Handler(void) {
             WriteCmosByte(0x04, reg_ch);        // hours
             WriteCmosByte(0x02, reg_cl);        // minutes
             WriteCmosByte(0x00, reg_dh);        // seconds
-            WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7eu) | (reg_dh & 0x01u)); // dst + implicitly allow updates
+            WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7eu) | (reg_dl & 0x01u)); // dst + implicitly allow updates
 	    /* 2023/10/06 - Let interrupts and CPU cycles catch up and the RTC clock a chance to tick. This is needed for
 	     * "Pizza Tycoon" which appears to start by running in a loop reading time from the BIOS and writing
 	     * time to INT 21h in a loop until the second value changes. */
@@ -3183,127 +3606,7 @@ static Bitu INT1A_Handler(void) {
         TandyDAC_Handler(reg_ah);
         break;
     case 0xb1:      /* PCI Bios Calls */
-        if (pcibus_enable) {
-            LOG(LOG_BIOS,LOG_WARN)("INT1A:PCI bios call %2X",reg_al);
-            switch (reg_al) {
-                case 0x01:  // installation check
-                    if (PCI_IsInitialized()) {
-                        reg_ah=0x00;
-                        reg_al=0x01;    // cfg space mechanism 1 supported
-                        reg_bx=0x0210;  // ver 2.10
-                        reg_cx=0x0000;  // only one PCI bus
-                        reg_edx=0x20494350;
-                        reg_edi=PCI_GetPModeInterface();
-                        CALLBACK_SCF(false);
-                    } else {
-                        CALLBACK_SCF(true);
-                    }
-                    break;
-                case 0x02: {    // find device
-                    Bitu devnr=0u;
-                    Bitu count=0x100u;
-                    uint32_t devicetag=((unsigned int)reg_cx<<16u)|reg_dx;
-                    Bits found=-1;
-                    for (Bitu i=0; i<=count; i++) {
-                        IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
-                        if (IO_ReadD(0xcfc)==devicetag) {
-                            if (devnr==reg_si) {
-                                found=(Bits)i;
-                                break;
-                            } else {
-                                // device found, but not the SIth device
-                                devnr++;
-                            }
-                        }
-                    }
-                    if (found>=0) {
-                        reg_ah=0x00;
-                        reg_bh=0x00;    // bus 0
-                        reg_bl=(uint8_t)(found&0xff);
-                        CALLBACK_SCF(false);
-                    } else {
-                        reg_ah=0x86;    // device not found
-                        CALLBACK_SCF(true);
-                    }
-                    }
-                    break;
-                case 0x03: {    // find device by class code
-                    Bitu devnr=0;
-                    Bitu count=0x100u;
-                    uint32_t classtag=reg_ecx&0xffffffu;
-                    Bits found=-1;
-                    for (Bitu i=0; i<=count; i++) {
-                        IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
-                        if (IO_ReadD(0xcfc)!=0xffffffffu) {
-                            IO_WriteD(0xcf8,0x80000000u|(i<<8u)|0x08u);
-                            if ((IO_ReadD(0xcfc)>>8u)==classtag) {
-                                if (devnr==reg_si) {
-                                    found=(Bits)i;
-                                    break;
-                                } else {
-                                    // device found, but not the SIth device
-                                    devnr++;
-                                }
-                            }
-                        }
-                    }
-                    if (found>=0) {
-                        reg_ah=0x00;
-                        reg_bh=0x00;    // bus 0
-                        reg_bl=(uint8_t)found & 0xffu;
-                        CALLBACK_SCF(false);
-                    } else {
-                        reg_ah=0x86;    // device not found
-                        CALLBACK_SCF(true);
-                    }
-                    }
-                    break;
-                case 0x08:  // read configuration byte
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_cl=IO_ReadB(0xcfc+(reg_di&3u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x09:  // read configuration word
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_cx=IO_ReadW(0xcfc+(reg_di&2u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0a:  // read configuration dword
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_ecx=IO_ReadD(0xcfc+(reg_di&3u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0b:  // write configuration byte
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteB(0xcfc+(reg_di&3u),reg_cl);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0c:  // write configuration word
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteW(0xcfc+(reg_di&2u),reg_cx);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0d:  // write configuration dword
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteD(0xcfc+((unsigned int)reg_di&3u),reg_ecx);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                default:
-                    LOG(LOG_BIOS,LOG_ERROR)("INT1A:PCI BIOS: unknown function %x (%x %x %x)",
-                        reg_ax,reg_bx,reg_cx,reg_dx);
-                    CALLBACK_SCF(true);
-                    break;
-            }
-        }
-        else {
-            CALLBACK_SCF(true);
-        }
+        CALLBACK_SCF(!PCI_BIOS_Call());
         break;
     default:
         LOG(LOG_BIOS,LOG_ERROR)("INT1A:Undefined call %2X",reg_ah);
@@ -4584,6 +4887,7 @@ static Bitu INT18_PC98_Handler(void) {
                 IO_WriteB(0x02,IO_ReadB(0x02) & (~(1u << /*IRQ*/1u))); // unmask IRQ1
 
                 reg_ip += 1; /* step over IRET, to NOPs which then JMP back to callback */
+                CALLBACK_HaltFor(1.0);
             }
             break;
         case 0x01: /* Sense of key buffer state (キー・バッファ状態のセンス) */
@@ -6565,6 +6869,7 @@ void PC98_EXTMEMCPY(void) {
     Segs.limit[ds] = 0xFFFF;
     Segs.limit[es] = 0xFFFF;
     Segs.limit[ss] = 0xFFFF;
+    CPU_SegUpdateFastAll();
 
     CALLBACK_SCF(false);
 }
@@ -7550,7 +7855,6 @@ static Bitu PC98_BIOS_LIO(void) {
 }
 
 
-extern bool enable_weitek;
 
 static Bitu INT11_Handler(void) {
     if (enable_weitek) reg_eax = (1u << 24u)/*Weitek math coprocessor present*/;
@@ -7888,7 +8192,7 @@ static bool INT14_Wait(uint16_t port, uint8_t mask, uint8_t timeout, uint8_t* re
         if (starttime < (PIC_FullIndex() - timeout_f)) {
             return false;
         }
-        CALLBACK_Idle();
+        CALLBACK_IdleUntil(PIC_FullIndex()+0.05);
     }
     return true;
 }
@@ -8125,6 +8429,16 @@ static Bitu INT15_Handler(void) {
         reg_ah = 0;
         CALLBACK_SCF(false);
         break;
+    case 0xC1:  /* Get the segment of the Extended BIOS Data Area */
+        if (BIOS_EBDA_base != 0) {
+            CPU_SetSegGeneral(es,(uint16_t)(BIOS_EBDA_base >> 4u));
+            CALLBACK_SCF(false);
+        }
+        else {
+            reg_ah = 0x86;
+            CALLBACK_SCF(true);
+        }
+        break;
     case 0x4f:  /* BIOS - Keyboard intercept */
         /* Carry should be set but let's just set it just in case */
         CALLBACK_SCF(true);
@@ -8237,7 +8551,8 @@ static Bitu INT15_Handler(void) {
                     }
                 }
 
-                CALLBACK_Idle();
+                /* the RTC interrupt ends it */
+                CALLBACK_IdleUntil(PIC_FullIndex()+1.0);
             }
             CALLBACK_SCF(false);
             break;
@@ -8257,6 +8572,7 @@ static Bitu INT15_Handler(void) {
             Segs.limit[ds] = 0xFFFF;
             Segs.limit[es] = 0xFFFF;
             Segs.limit[ss] = 0xFFFF;
+            CPU_SegUpdateFastAll();
             CALLBACK_SCF(false);
             break;
         }   
@@ -8954,12 +9270,14 @@ static Bitu INT15_Handler(void) {
                 }
                 break;
             case 0x20: { /* E820: MEMORY LISTING */
-                    if (reg_edx == 0x534D4150 && reg_ecx >= 20 && (MEM_TotalPages()*4) >= 24000) {
+                    if (reg_edx == 0x534D4150 && reg_ecx >= 20 && ((MEM_TotalPages()*4) >= 24000 || ACPI_enabled)) {
                         /* return a minimalist list:
                          *
                          *    0) 0x000000-0x09EFFF       Free memory
                          *    1) 0x0C0000-0x0FFFFF       Reserved
-                         *    2) 0x100000-...            Free memory (no ACPI tables) */
+                         *    2) 0x100000-...            Free memory
+                         *
+                         * and with ACPI, the ACPI tables and the BIOS below 4GB */
                         if (reg_ebx < E280_table_entries) {
                             BIOS_E280_entry &ent = E280_table[reg_ebx];
                             Bitu seg = SegValue(es);
@@ -8975,6 +9293,7 @@ static Bitu INT15_Handler(void) {
                             /* return EBX pointing to next entry. wrap around, as most BIOSes do.
                              * the program is supposed to stop on CF=1 or when we return EBX == 0 */
                             if (++reg_ebx >= E280_table_entries) reg_ebx = 0;
+                            CALLBACK_SCF(false); /* Linux calls it with CF=1, and takes the list as missing if it stays */
                         }
                         else {
                             CALLBACK_SCF(true);
@@ -9842,7 +10161,13 @@ extern bool DOS_BreakConioFlag;
 static Bitu pc98_default_stop_handler(void) {
     // INT 06h, which means someone pressed the STOP key... or the CPU is signalling an invalid opcode.
     // The overlap makes it extremely unclear.
-    LOG_MSG("Invalid opcode or unhandled PC-98 STOP key interrupt 06h");
+    // A guest that runs into nowhere calls this without end: hundreds of megabytes of log within a minute.
+    static unsigned int calls = 0;
+    if (calls < 8) {
+        calls++;
+        LOG_MSG("Invalid opcode or unhandled PC-98 STOP key interrupt 06h%s",
+            calls == 8 ? " (further calls are not logged)" : "");
+    }
 
     // try to make it work as CTRL+BREAK in the built-in DOS environment.
     if (!dos_kernel_disabled)
@@ -10326,8 +10651,13 @@ class ACPIAMLWriter {
 		ACPIAMLWriter &rtDMA(const unsigned char bitmask,const unsigned char flags);
 		ACPIAMLWriter &rtMemRange24(const unsigned int flags,const unsigned int minr,const unsigned int maxr,const unsigned int alignr,const unsigned int rangr);
 		ACPIAMLWriter &rtMemRange32(const unsigned int flags,const unsigned int minr,const unsigned int maxr,const unsigned int alignr,const unsigned int rangr);
+		ACPIAMLWriter &rtMemFixed32(const unsigned int flags,const uint32_t base,const uint32_t length);
 		ACPIAMLWriter &rtIO(const unsigned int flags,const uint16_t minport,const uint16_t maxport,const uint8_t alignment,const uint8_t rlength);
 		ACPIAMLWriter &rtIRQ(const uint16_t bitmask/*bits [15:0] correspond to IRQ 15-0*/,const bool pciStyle=false);
+		ACPIAMLWriter &rtIRQNoFlags(const uint16_t bitmask);
+		ACPIAMLWriter &rtAddressSpace(const unsigned char type,const unsigned char typeflags,const uint32_t minaddr,const uint32_t maxaddr,const bool dword);
+		ACPIAMLWriter &rtPnP(const unsigned char *data,const size_t datalen);
+		ACPIAMLWriter &ProcessorOp(const char *name,const unsigned char id);
 		ACPIAMLWriter &rtHdrSmall(const unsigned char itemName,const unsigned int length);
 		ACPIAMLWriter &rtHdrLarge(const unsigned char itemName,const unsigned int length);
 		ACPIAMLWriter &rtBegin(void);
@@ -10358,6 +10688,7 @@ class ACPIAMLWriter {
 		ACPIAMLWriter &DeviceOpEnd(void);
 		ACPIAMLWriter &MethodOp(const char *name,const unsigned int pred_size,const unsigned int methodflags);
 		ACPIAMLWriter &MethodOpEnd(void);
+		ACPIAMLWriter &NotifyOp(void);
 		ACPIAMLWriter &ReturnOp(void);
 		ACPIAMLWriter &IfOp(const unsigned int pred_size=MaxPkgSize);
 		ACPIAMLWriter &IfOpEnd(void);
@@ -10380,7 +10711,7 @@ class ACPIAMLWriter {
 		ACPIAMLWriter &PkgLength(const unsigned int len,unsigned char* &wp,const unsigned int minlen=1);
 		ACPIAMLWriter &PkgLength(const unsigned int len,const unsigned int minlen=1);
 		ACPIAMLWriter &Name(const char *name);
-		ACPIAMLWriter &MultiNameOp(void);
+		ACPIAMLWriter &MultiNameOp(const unsigned char count);
 		ACPIAMLWriter &DualNameOp(void);
 		ACPIAMLWriter &BeginPkg(const unsigned int pred_length=MaxPkgSize);
 		ACPIAMLWriter &EndPkg(void);
@@ -10599,7 +10930,7 @@ ACPIAMLWriter &ACPIAMLWriter::rtEnd(void) {
 	rtHdrSmall(15/*end tag format*/,1/*length*/);
 	if (rt_start != NULL) {
 		unsigned char sum = 0;
-		for (unsigned char *s=rt_start;s < w;s++) sum += *s++;
+		for (unsigned char *s=rt_start;s < w;s++) sum += *s;
 		*w++ = 0x100 - sum;
 	}
 	else {
@@ -10628,6 +10959,14 @@ ACPIAMLWriter &ACPIAMLWriter::rtMemRange32(const unsigned int flags,const unsign
 	return *this;
 }
 
+ACPIAMLWriter &ACPIAMLWriter::rtMemFixed32(const unsigned int flags,const uint32_t base,const uint32_t length) {
+	rtHdrLarge(6/*32-bit fixed memory range format*/,9/*length*/);
+	*w++ = (unsigned char)flags;
+	host_writed(w,base); w += 4;
+	host_writed(w,length); w += 4;
+	return *this;
+}
+
 ACPIAMLWriter &ACPIAMLWriter::rtDMA(const unsigned char bitmask,const unsigned char flags) {
 	rtHdrSmall(5/*DMA format*/,2/*length*/);
 	*w++ = bitmask;
@@ -10652,6 +10991,67 @@ ACPIAMLWriter &ACPIAMLWriter::rtIRQ(const uint16_t bitmask,const bool pciStyle) 
 	return *this;
 }
 
+/* the 2-byte form: active high, edge triggered, not shared */
+ACPIAMLWriter &ACPIAMLWriter::rtIRQNoFlags(const uint16_t bitmask) {
+	rtHdrSmall(4/*IRQ format*/,2/*length*/);
+	host_writew(w,bitmask); w += 2;
+	return *this;
+}
+
+/* Range that a bus bridge passes on to its bus. type: 0=memory 1=I/O 2=bus number */
+ACPIAMLWriter &ACPIAMLWriter::rtAddressSpace(const unsigned char type,const unsigned char typeflags,const uint32_t minaddr,const uint32_t maxaddr,const bool dword) {
+	/* The layout in the text of ACPI 1.0 has no length field, but the size it gives for the word descriptor (13) includes
+	 * one, and 1.0b corrected the layout. Without it Windows 2000 and XP stop with A5h, BIOS not ACPI compliant. */
+	const uint32_t v[5] = { 0/*granularity*/, minaddr, maxaddr, 0/*translation*/, maxaddr - minaddr + 1u/*length*/ };
+
+	rtHdrLarge(dword ? 7 : 8,3u + 5u * (dword ? 4u : 2u));
+	*w++ = type;
+	*w++ = 0x0C; /* producer, positive decode, minimum and maximum fixed */
+	*w++ = typeflags;
+	for (unsigned int i=0;i < 5;i++) {
+		if (dword) { host_writed(w,v[i]); w += 4; }
+		else { host_writew(w,(uint16_t)v[i]); w += 2; }
+	}
+	return *this;
+}
+
+/* The allocated resources of a PnP BIOS device node, up to the end tag. ACPI uses the same descriptors. */
+ACPIAMLWriter &ACPIAMLWriter::rtPnP(const unsigned char *data,const size_t datalen) {
+	size_t i = 0;
+
+	while (i < datalen) {
+		const unsigned char tag = data[i];
+		const size_t len = (tag & 0x80u) ? ((i+3u) <= datalen ? 3u + host_readw(data+i+1) : datalen) : 1u + (tag & 7u);
+
+		if ((tag & 0xF8u) == 0x78u) break; /* end tag */
+		if ((i+len) > datalen) break;
+		if ((tag & 0xF8u) == 0x20u) { /* IRQ: the nodes set both the edge and the level flag. They are ISA devices */
+			rtIRQNoFlags(host_readw(data+i+1));
+		}
+		else {
+			memcpy(w,data+i,len);
+			/* a fixed port, whatever alignment the node has: ACPI wants the base to be a multiple of it */
+			if (tag == 0x47 && host_readw(data+i+2) == host_readw(data+i+4)) w[6] = 1;
+			w += len;
+		}
+		i += len;
+	}
+	return *this;
+}
+
+/* Processor without a P_BLK: C1 only, no throttling */
+ACPIAMLWriter &ACPIAMLWriter::ProcessorOp(const char *name,const unsigned char id) {
+	*w++ = 0x5B;
+	*w++ = 0x83;
+	BeginPkg();
+	Name(name);
+	*w++ = id;
+	host_writed(w,0); w += 4; /* P_BLK address */
+	*w++ = 0; /* P_BLK length */
+	EndPkg();
+	return *this;
+}
+
 ACPIAMLWriter &ACPIAMLWriter::NameOp(const char *name) {
 	*w++ = 0x08; // NameOp
 	Name(name);
@@ -10667,8 +11067,9 @@ ACPIAMLWriter &ACPIAMLWriter::Name(const char *name) {
 	return *this;
 }
 
-ACPIAMLWriter &ACPIAMLWriter::MultiNameOp(void) {
+ACPIAMLWriter &ACPIAMLWriter::MultiNameOp(const unsigned char count) {
 	*w++ = 0x2F; // MultiNamePrefix
+	*w++ = count; // number of names that follow
 	return *this;
 }
 
@@ -10735,6 +11136,12 @@ ACPIAMLWriter &ACPIAMLWriter::MethodOp(const char *name,const unsigned int pred_
 
 ACPIAMLWriter &ACPIAMLWriter::MethodOpEnd(void) {
 	EndPkg();
+	return *this;
+}
+
+/* Notify (device,value): followed by the name of the device and the value */
+ACPIAMLWriter &ACPIAMLWriter::NotifyOp(void) {
+	*w++ = 0x86;
 	return *this;
 }
 
@@ -10873,7 +11280,537 @@ void ACPIAMLWriter::begin(unsigned char *n_w,unsigned char *n_f) {
 	f = n_f;
 }
 
+static constexpr uint32_t ACPI_UID = 0xD05B0C5;
+
+/* the general purpose event with which a device wakes the machine from S1, 0 if it does not */
+static unsigned char ACPI_WakeGPE(const ISAPNP_SysDevNode *nd) {
+	if (nd != NULL && nd->raw_len >= 9 && nd->raw[4] == 0x09/*type: input device*/) {
+		if (nd->raw[5] == 0x00) return ACPI_GPE_KEYBOARD;
+		if (nd->raw[5] == 0x02) return ACPI_GPE_MOUSE;
+	}
+	return 0;
+}
+
+static void ACPI_ISADeviceName(char (&name)[8],const Bitu i) {
+	snprintf(name,sizeof(name),"D%03X",(unsigned int)i & 0xFFFu);
+}
+
+/* The ISA bus and the devices on the motherboard, from the same list as the PnP BIOS */
+static void ACPI_DSDT_ISA(ACPIAMLWriter &aml) {
+	static constexpr uint32_t id_isa = ISAPNP_ID('P','N','P',0x0,0xA,0x0,0x0);
+	static constexpr uint32_t id_pci = ISAPNP_ID('P','N','P',0x0,0xA,0x0,0x3);
+	static constexpr uint32_t id_apm = ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x5);
+
+	aml.DeviceOp("ISA");
+		const int bridge = PCI_GetISABridgeSlot();
+		if (bridge >= 0) {
+			/* the PCI to ISA bridge, so that the guest does not find two ISA buses */
+			aml.NameOp("_ADR").DwordOp((uint32_t)bridge << 16u); /* [31:16] device [15:0] function */
+		}
+		else {
+			aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0A,0x00,0x00));
+			aml.NameOp("_UID").DwordOp(ACPI_UID);
+		}
+
+		/* the ports of the ACPI registers */
+		aml.DeviceOp("ACIO");
+			aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0C,0x00,0x02));
+			aml.NameOp("_UID").DwordOp(ACPI_UID);
+			aml.NameOp("_CRS").BufferOp().rtBegin();
+				aml.rtIO(ACPIrtIO_16BitDecode,ACPI_IO_BASE,ACPI_IO_BASE,0x01,0x20);
+				aml.rtIO(ACPIrtIO_16BitDecode,ACPI_DEBUG_IO,ACPI_DEBUG_IO,0x01,0x10);
+				aml.rtEnd();
+			aml.BufferOpEnd();
+		aml.DeviceOpEnd();
+
+		for (Bitu i=0;i < ISAPNP_SysDevNodeCount;i++) {
+			const ISAPNP_SysDevNode *nd = ISAPNP_SysDevNodes[i];
+			char name[8];
+
+			if (nd == NULL || nd->raw_len < 9) continue;
+
+			const uint32_t id = host_readd(nd->raw);
+
+			/* not the buses, which are above, nor the APM BIOS. RAM is in the INT 15h E820h map */
+			if (id == id_isa || id == id_pci || id == id_apm) continue;
+			if (nd->raw[4] == 0x05/*type: memory*/) continue;
+
+			ACPI_ISADeviceName(name,i);
+			aml.DeviceOp(name);
+				aml.NameOp("_HID").DwordOp(id);
+				aml.NameOp("_UID").DwordOp((unsigned long)i);
+				aml.NameOp("_CRS").BufferOp().rtBegin();
+					aml.rtPnP(nd->raw+9,nd->raw_len-9);
+					aml.rtEnd();
+				aml.BufferOpEnd();
+				if (ACPI_WakeGPE(nd) != 0) {
+					aml.NameOp("_PRW").PackageOp();
+						aml.ByteOp(ACPI_WakeGPE(nd)).CountElement();
+						aml.ByteOp(1/*S1*/).CountElement();
+					aml.PackageOpEnd();
+				}
+			aml.DeviceOpEnd();
+		}
+	aml.DeviceOpEnd();
+}
+
+/* \_GPE: the methods of the general purpose events tell the guest which device woke the machine */
+static void ACPI_DSDT_GPE(ACPIAMLWriter &aml) {
+	char name[8];
+
+	aml.ScopeOp().RootCharOp().Name("_GPE");
+	for (Bitu i=0;i < ISAPNP_SysDevNodeCount;i++) {
+		const unsigned char gpe = ACPI_WakeGPE(ISAPNP_SysDevNodes[i]);
+		if (gpe == 0) continue;
+
+		snprintf(name,sizeof(name),"_L%02X",gpe);
+		aml.MethodOp(name,ACPIAMLWriter::MaxPkgSize,0/*arguments*/);
+			aml.NotifyOp().RootCharOp().MultiNameOp(pcibus_enable ? 4 : 3).Name("_SB");
+			if (pcibus_enable) aml.Name("PCI0");
+			ACPI_ISADeviceName(name,i);
+			aml.Name("ISA").Name(name).ByteOp(0x02/*device wake*/);
+		aml.MethodOpEnd();
+	}
+	aml.ScopeOpEnd();
+}
+
+/* The PCI bus. The interrupt of each device is fixed by its setting in dosbox.conf, so there is one PCI interrupt
+ * link device for each IRQ in use, that has only this IRQ to offer. */
+static void ACPI_DSDT_PCI(ACPIAMLWriter &aml) {
+	bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &line);
+	static constexpr unsigned int default_irq = 11; /* for devices without an interrupt */
+	uint16_t irqs = 0;
+	uint8_t pin,line;
+	char name[8];
+
+	const auto route = [](const uint8_t p,const uint8_t l) -> unsigned int {
+		return (p != 0 && l > 0 && l < 16) ? l : default_irq;
+	};
+
+	for (unsigned int slot=0;slot < 32;slot++) {
+		if (PCI_GetInterrupt(0,slot,pin,line)) {
+			irqs |= 1u << route(pin,line);
+		}
+	}
+
+	for (unsigned int irq=0;irq < 16;irq++) {
+		if (!(irqs & (1u << irq))) continue;
+
+		snprintf(name,sizeof(name),"LNK%X",irq);
+		aml.DeviceOp(name);
+			aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0C,0x00,0x0F));
+			aml.NameOp("_UID").DwordOp(irq);
+			aml.NameOp("_STA").ByteOp(0x0B); /* present, enabled, working, not shown */
+			for (unsigned int i=0;i < 2;i++) {
+				aml.NameOp(i ? "_CRS" : "_PRS").BufferOp().rtBegin();
+					aml.rtIRQ((uint16_t)(1u << irq),true);
+					aml.rtEnd();
+				aml.BufferOpEnd();
+			}
+			aml.MethodOp("_DIS",ACPIAMLWriter::MaxPkgSize,0/*arguments*/);
+			aml.MethodOpEnd();
+			aml.MethodOp("_SRS",ACPIAMLWriter::MaxPkgSize,1/*arguments*/);
+			aml.MethodOpEnd();
+		aml.DeviceOpEnd();
+	}
+
+	aml.DeviceOp("PCI0");
+		aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0A,0x00,0x03));
+		aml.NameOp("_ADR").DwordOp(0); /* [31:16] device [15:0] function */
+		aml.NameOp("_UID").DwordOp(ACPI_UID);
+		aml.NameOp("_CRS").BufferOp().rtBegin(); /* ResourceTemplate() i.e. resource list */
+			aml.rtAddressSpace(2/*bus*/,0,0x00,0xFF,false);
+			aml.rtIO(ACPIrtIO_16BitDecode,0x0CF8,0x0CF8,0x01,0x08); /* the configuration ports are not passed on */
+			aml.rtAddressSpace(1/*I/O*/,0x03/*entire range*/,0x0000,0x0CF7,false);
+			aml.rtAddressSpace(1/*I/O*/,0x03/*entire range*/,0x0D00,0xFFFF,false);
+			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000A0000,0x000BFFFF,true);
+			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000C0000,0x000DFFFF,true);
+			{
+				/* everything from the end of RAM to the ACPI tables, or to the APICs and the HPET */
+				const uint64_t top = (uint64_t)MEM_TotalPages() * 4096u;
+				const uint32_t end = apic_present ? IOAPIC_BASE : hpet_present ? HPET_BASE : ACPI_BASE;
+				if (top < end) aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,(uint32_t)top,end-1u,true);
+			}
+			aml.rtEnd();
+		aml.BufferOpEnd();
+
+		aml.NameOp("_PRT").PackageOp();
+			for (unsigned int slot=0;slot < 32;slot++) {
+				if (!PCI_GetInterrupt(0,slot,pin,line)) continue;
+				snprintf(name,sizeof(name),"LNK%X",route(pin,line));
+				aml.PackageOp();
+					aml.DwordOp((slot << 16u) | 0xFFFFu).CountElement(); /* any function */
+					aml.ByteOp((pin != 0) ? (pin - 1u) : 0u).CountElement();
+					aml.Name(name).CountElement();
+					aml.ByteOp(0).CountElement();
+				aml.PackageOpEnd();
+				aml.CountElement();
+			}
+		aml.PackageOpEnd();
+
+		ACPI_DSDT_ISA(aml);
+	aml.DeviceOpEnd();
+}
+
+/* Multiple APIC Description Table (MADT). The I/O APIC has the IRQs of the 8259 pair on the pins with the same numbers, so
+ * that the interrupt numbers in the DSDT are right for both, but IRQ 0 is on pin 2. */
+static unsigned char *ACPI_MADT(unsigned char *w,unsigned char *f) {
+	static constexpr unsigned int madt_len = 36+8+8+12+10+10+6;
+	ACPISysDescTableWriter madt;
+
+	madt.begin(w,f,madt_len).setSig("APIC").setRev(ACPI_version >= 0x400 ? 3 : (ACPI_version >= 0x300 ? 2 : 1));
+	host_writed(w+36,LAPIC_DEFAULT_BASE);
+	host_writed(w+40,1); // PCAT_COMPAT: there is a pair of 8259 too
+	unsigned char *p = w+44;
+
+	p[0] = 0; p[1] = 8; // processor local APIC
+	p[2] = 0; // ACPI processor ID, CPU0 in the DSDT
+	p[3] = 0; // APIC ID
+	host_writed(p+4,1); // enabled
+	p += 8;
+
+	p[0] = 1; p[1] = 12; // I/O APIC
+	p[2] = IOAPIC_ID;
+	host_writed(p+4,IOAPIC_BASE);
+	host_writed(p+8,0); // first interrupt number
+	p += 12;
+
+	p[0] = 2; p[1] = 10; // interrupt source override
+	p[2] = 0; p[3] = 0; // ISA IRQ 0
+	host_writed(p+4,IOAPIC_PIN_IRQ0);
+	host_writew(p+8,0); // as usual for ISA: edge triggered
+	p += 10;
+
+	p[0] = 2; p[1] = 10; // interrupt source override: the SCI is level triggered
+	p[2] = 0; p[3] = (unsigned char)ACPI_IRQ;
+	host_writed(p+4,ACPI_IRQ);
+	host_writew(p+8,0x000F); // level triggered, active low, as those of PCI
+	p += 10;
+
+	p[0] = 4; p[1] = 6; // local APIC NMI
+	p[2] = 0xFF; // all processors
+	host_writew(p+3,0);
+	p[5] = 1; // LINT1
+	p += 6;
+
+	assert(p == w+madt_len);
+	return madt.finish();
+}
+
+/* HPET description table (IA-PC HPET specification 1.0a, 3.2.4) */
+static unsigned char *ACPI_HPET(unsigned char *w,unsigned char *f) {
+	ACPISysDescTableWriter hpet;
+
+	hpet.begin(w,f,56).setSig("HPET").setRev(1);
+	host_writed(w+36,HPET_ID);
+	w[40] = 0; w[41] = 64; w[42] = 0; w[43] = 0; // generic address: in memory, 64-bit registers
+	host_writed(w+44,HPET_BASE);
+	host_writed(w+48,0);
+	w[52] = 0; // the first one, _UID of the device in the DSDT
+	host_writew(w+53,(uint16_t)(100000000000ull / HPET_CLOCK_FS)); // shortest period in ticks: 0.1 ms
+	w[55] = 1; // the rest of the 4 KB page has nothing in it
+	return hpet.finish();
+}
+
+/* Generic Address Structure (ACPI 2.0): a register block in I/O space, and the size of an access to it. With a FACP of
+ * revision 5 or later Windows 10 takes an undefined size as bytes, finds that too small for the PM1 registers and stops
+ * setting up ACPI and the interrupt controllers. It hangs at its logo then. */
+static void ACPI_WriteGASIO(unsigned char *w,const unsigned int port,const unsigned int bytes,const unsigned int access_bytes) {
+	w[0] = 1; // address space: system I/O
+	w[1] = (unsigned char)(bytes * 8u); // register bit width
+	w[2] = 0; // register bit offset
+	w[3] = ACPI_version < 0x300 ? 0 : (access_bytes == 4 ? 3 : (unsigned char)access_bytes); // reserved before ACPI 3.0
+	host_writed(w+4,port);
+	host_writed(w+8,0);
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * SMBIOS 2.4 (System Management BIOS, DMTF DSP0134): what the machine is, for the guest's inventory.
+ * Windows takes the ID of the machine from here, and Setup of Windows 10 crashes without it: tssysprep.dll
+ * (RdpSysPrepRestoreOnline) does not check that GetSystemFirmwareTable() found nothing. */
+static PhysPt smbios_base = 0;		/* in the ROM BIOS area, 0 if there is none */
+
+class SMBIOSWriter {
+public:
+	std::vector<uint8_t> t;		/* the structures */
+	unsigned int count = 0,largest = 0;
+
+	void begin(uint8_t type,uint16_t handle) {
+		s.assign(4,0);
+		s[0] = type;
+		s[2] = (uint8_t)handle; s[3] = (uint8_t)(handle >> 8u);
+		str.clear();
+		strings = 0;
+	}
+	void b(uint8_t v) { s.push_back(v); }
+	void w(uint16_t v) { b((uint8_t)v); b((uint8_t)(v >> 8u)); }
+	void d(uint32_t v) { w((uint16_t)v); w((uint16_t)(v >> 16u)); }
+	void text(const std::string &x) {	/* a string is a number in the structure and follows after it */
+		if (x.empty()) { b(0); return; }
+		b(++strings);
+		str.insert(str.end(),x.begin(),x.end());
+		str.push_back(0);
+	}
+	void end(void) {
+		s[1] = (uint8_t)s.size();
+		if (str.empty()) str.push_back(0);	/* no strings: two zero bytes */
+		str.push_back(0);
+		largest = std::max(largest,(unsigned int)(s.size() + str.size()));
+		t.insert(t.end(),s.begin(),s.end());
+		t.insert(t.end(),str.begin(),str.end());
+		count++;
+	}
+private:
+	std::vector<uint8_t> s,str;
+	uint8_t strings = 0;
+};
+
+static void BuildSMBIOSTable(void) {
+	enum : uint16_t { H_BIOS = 0x000, H_SYSTEM = 0x100, H_BOARD = 0x200, H_CHASSIS = 0x300, H_CPU = 0x400,
+		H_L1 = 0x700, H_L2 = 0x701, H_DEVICES = 0xA00, H_ARRAY = 0x1000, H_MODULE = 0x1100,
+		H_MAPPED = 0x1300, H_BOOT = 0x2000, H_END = 0x7F00, NONE = 0xFFFF };
+	const char maker[] = "DOSBox-X";
+	SMBIOSWriter m;
+
+	if (smbios_base != 0) ROMBIOS_FreeMemory(smbios_base);	/* from before a restart */
+	smbios_base = 0;
+	if (IS_PC98_ARCH || CPU_ArchitectureType < CPU_ARCHTYPE_486NEW) return;
+	{
+		const std::string s = static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("smbios");
+		if (s == "false" || s == "0" || (s == "auto" && !ACPI_enabled)) return;
+	}
+
+	/* the CPU as CPUID has it */
+	uint32_t signature = 0,features = 0;
+	char vendor[13] = "";
+	{
+		const uint32_t a = reg_eax,b = reg_ebx,c = reg_ecx,d = reg_edx;
+		reg_eax = 0;
+		if (CPU_CPUID()) {
+			host_writed((HostPt)vendor,reg_ebx); host_writed((HostPt)vendor+4,reg_edx); host_writed((HostPt)vendor+8,reg_ecx);
+			reg_eax = 1; reg_ecx = 0;
+			CPU_CPUID();
+			signature = reg_eax;
+			features = reg_edx;
+		}
+		reg_eax = a; reg_ebx = b; reg_ecx = c; reg_edx = d;
+	}
+	/* The speeds are those of a CPU with this signature or brand string. The specification does not allow an unknown
+	 * speed, and the cycles are not one: they can change at any time. */
+	static const struct { unsigned int arch; uint8_t family; const char *name; uint16_t mhz,bus_mhz; } cpus[] = {
+		{ CPU_ARCHTYPE_486NEW,       0x06, "80486",         33,  33 },
+		{ CPU_ARCHTYPE_MIXED,        0x06, "80486",         33,  33 },
+		{ CPU_ARCHTYPE_PENTIUM,      0x0B, "Pentium",       66,  66 },
+		{ CPU_ARCHTYPE_PMMXSLOW,     0x0E, "Pentium MMX",  200,  66 },
+		{ CPU_ARCHTYPE_K6,           0x1A, "K6",           266,  66 },
+		{ CPU_ARCHTYPE_K6_2,         0x1B, "K6-2",         350, 100 },
+		{ CPU_ARCHTYPE_PPROSLOW,     0x0C, "Pentium Pro",  200,  66 },
+		{ CPU_ARCHTYPE_PENTIUMII,    0x0D, "Pentium II",   266,  66 },
+		{ CPU_ARCHTYPE_PENTIUMIII,   0x11, "Pentium III",  866, 133 },
+		{ CPU_ARCHTYPE_EXPERIMENTAL, 0x11, "Pentium III",  866, 133 },
+		{ CPU_ARCHTYPE_PENTIUM4,     0xB2, "Pentium 4",   2000, 100 },
+		{ CPU_ARCHTYPE_OPTERON,      0x84, "Opteron",     2000, 200 },
+		{ CPU_ARCHTYPE_COREI7,       0xC6, "Core i7",     2667, 133 }
+	};
+	uint8_t family = 0x01;/*other*/
+	const char *name = "CPU";
+	uint16_t mhz = 33,bus_mhz = 33;
+	for (const auto &c : cpus) {
+		if (c.arch == CPU_ArchitectureType) { family = c.family; name = c.name; mhz = c.mhz; bus_mhz = c.bus_mhz; }
+	}
+
+	/* the date with four digits for the year */
+	std::string date = bios_date_string;
+	if (date.length() == 8) date.insert(6,date[6] >= '8' ? "19" : "20");
+
+	m.begin(0/*BIOS*/,H_BIOS);
+	m.text(maker);
+	m.text(VERSION);
+	m.w(0xF000);			/* segment */
+	m.text(date);
+	m.b(0);				/* 64 KB of ROM */
+	/* PCI if it is there, Plug & Play, APM, boot from CD, EDD, INT 5h, 9h, 14h, 17h and 10h */
+	m.d((pcibus_enable ? 0x80u : 0u) | (ISAPNPBIOS ? 0x200u : 0u) | (APMBIOS ? 0x400u : 0u) | 0x8000u | 0x80000u | 0x7C000000u);
+	m.d(0);
+	m.b(ACPI_enabled ? 0x01 : 0x00);
+	m.b(0x04);			/* these tables describe the machine as far as it matters */
+	m.b(0xFF); m.b(0xFF);		/* no BIOS release number, nor one of an embedded controller */
+	m.b(0xFF); m.b(0xFF);
+	m.end();
+
+	m.begin(1/*system*/,H_SYSTEM);
+	m.text(maker);
+	m.text("DOSBox-X");
+	m.text("1.0");
+	m.text("0");
+	/* The same for every DOSBox-X, and not taken from the host: a guest does not get to know which machine it runs on.
+	 * Neither all 00h nor all FFh, that would mean "none". */
+	for (const uint8_t v : { 0x44,0x4F,0x53,0x42,0x6F,0x78,0x40,0x58,0x80,0x00,0x44,0x4F,0x53,0x42,0x6F,0x78 }) m.b(v);
+	m.b(0x06);			/* started by the power switch */
+	m.text("");
+	m.text("");
+	m.end();
+
+	m.begin(2/*mainboard*/,H_BOARD);
+	m.text(maker);
+	m.text("DOSBox-X");
+	m.text(""); m.text(""); m.text("");
+	m.b(0x01);			/* it hosts the others */
+	m.text("");
+	m.w(H_CHASSIS);
+	m.b(0x0A);			/* motherboard */
+	m.b(0);				/* no list of what is on it */
+	m.end();
+
+	m.begin(3/*chassis*/,H_CHASSIS);
+	m.text(maker);
+	m.b(0x03);			/* desktop */
+	m.text(""); m.text(""); m.text("");
+	m.b(0x03); m.b(0x03); m.b(0x03);	/* boot-up, power supply, thermal: safe */
+	m.b(0x02);			/* security: unknown */
+	m.d(0);
+	m.b(0); m.b(0);			/* height, power cords: not specified */
+	m.b(0); m.b(0);			/* no contained elements */
+	m.end();
+
+	m.begin(4/*CPU*/,H_CPU);
+	m.text("CPU 1");
+	m.b(0x03);			/* central processor */
+	m.b(family);
+	m.text(vendor);
+	m.d(signature); m.d(features);
+	m.text(name);
+	m.b(0);				/* voltage: unknown */
+	m.w(bus_mhz); m.w(mhz); m.w(mhz);	/* external clock, highest and current speed */
+	m.b(0x41);			/* socket populated, CPU enabled */
+	m.b(0x01);			/* upgrade: other */
+	m.w(H_L1); m.w(H_L2); m.w(NONE);
+	m.text(""); m.text(""); m.text("");
+	m.end();
+
+	for (unsigned int l=0;l < 2;l++) {
+		const uint16_t kb = CPU_IsOpteron() ? (l == 0 ? 128 : 1024) : CPU_IsCoreI7() ? (l == 0 ? 64 : 256) :
+			(l == 0 ? 32 : 512); /* those of the Opteron and the Core i7 as in CPUID */
+		m.begin(7/*cache*/,l == 0 ? H_L1 : H_L2);
+		m.text(l == 0 ? "L1" : "L2");
+		m.w((uint16_t)(0x0180u | l));	/* enabled, internal, write-back */
+		m.w(kb); m.w(kb);
+		m.w(0x02); m.w(0x02);		/* SRAM type, unknown */
+		m.b(0); m.b(0x02); m.b(0x05); m.b(0x02); /* speed, error correction and associativity unknown; unified */
+		m.end();
+	}
+
+	/* The devices are all part of the board, there are no slots. PCI graphics, network, SCSI and IDE are not taken from the
+	 * PCI bus, because they exist without it, too. */
+	{
+		unsigned int NE2K_GetIOBase(void);
+		bool SCSI_AdapterPresent(void);
+		bool isIDEControllerPresent(int8_t idx);
+		enum : uint8_t { OTHER = 0x81, VIDEO = 0x83, SCSI = 0x84, ETHERNET = 0x85, SOUND = 0x87, PATA = 0x88, SATA = 0x89 };/* 80h: enabled */
+		Bitu sbaddr,sbirq,sbdma;
+
+		m.begin(10/*devices on the board*/,H_DEVICES);
+		m.b(VIDEO); m.text("Graphics");
+		if (SB_GetPASType() != 0) { m.b(SOUND); m.text("Pro AudioSpectrum"); }
+		else if (SB_Get_Address(sbaddr,sbirq,sbdma)) { m.b(SOUND); m.text("Sound Blaster"); }
+		if (NE2K_GetIOBase() != 0) { m.b(ETHERNET); m.text("Ethernet"); }
+		for (int8_t i=0;i < MAX_IDE_CONTROLLERS;i++) {
+			if (isIDEControllerPresent(i)) { m.b(PATA); m.text("IDE " + std::to_string(i + 1)); }
+		}
+		if (SCSI_AdapterPresent()) { m.b(SCSI); m.text("SCSI"); }
+		for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+			switch (PCI_GetDeviceClass(0,slot)) {
+				case 0x0106: m.b(SATA);  m.text("SATA"); break;
+				case 0x0400: m.b(VIDEO); m.text("3D accelerator"); break;
+				case 0x0401: m.b(SOUND); m.text("PCI sound"); break;
+				case 0x0403: m.b(SOUND); m.text("HD Audio"); break;
+				case 0x0C03: m.b(OTHER); m.text("USB"); break;
+				default: break;
+			}
+		}
+		m.end();
+	}
+
+	const uint64_t ram_kb = ((uint64_t)MEM_TotalPages() + (uint64_t)MEM_TotalPagesAt4GB()) * 4u;
+	m.begin(16/*memory array*/,H_ARRAY);
+	m.b(0x03); m.b(0x03); m.b(0x03);	/* on the board, system memory, no error correction */
+	m.d((uint32_t)std::min(ram_kb,(uint64_t)0x80000000u));
+	m.w(NONE);			/* no error information */
+	m.w(1);				/* one module */
+	m.end();
+
+	m.begin(17/*memory module*/,H_MODULE);
+	m.w(H_ARRAY); m.w(NONE);
+	m.w(64); m.w(64);
+	if (ram_kb < 0x7FFFu) m.w((uint16_t)(0x8000u | ram_kb));	/* in KB */
+	else m.w((uint16_t)std::min(ram_kb / 1024u,(uint64_t)0x7FFEu));	/* in MB */
+	m.b(0x09); m.b(0);		/* DIMM, not in a set */
+	m.text("DIMM 1"); m.text("");
+	m.b(0x02); m.w(0x0004);		/* type and details unknown */
+	m.w(0);				/* speed unknown */
+	m.text(""); m.text(""); m.text(""); m.text("");
+	m.end();
+
+	/* where the memory is, in KB: from 0, with what is above 4 GB on its own */
+	for (unsigned int i=0;i < 2;i++) {
+		const uint64_t from = i == 0 ? 0 : 0x400000u,kb = (uint64_t)(i == 0 ? MEM_TotalPages() : MEM_TotalPagesAt4GB()) * 4u;
+		if (kb == 0) continue;
+		m.begin(19/*mapped address*/,(uint16_t)(H_MAPPED + i));
+		m.d((uint32_t)from); m.d((uint32_t)(from + kb - 1u));
+		m.w(H_ARRAY);
+		m.b(1);
+		m.end();
+	}
+
+	m.begin(32/*boot*/,H_BOOT);
+	for (unsigned int i=0;i < 7;i++) m.b(0);	/* no errors */
+	m.end();
+
+	m.begin(127/*end*/,H_END);
+	m.end();
+
+	/* The entry point is on a 16-byte boundary in F0000h-FFFFFh, the structures follow it */
+	const Bitu size = 32u + m.t.size();
+	const Bitu base = ROMBIOS_GetMemory(size,"SMBIOS tables",/*paragraph align*/16);
+	if (base == 0) {
+		LOG_MSG("SMBIOS: no room in the ROM BIOS area for %u bytes",(unsigned int)size);
+		return;
+	}
+	if (base < 0xF0000u) {
+		LOG_MSG("SMBIOS: no room above F0000h");
+		ROMBIOS_FreeMemory(base);
+		return;
+	}
+	smbios_base = (PhysPt)base;
+
+	uint8_t e[32];
+	memset(e,0,sizeof(e));
+	memcpy(e,"_SM_",4);
+	e[0x05] = 0x1F;				/* length */
+	e[0x06] = 2; e[0x07] = 4;		/* version */
+	host_writew(e+0x08,(uint16_t)m.largest);
+	memcpy(e+0x10,"_DMI_",5);
+	host_writew(e+0x16,(uint16_t)m.t.size());
+	host_writed(e+0x18,smbios_base + 32u);
+	host_writew(e+0x1C,(uint16_t)m.count);
+	e[0x1E] = 0x24;				/* version, BCD */
+	uint8_t c = 0;
+	for (unsigned int i=0x10;i < 0x1F;i++) c += e[i];
+	e[0x15] = (uint8_t)(0u - c);
+	c = 0;
+	for (unsigned int i=0;i < 0x1F;i++) c += e[i];
+	e[0x04] = (uint8_t)(0u - c);
+
+	for (unsigned int i=0;i < sizeof(e);i++) phys_writeb(smbios_base + i,e[i]);
+	for (size_t i=0;i < m.t.size();i++) phys_writeb(smbios_base + 32u + (PhysPt)i,m.t[i]);
+	LOG(LOG_MISC,LOG_DEBUG)("SMBIOS: tables at 0x%lx, %u bytes",(unsigned long)smbios_base,(unsigned int)size);
+}
+
 void BuildACPITable(void) {
+	const bool acpi2 = ACPI_version >= 0x200; /* 64-bit tables */
+	const bool no_msi_flag = ACPI_version >= 0x30A && SATA_Ports() == 0; /* ACPI 3.0a: a flag for machines
+		without message signaled interrupts. Of the emulated devices only the SATA controller has them. */
+	const unsigned int rsdptr_len = acpi2 ? 36 : 20;
 	uint32_t rsdt_reserved = 16384;
 	unsigned char *w,*f;
 	unsigned int i,c;
@@ -10884,25 +11821,39 @@ void BuildACPITable(void) {
 
 	/* RSDT starts at last 16KB of ACPI buffer because it needs to build up a list of other tables */
 	unsigned char *rsdt = f;
+	/* XSDT (ACPI 2.0): the list for the guests that know ACPI 2.0, with 64-bit addresses. The others use the RSDT. */
+	unsigned char *xsdt = f + (rsdt_reserved / 2u);
 
-	/* RSD PTR is written to the legacy BIOS region, on a 16-byte boundary */
-	Bitu rsdptr = ROMBIOS_GetMemory(20,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
+	/* RSD PTR is written to the legacy BIOS region or the first KB of the EBDA, on a 16-byte boundary */
+	Bitu rsdptr = BIOS_EBDA_base != 0 ? (BIOS_EBDA_base + 0x10u) :
+		ROMBIOS_GetMemory(rsdptr_len,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
 	if (rsdptr == 0) E_Exit("ACPI BIOS RSD PTR alloc fail");
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI: RSD PTR at 0x%lx",(unsigned long)rsdptr);
 
 	phys_writes(rsdptr +  0,"RSD PTR ",8); // Signature
 	phys_writeb(rsdptr +  8,0); // Checksum (fill in later)
 	phys_writes(rsdptr +  9,"DOSBOX",6); // OEMID
-	phys_writeb(rsdptr + 15,0); // Reserved must be zero
+	phys_writeb(rsdptr + 15,acpi2 ? 2 : 0); // Revision. Reserved and zero in ACPI 1.0
 	phys_writed(rsdptr + 16,acpiofs2phys( acpiptr2ofs( rsdt ) )); // RSDT physical address
 	c=0; for (i=0;i < 20;i++) c += phys_readb(rsdptr+i);
 	phys_writeb(rsdptr +  8,(0u - c)&0xFF); // Checksum
+	if (acpi2) {
+		phys_writed(rsdptr + 20,rsdptr_len); // Length
+		phys_writed(rsdptr + 24,acpiofs2phys( acpiptr2ofs( xsdt ) )); // XSDT physical address
+		phys_writed(rsdptr + 28,0);
+		phys_writed(rsdptr + 32,0); // Extended checksum (fill in later), reserved
+		c=0; for (i=0;i < rsdptr_len;i++) c += phys_readb(rsdptr+i);
+		phys_writeb(rsdptr + 32,(0u - c)&0xFF); // Extended checksum
+	}
 
 	/* RSDT */
 	ACPISysDescTableWriter rsdt_tw;
-	rsdt_tw.begin(rsdt,ACPI_buffer+ACPI_buffer_size).setSig("RSDT").setRev(1);
+	rsdt_tw.begin(rsdt,xsdt).setSig("RSDT").setRev(1);
 	unsigned int rsdt_tw_ofs = 36;
 	// leave open for adding one DWORD per table to the end as we go... this is why RSDT is written to the END of the ACPI region.
+	ACPISysDescTableWriter xsdt_tw;
+	unsigned int xsdt_tw_ofs = 36;
+	if (acpi2) xsdt_tw.begin(xsdt,ACPI_buffer+ACPI_buffer_size).setSig("XSDT").setRev(1);
 
 	/* FACP, which does not have a checksum and does not follow the normal format */
 	unsigned char *facs = w;
@@ -10918,6 +11869,7 @@ void BuildACPITable(void) {
 		ACPI_buffer_global_lock = acpiptr2ofs(facs+0x10);
 		host_writed(facs+0x10,0); // global lock
 		host_writed(facs+0x14,0); // S4BIOS_REQ not supported
+		if (acpi2) facs[0x20] = ACPI_version >= 0x400 ? 2 : 1; // version: with the 64-bit waking vector at 0x18, 2 also with flags of the guest at 0x24
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACS at 0x%lx len 0x%lx",(unsigned long)acpiofs2phys( acpiptr2ofs( facs ) ),(unsigned long)facs_size);
 	}
 
@@ -10926,7 +11878,7 @@ void BuildACPITable(void) {
 		ACPISysDescTableWriter dsdt;
 		ACPIAMLWriter aml;
 
-		dsdt.begin(w,f).setSig("DSDT").setRev(1);
+		dsdt.begin(w,f).setSig("DSDT").setRev(acpi2 ? 2 : 1); /* integers have 64 bits from revision 2 on */
 		aml.begin(dsdt.getptr()+dsdt.get_tablesize(),f);
 
 		/* WARNING: To simplify this code, you are responsible for writing the AML in the syntax required.
@@ -10951,34 +11903,46 @@ void BuildACPITable(void) {
 			aml.FieldOp("DBG",ACPIAMLWriter::MaxPkgSize,ACPIFieldFlag::AccessType::DwordAcc|ACPIFieldFlag::UpdateRule::WriteAsZeros);
 			aml.FieldOpElement("DBGV",32);
 			aml.FieldOpEnd();
+
+			/* sleep states: SLP_TYPa, SLP_TYPb, reserved, reserved */
+			static const struct { const char *name; unsigned char slp_typ; } sleep_states[] = {
+				{ "_S0", ACPI_SLP_TYP_S0 }, { "_S1", ACPI_SLP_TYP_S1 }, { "_S5", ACPI_SLP_TYP_S5 }
+			};
+			for (const auto &s : sleep_states) {
+				const unsigned char slp_typ = s.slp_typ;
+				aml.NameOp(s.name).PackageOp();
+				aml.ByteOp(slp_typ).CountElement();
+				aml.ByteOp(slp_typ).CountElement();
+				aml.ByteOp(0).CountElement();
+				aml.ByteOp(0).CountElement();
+				aml.PackageOpEnd();
+			}
 		aml.ScopeOpEnd(); /* } end of Scope(\) */
 
-		aml.ScopeOp().RootCharOp().Name("_SB");
-			if (pcibus_enable) {
-				aml.DeviceOp("PCI0");
-					aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0A,0x00,0x03));
-					aml.NameOp("_ADR").DwordOp(0); /* [31:16] device [15:0] function */
-					aml.NameOp("_UID").DwordOp(0xD05B0C5);
-				aml.NameOp("_CRS").BufferOp().rtBegin(); /* ResourceTemplate() i.e. resource list */
-					aml.rtIO(
-						ACPIrtIO_16BitDecode,
-						0x0CF8,/*min*/
-						0x0CF8,/*max*/
-						0x01,/*align*/
-						0x4/*number of I/O ports req*/);
-					aml.rtEnd();
-				aml.BufferOpEnd();
-			}
-			else {
-				aml.DeviceOp("ISA");
-					aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0A,0x00,0x00));
-					aml.NameOp("_ADR").DwordOp(0); /* [31:16] device [15:0] function */
-					aml.NameOp("_UID").DwordOp(0xD05B0C5);
-				aml.DeviceOpEnd();
+		aml.ScopeOp().RootCharOp().Name("_PR");
+			aml.ProcessorOp("CPU0",0);
+		aml.ScopeOpEnd();
 
+		aml.ScopeOp().RootCharOp().Name("_SB");
+			if (pcibus_enable)
+				ACPI_DSDT_PCI(aml);
+			else
+				ACPI_DSDT_ISA(aml);
+			if (hpet_present) {
+				aml.DeviceOp("HPET");
+					aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x01,0x00,0x03));
+					aml.NameOp("_UID").DwordOp(0); /* as in the HPET table */
+					aml.NameOp("_CRS").BufferOp().rtBegin();
+						aml.rtMemFixed32(0/*read only*/,HPET_BASE,0x400);
+						aml.rtEnd();
+					aml.BufferOpEnd();
+				aml.DeviceOpEnd();
 			}
 		aml.ScopeOpEnd();
 
+		ACPI_DSDT_GPE(aml);
+
+		if (!aml.pkg_stack.empty()) E_Exit("ACPI DSDT: package left open");
 		assert(aml.writeptr() >= (dsdt.getptr()+dsdt.get_tablesize()));
 		assert(aml.writeptr() <= f);
 		dsdt.expandto((size_t)(aml.writeptr() - dsdt.getptr()));
@@ -10986,17 +11950,33 @@ void BuildACPITable(void) {
 		w = dsdt.finish();
 	}
 
-	{ /* Fixed ACPI Description Table (FACP) */
+	/* Fixed ACPI Description Table (FACP). With ACPI 2.0 there are two: the RSDT has one as in ACPI 1.0, the XSDT has the
+	 * longer one. The HAL of Windows 2000 needs that: it copies the FACP of the RSDT, however long it is, into a buffer of
+	 * 132 bytes, over pointers that it frees when the machine wakes from standby (blue screen 1Eh). */
+	const unsigned char facp2_rev = ACPI_version >= 0x600 ? 6 : (ACPI_version >= 0x500 ? 5 : (ACPI_version >= 0x300 ? 4 : 3));
+	/* ACPI 5.0 adds the sleep registers of machines without the PM1 registers, 6.0 the name of a hypervisor. Zero: not there. */
+	const unsigned int facp2_len = facp2_rev >= 6 ? 276 : (facp2_rev >= 5 ? 268 : 244);
+	for (unsigned int pass=0;pass < (acpi2 ? 2u : 1u);pass++) {
+		const bool facp2 = pass != 0;
 		ACPISysDescTableWriter facp;
 		const PhysPt facp_offset = acpiofs2phys( acpiptr2ofs( w ) );
 
-		host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)facp_offset);
-		rsdt_tw_ofs += 4;
+		if (facp2) {
+			unsigned char *entry = xsdt_tw.getptr(xsdt_tw_ofs,8);
+			host_writed(entry,(uint32_t)facp_offset);
+			host_writed(entry+4,0);
+			xsdt_tw_ofs += 8;
+		}
+		else {
+			host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)facp_offset);
+			rsdt_tw_ofs += 4;
+		}
 
-		facp.begin(w,f,116).setSig("FACP").setRev(1);
+		facp.begin(w,f,facp2 ? facp2_len : 116).setSig("FACP").setRev(facp2 ? facp2_rev : 1);
 		host_writed(w+36,acpiofs2phys( acpiptr2ofs( facs ) ) ); // FIRMWARE_CTRL (FACS table)
 		host_writed(w+40,acpiofs2phys( acpiptr2ofs( dsdt_base ) ) ); // DSDT
-		w[44] = 0; // dual PIC PC-AT type implementation
+		w[44] = 0; // dual PIC PC-AT type implementation, reserved in ACPI 2.0
+		if (facp2) w[45] = 1; // Preferred_PM_Profile: desktop
 		host_writew(w+46,ACPI_IRQ); // SCI_INT
 		host_writed(w+48,ACPI_SMI_CMD); // SCI_CMD (I/O port)
 		w[52] = ACPI_ENABLE_CMD; // what the guest writes to SMI_CMD to disable SMI ownership from BIOS during bootup
@@ -11005,13 +11985,65 @@ void BuildACPITable(void) {
 		host_writed(w+56,ACPI_PM1A_EVT_BLK); // PM1a_EVT_BLK event register block
 		host_writed(w+64,ACPI_PM1A_CNT_BLK); // PM1a_CNT_BLK control register block
 		host_writed(w+76,ACPI_PM_TMR_BLK); // PM_TMR_BLK power management timer control register block
+		host_writed(w+80,ACPI_GPE0_BLK); // GPE0_BLK general purpose event register block
 		w[88] = 4; // PM1_EVT_LEN
 		w[89] = 2; // PM1_CNT_LEN
 		w[90] = 0; // PM2_CNT_LEN
 		w[91] = 4; // PM_TM_LEN
-		host_writed(w+112,(1u << 0u)/*WBINVD*/);
+		w[92] = ACPI_GPE0_BLK_LEN; // GPE0_BLK_LEN
+		host_writew(w+96,0xFFFF); // P_LVL2_LAT, more than 100: no C2
+		host_writew(w+98,0xFFFF); // P_LVL3_LAT, more than 1000: no C3
+		/* PWR_BUTTON (bit 4) clear: the power button is the fixed one in the PM1 registers */
+		host_writed(w+112,(1u << 0u)/*WBINVD*/|(1u << 2u)/*PROC_C1*/|(1u << 5u)/*SLP_BUTTON: no fixed sleep button*/|(1u << 6u)/*FIX_RTC: no RTC wake status in PM1*/|
+			(facp2 ? (1u << 10u) : 0u)/*RESET_REG_SUP*/);
+		if (facp2) {
+			host_writew(w+109,(1u << 0u)/*LEGACY_DEVICES*/|(1u << 1u)/*8042*/|(no_msi_flag ? (1u << 3u) : 0u)/*MSI not supported*/); // IAPC_BOOT_ARCH
+			ACPI_WriteGASIO(w+116,ACPI_RESET_REG,1,1); // RESET_REG
+			w[128] = ACPI_RESET_VALUE; // RESET_VALUE
+			host_writed(w+132,host_readd(w+36)); // X_FIRMWARE_CTRL
+			host_writed(w+140,host_readd(w+40)); // X_DSDT
+			ACPI_WriteGASIO(w+148,ACPI_PM1A_EVT_BLK,w[88],2); // X_PM1a_EVT_BLK
+			ACPI_WriteGASIO(w+172,ACPI_PM1A_CNT_BLK,w[89],2); // X_PM1a_CNT_BLK
+			ACPI_WriteGASIO(w+208,ACPI_PM_TMR_BLK,w[91],4); // X_PM_TMR_BLK
+			ACPI_WriteGASIO(w+220,ACPI_GPE0_BLK,w[92],1); // X_GPE0_BLK
+			/* the blocks that do not exist are all zero */
+		}
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACP at 0x%lx len 0x%lx",(unsigned long)facp_offset,(unsigned long)facp.get_tablesize());
 		w = facp.finish();
+	}
+
+	if (apic_present) {
+		const PhysPt madt_offset = acpiofs2phys( acpiptr2ofs( w ) );
+		host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)madt_offset);
+		rsdt_tw_ofs += 4;
+		if (acpi2) {
+			unsigned char *entry = xsdt_tw.getptr(xsdt_tw_ofs,8);
+			host_writed(entry,(uint32_t)madt_offset);
+			host_writed(entry+4,0);
+			xsdt_tw_ofs += 8;
+		}
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI: MADT at 0x%lx",(unsigned long)madt_offset);
+		w = ACPI_MADT(w,f);
+	}
+
+	if (hpet_present) {
+		/* ACPI 2.0 has this table, but it is there for the guests that use the RSDT as well */
+		const PhysPt hpet_offset = acpiofs2phys( acpiptr2ofs( w ) );
+		host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)hpet_offset);
+		rsdt_tw_ofs += 4;
+		if (acpi2) {
+			unsigned char *entry = xsdt_tw.getptr(xsdt_tw_ofs,8);
+			host_writed(entry,(uint32_t)hpet_offset);
+			host_writed(entry+4,0);
+			xsdt_tw_ofs += 8;
+		}
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI: HPET at 0x%lx",(unsigned long)hpet_offset);
+		w = ACPI_HPET(w,f);
+	}
+
+	if (acpi2) {
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI: XSDT at 0x%lx len 0x%lx",(unsigned long)acpiofs2phys( acpiptr2ofs( xsdt ) ),(unsigned long)xsdt_tw.get_tablesize());
+		xsdt_tw.finish();
 	}
 
 	/* Finish RSDT */
@@ -11079,6 +12111,14 @@ private:
 	ACPI_BM_RLD = false;
 	ACPI_PM1_Status = 0;
 	ACPI_PM1_Enable = 0;
+	ACPI_GPE0_Enable = 0;
+	ACPI_GPE0_Status = 0;
+	ACPI_SLP_TYP = 0;
+	ACPI_Sleeping = false;
+	ACPI_SCI_Check(); /* releases the IRQ */
+	PIC_RemoveEvents(ACPI_PMTIMER_Event);
+
+	APIC_BIOSInit();
 
 	E280_table_entries = 0;
 
@@ -11139,21 +12179,40 @@ private:
 				/* Your 286 does not have ACPI and it never will.
 				 * Your 386 as well, but the 386 is 32-bit and the user might change it to 486 or higher later though, so we'll allow that */
 			}
-			else if (s == "1.0") {
-				ACPI_version = 0x100;
-				ACPI_REGION_SIZE = (256u << 10u); // 256KB
-			}
-			else if (s == "1.0b") {
-				ACPI_version = 0x10B;
-				ACPI_REGION_SIZE = (256u << 10u); // 256KB
+			else if (s != "off") {
+				static const struct { const char *name; uint32_t version; } versions[] = {
+					{ "1.0",  0x100 }, { "1.0b", 0x10B },
+					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C },
+					{ "3.0",  0x300 }, { "3.0a", 0x30A }, { "3.0b", 0x30B },
+					{ "4.0",  0x400 }, { "4.0a", 0x40A },
+					{ "5.0",  0x500 }, { "5.0a", 0x50A }, { "6.0",  0x600 }
+				};
+				for (const auto &v : versions) {
+					if (s == v.name) {
+						ACPI_version = v.version;
+						/* a power of 2, with room for the tables and below 8MB for the APICs */
+						const int kb = section->Get_int("acpi reserved size");
+						ACPI_REGION_SIZE = (256u << 10u); // 256KB
+						if (kb > 0) {
+							ACPI_REGION_SIZE = (64u << 10u);
+							while (ACPI_REGION_SIZE < (8u << 20u) && (ACPI_REGION_SIZE >> 10u) < (uint32_t)kb) ACPI_REGION_SIZE <<= 1u;
+							if ((ACPI_REGION_SIZE >> 10u) != (uint32_t)kb)
+								LOG_MSG("ACPI: \"acpi reserved size\" is %u KB instead of %d",(unsigned int)(ACPI_REGION_SIZE >> 10u),kb);
+						}
+					}
+				}
+				if (ACPI_version == 0)
+					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not known, ACPI is off",s.c_str());
 			}
 		}
 
-		/* TODO: Read from dosbox.conf */
+		ACPI_WantEBDA = false;
 		if (ACPI_version != 0) {
+			const int irq = section->Get_int("acpi sci irq");
 			ACPI_IRQ = 9;
-			ACPI_IO_BASE = 0x820;
-			ACPI_SMI_CMD = 0x828;
+			if (irq == 10 || irq == 11) ACPI_IRQ = irq;
+			else if (irq != 9 && irq != 2 && irq >= 0) LOG_MSG("ACPI: \"acpi sci irq\" cannot be %d, only 9, 10 or 11. Using 9",irq);
+			ACPI_WantEBDA = std::string(section->Get_string("acpi rsd ptr location")) == "ebda";
 		}
 	}
 
@@ -11315,7 +12374,7 @@ private:
              *      DOSBox-X does not yet emulate super high resolution nor does it emulate the 15khz 200-line "standard" mode.
              *      ref: https://github.com/joncampbell123/dosbox-x/issues/906#issuecomment-434513930
              *      ref: https://jisho.org/search?utf8=%E2%9C%93&keyword=%E8%B6%85 */
-            mem_writeb(0x501,0x20 | memsize_real_code);
+            mem_writeb(0x501,0x20 | (CPU_IsNEC() ? 0x40 : 0x00) | memsize_real_code);
 
             /* floppy mode bytes: all drives double sided, 80 cylinders for 640KB media (INT 1Bh DA 1xh/7xh),
              * 05CBh = 96h, as the BIOS sets them at boot (PC-9821 BIOS ROM) */
@@ -11445,6 +12504,23 @@ private:
         bios_has_exec_vga_bios = false;
         LOG(LOG_MISC,LOG_DEBUG)("BIOS: executing POST routine");
 
+	HPET_BIOSInit(ACPI_REGION_SIZE != 0 && !IS_PC98_ARCH); /* as ACPI_enabled below */
+	if (hpet_present && E280_table_entries < MAX_E280) {
+		BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+		ent.base = HPET_BASE;
+		ent.length = 0x1000;
+		ent.type = 2;/*Reserved*/
+	}
+
+	if (apic_present && E280_table_entries+2 <= MAX_E280) {
+		for (const uint32_t base : { IOAPIC_BASE, LAPIC_DEFAULT_BASE }) {
+			BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+			ent.base = base;
+			ent.length = 0x1000;
+			ent.type = 2;/*Reserved*/
+		}
+	}
+
 	if (ACPI_REGION_SIZE != 0 && !IS_PC98_ARCH) {
 		// place it just below the mirror of the BIOS at FFFF0000
 		ACPI_BASE = 0xFFFF0000 - ACPI_REGION_SIZE;
@@ -11453,10 +12529,44 @@ private:
 			ACPI_version>>8,ACPI_version&0xFF,
 			(unsigned long)ACPI_BASE,(unsigned long)(ACPI_BASE+ACPI_REGION_SIZE-1lu));
 
+		/* The tables and the FACS are in memory of their own, not in RAM that the guest could use after reading
+		 * them, so this is ACPI NVS (the FACS has to be) and not ACPI reclaim memory. */
+		if (E280_table_entries+2 <= MAX_E280) {
+			BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+			ent.base = ACPI_BASE;
+			ent.length = ACPI_REGION_SIZE;
+			ent.type = 4;/*ACPI NVS*/
+
+			BIOS_E280_entry &rom = E280_table[E280_table_entries++];
+			rom.base = 0xFFFF0000ul; /* mirror of the BIOS */
+			rom.length = 0x10000;
+			rom.type = 2;/*Reserved*/
+		}
+
 		ACPI_init();
 		ACPI_enabled = true;
 		ACPI_mem_enable(true);
 		memset(ACPI_buffer,0,ACPI_buffer_size);
+	}
+
+	/* PCI interrupts and the ACPI interrupt are level triggered */
+	if (!IS_PC98_ARCH && pcibus_enable) {
+		bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &line);
+		uint8_t pin,line;
+
+		for (unsigned int slot=0;slot < 32;slot++) {
+			if (PCI_GetInterrupt(0,slot,pin,line) && pin != 0) PIC_SetLevelTriggered(line);
+		}
+		if (ACPI_enabled) PIC_SetLevelTriggered((unsigned int)ACPI_IRQ);
+	}
+
+	if (!IS_PC98_ARCH) {
+		const char *date = BIOS_GetUserDate(static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("bios date"));
+		if (date == NULL) date = ACPI_enabled ? bios_date_string_acpi : bios_date_string_default;
+		if (bios_date_string != date) {
+			bios_date_string = date;
+			BIOS_WriteDate();
+		}
 	}
 
         // TODO: Anything we can test in the CPU here?
@@ -11494,6 +12604,10 @@ private:
         if (acpi_iocallout != IO_Callout_t_none) {
             IO_FreeCallout(acpi_iocallout);
             acpi_iocallout = IO_Callout_t_none;
+        }
+        if (acpi_debug_iocallout != IO_Callout_t_none) {
+            IO_FreeCallout(acpi_debug_iocallout);
+            acpi_debug_iocallout = IO_Callout_t_none;
         }
 
         if (BOCHS_PORT_E9) {
@@ -11875,11 +12989,35 @@ private:
             callback[13].Set_RealVec(0x0E,/*reinstall*/true);
             callback[15].Set_RealVec(0x18,/*reinstall*/true);
             callback[19].Set_RealVec(0x1B,/*reinstall*/true);
+
+            /* INT 75h: IRQ 13, an x87 exception. As the PC/AT BIOS does it, INT 2, where programs
+             * for the PC/XT expect the exceptions of the 8087 */
+            if (enable_slave_pic) {
+                static Bitu call_irq13 = 0;
+                /* the highest free callback: the other callbacks keep their numbers (save states) */
+                if (call_irq13 == 0) call_irq13 = CALLBACK_AllocateLast();
+                CALLBACK_Setup(call_irq13,NULL,CB_IRQ13,"irq 13 fpu");
+                RealSetVec(0x75,CALLBACK_RealPointer(call_irq13));
+            }
         }
 
         // FIXME: We're using IBM PC memory size storage even in PC-98 mode.
         //        This cannot be removed, because the DOS kernel uses this variable even in PC-98 mode.
         mem_writew(BIOS_MEMORY_SIZE,t_conv);
+
+        /* The Extended BIOS Data Area takes the last KB of conventional memory */
+        BIOS_EBDA_base = 0;
+        if (ACPI_enabled && ACPI_WantEBDA) {
+            if (t_conv >= 128 && t_conv <= 640 && machine != MCH_TANDY && machine != MCH_PCJR) {
+                BIOS_EBDA_base = (PhysPt)((t_conv - 1u) << 10u);
+                for (unsigned int i=0;i < 1024;i++) phys_writeb(BIOS_EBDA_base+i,0);
+                phys_writeb(BIOS_EBDA_base,1); /* size in KB */
+                mem_writew(BIOS_MEMORY_SIZE,(uint16_t)(t_conv - 1u));
+                mem_writew(BIOS_EXTENDED_BIOS_DATA_SEGMENT,(uint16_t)(BIOS_EBDA_base >> 4u));
+                if (E280_table_entries != 0 && E280_table[0].base == 0 && E280_table[0].length > BIOS_EBDA_base) E280_table[0].length = BIOS_EBDA_base;
+            }
+            else LOG_MSG("ACPI: no room for an Extended BIOS Data Area, the RSD PTR is in the BIOS");
+        }
         // According to Ripsaw, Tandy systems hold the real memory size in a normally reserved field [https://www.vogons.org/viewtopic.php?p=948898#p948898]
         // According to the PCjr hardware reference library that memory location means the same thing
         if (machine == MCH_PCJR || machine == MCH_TANDY) mem_writew(BIOS_MEMORY_SIZE+2,t_conv_real);
@@ -11928,7 +13066,10 @@ private:
                     real_writew(0x40,0xd2,0x0000);
                     real_writeb(0x40,0xd4,0xff);    /* tandy DAC init value */
                     real_writed(0x40,0xd6,0x00000000);
-                    /* install the DAC callback handler */
+                    /* install the DAC callback handler. A reset runs this again: free the ones from
+                     * before first, or all later callbacks get other numbers */
+                    delete tandy_DAC_callback[0];
+                    delete tandy_DAC_callback[1];
                     tandy_DAC_callback[0]=new CALLBACK_HandlerObject();
                     tandy_DAC_callback[1]=new CALLBACK_HandlerObject();
                     tandy_DAC_callback[0]->Install(&IRQ_TandyDAC,CB_IRET,"Tandy DAC IRQ");
@@ -12033,7 +13174,7 @@ private:
             config |= 0x40;
 
             // Bit 12 is "game I/O attached" for PCJr, Tandy and PC/XT, and 0 (not used) for PC/AT
-            if ((CPU_ArchitectureType == CPU_ARCHTYPE_8086) && (joytype != JOY_NONE))
+            if ((CPU_ArchitectureType == CPU_ARCHTYPE_8086 || CPU_IsNEC()) && (joytype != JOY_NONE))
                 config |= 0x1000;
 
             mem_writew(BIOS_CONFIGURATION,config);
@@ -12108,7 +13249,7 @@ private:
                         phys_writeb(data+3,0x00);                   // Submodel ID
                     }
                     phys_writeb(data+4,0x01);                   // Bios Revision
-                    phys_writeb(data+5,(1<<6)|(1<<5)|(1<<4));   // Feature Byte 1
+                    phys_writeb(data+5,(1<<6)|(1<<5)|(1<<4)|(BIOS_EBDA_base != 0 ? (1<<2) : 0)); // Feature Byte 1
                 }
                 phys_writeb(data+6,(1<<6));             // Feature Byte 2
                 phys_writeb(data+7,0);                  // Feature Byte 3
@@ -12119,6 +13260,7 @@ private:
 
         // ISA Plug & Play I/O ports
         if (!IS_PC98_ARCH && ISAPNPPORT) {
+            ISA_PNP_POST_Assign();
             ISAPNP_PNP_ADDRESS_PORT = new IO_WriteHandleObject;
             ISAPNP_PNP_ADDRESS_PORT->Install(0x279,isapnp_write_port,IO_MB);
             ISAPNP_PNP_DATA_PORT = new IO_WriteHandleObject;
@@ -12158,7 +13300,7 @@ private:
         if (!IS_PC98_ARCH && ISAPNPBIOS) {
             Bitu base;
             unsigned int i;
-            unsigned char c,tmp[256];
+            unsigned char c;
 
             isapnp_biosstruct_base = base = ROMBIOS_GetMemory(0x21,"ISA Plug & Play BIOS struct",/*paragraph alignment*/0x10);
 
@@ -12196,6 +13338,13 @@ private:
                 if (i != 8) c += phys_readb(base+i);
             }
             phys_writeb(base+8,0x100-c);        /* checksum value: set so that summing bytes across the struct == 0 */
+
+        }
+
+        // Device nodes for the PnP BIOS and for the ACPI tables
+        if (!IS_PC98_ARCH && (ISAPNPBIOS || ACPI_enabled)) {
+            unsigned char tmp[256];
+            unsigned int i;
 
             /* input device (keyboard) */
             if (!ISAPNP_RegisterSysDev(ISAPNP_sysdev_Keyboard,sizeof(ISAPNP_sysdev_Keyboard),true))
@@ -12381,18 +13530,31 @@ private:
 	if (ACPI_enabled) {
 		if (acpi_iocallout == IO_Callout_t_none)
 			acpi_iocallout = IO_AllocateCallout(IO_TYPE_MB);
-		if (acpi_iocallout == IO_Callout_t_none)
+		if (acpi_debug_iocallout == IO_Callout_t_none)
+			acpi_debug_iocallout = IO_AllocateCallout(IO_TYPE_MB);
+		if (acpi_iocallout == IO_Callout_t_none || acpi_debug_iocallout == IO_Callout_t_none)
 			E_Exit("Failed to get ACPI IO callout handle");
 
 		{
 			IO_CalloutObject *obj = IO_GetCallout(acpi_iocallout);
 			if (obj == NULL) E_Exit("Failed to get ACPI IO callout");
+			ACPI_ChooseIOBase((unsigned int)static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_hex("acpi iobase"));
 			obj->Install(ACPI_IO_BASE,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(0x20)),acpi_cb_port_r,acpi_cb_port_w);
+			IO_PutCallout(obj);
+
+			obj = IO_GetCallout(acpi_debug_iocallout);
+			if (obj == NULL) E_Exit("Failed to get ACPI IO callout");
+			obj->Install(ACPI_DEBUG_IO,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(0x10)),acpi_debug_cb_port_r,acpi_debug_cb_port_w);
 			IO_PutCallout(obj);
 		}
 
 		BuildACPITable();
+		INT10_SetupEmulatedCall();
 	}
+	BuildSMBIOSTable();
+
+        /* all the ROM code written above, over the one of before a reboot */
+        MEM_CodeWritten(0,0x110000);
 
         CPU_STI();
 
@@ -12922,6 +14084,12 @@ startfunction:
                 case CPU_ARCHTYPE_8086:
                     cpuType = "8086";
                     break;
+                case CPU_ARCHTYPE_V20:
+                    cpuType = "NEC V20";
+                    break;
+                case CPU_ARCHTYPE_V30:
+                    cpuType = "NEC V30";
+                    break;
                 case CPU_ARCHTYPE_80186:
                     cpuType = "80186";
                     break;
@@ -12943,6 +14111,12 @@ startfunction:
                 case CPU_ARCHTYPE_PMMXSLOW:
                     cpuType = "Pentium MMX";
                     break;
+                case CPU_ARCHTYPE_K6:
+                    cpuType = "AMD K6";
+                    break;
+                case CPU_ARCHTYPE_K6_2:
+                    cpuType = "AMD K6-2";
+                    break;
                 case CPU_ARCHTYPE_PPROSLOW:
                     cpuType = "Pentium Pro";
 		    break;
@@ -12951,6 +14125,15 @@ startfunction:
 		    break;
 		case CPU_ARCHTYPE_PENTIUMIII:
 		    cpuType = "Pentium III";
+		    break;
+		case CPU_ARCHTYPE_PENTIUM4:
+		    cpuType = "Pentium 4";
+		    break;
+		case CPU_ARCHTYPE_OPTERON:
+		    cpuType = "AMD Opteron";
+		    break;
+		case CPU_ARCHTYPE_COREI7:
+		    cpuType = "Core i7";
 		    break;
                 case CPU_ARCHTYPE_MIXED:
                     cpuType = "Auto (mixed)";
@@ -13427,6 +14610,7 @@ startfunction:
 
         for (size_t i=0;i < basic_size;i++)
             phys_writeb((PhysPt)(0xE8000u + i),rom[i]);
+        MEM_CodeWritten(0xE8000u,basic_size); /* over the entry stub, which just ran */
         return true;
     }
     static Bitu cb_pc98_entry__func(void) {
@@ -13530,8 +14714,7 @@ public:
         phys_writew(0xffff1,RealOff(BIOS_DEFAULT_RESET_LOCATION));  // offset
         phys_writew(0xffff3,RealSeg(BIOS_DEFAULT_RESET_LOCATION));  // segment
 
-        // write system BIOS date
-        for(Bitu i = 0; i < strlen(bios_date_string); i++) phys_writeb(0xffff5+i,(uint8_t)bios_date_string[i]);
+        BIOS_WriteDate();
 
         /* model byte */
         if (machine==MCH_TANDY || machine==MCH_AMSTRAD) phys_writeb(0xffffe,0xff);  /* Tandy model */
@@ -14111,6 +15294,10 @@ public:
             IO_FreeCallout(acpi_iocallout);
             acpi_iocallout = IO_Callout_t_none;
         }
+        if (acpi_debug_iocallout != IO_Callout_t_none) {
+            IO_FreeCallout(acpi_debug_iocallout);
+            acpi_debug_iocallout = IO_Callout_t_none;
+        }
 
         if (BOCHS_PORT_E9) {
             delete BOCHS_PORT_E9;
@@ -14178,6 +15365,198 @@ public:
     }
 };
 
+void *ACPI_PMTIMER_Event_PIC_Event = (void*)((uintptr_t)ACPI_PMTIMER_Event);	/* save state table (pic.cpp) */
+
+/* save states: the ACPI registers and the memory with the tables, where the guest and the BIOS share the FACS (global
+ * lock). The PM timer follows the emulator time, and its event and the level of the IRQ are in the PIC's state, which is
+ * loaded after this. Optional: states saved before it load, but without the ACPI state. */
+namespace {
+class SerializeACPI : public SerializeGlobalPOD {
+public:
+	SerializeACPI() : SerializeGlobalPOD("ACPI") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 2; /* 1: without S1 */
+
+	struct Registers {
+		uint32_t	pm1_status;
+		uint32_t	pm1_enable;
+		uint32_t	gpe0_enable;
+		uint8_t		sci_en;
+		uint8_t		bm_rld;
+		uint8_t		sci_asserted;
+		uint8_t		slp_typ;
+		/* since version 2 */
+		uint32_t	gpe0_status;
+		uint32_t	sleeping;
+	};
+	static const size_t registers_v1 = 4*4;
+
+	static void setRegisters(const Registers &r) {
+		ACPI_PM1_Status = r.pm1_status;
+		ACPI_PM1_Enable = r.pm1_enable;
+		ACPI_GPE0_Enable = r.gpe0_enable;
+		ACPI_SCI_EN = r.sci_en != 0;
+		ACPI_BM_RLD = r.bm_rld != 0;
+		ACPI_SCI_Asserted = r.sci_asserted != 0;
+		PIC_RestoreIRQLine(ACPI_IRQ,PIC_LINE_ACPI_SCI,ACPI_SCI_Asserted);
+		ACPI_SLP_TYP = r.slp_typ;
+		ACPI_GPE0_Status = r.gpe0_status;
+		ACPI_Sleeping = r.sleeping != 0;
+	}
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+		const uint8_t v = version;
+		WRITE_POD(&v,v);
+		const uint8_t present = (ACPI_enabled && ACPI_buffer != NULL) ? 1 : 0;
+		WRITE_POD(&present,present);
+		if (!present) return;
+
+		const uint32_t base = ACPI_BASE, size = (uint32_t)ACPI_buffer_size, acpiver = ACPI_version;
+		const int32_t irq = ACPI_IRQ;
+		WRITE_POD(&base,base);
+		WRITE_POD(&size,size);
+		WRITE_POD(&acpiver,acpiver);
+		WRITE_POD(&irq,irq);
+
+		Registers r = {};
+		r.pm1_status = ACPI_PM1_Status;
+		r.pm1_enable = ACPI_PM1_Enable;
+		r.gpe0_enable = ACPI_GPE0_Enable;
+		r.sci_en = ACPI_SCI_EN ? 1 : 0;
+		r.bm_rld = ACPI_BM_RLD ? 1 : 0;
+		r.sci_asserted = ACPI_SCI_Asserted ? 1 : 0;
+		r.slp_typ = ACPI_SLP_TYP;
+		r.gpe0_status = ACPI_GPE0_Status;
+		r.sleeping = ACPI_Sleeping ? 1 : 0;
+		WRITE_POD(&r,r);
+		WRITE_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
+		const uint32_t iobase = ACPI_IO_BASE; /* since 2026-12-27, older versions do not read it */
+		WRITE_POD(&iobase,iobase);
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+		uint8_t v = 0, present = 0;
+		READ_POD(&v,v);
+		if (v < 1 || v > version) {
+			LOG_MSG("ACPI: save state version %u not supported, ACPI state not loaded",(unsigned int)v);
+			return;
+		}
+		READ_POD(&present,present);
+
+		const bool have = ACPI_enabled && ACPI_buffer != NULL;
+		if (!present) {
+			if (have) {
+				LOG_MSG("ACPI: the save state is of a machine without ACPI (acpi=off)");
+				setRegisters(Registers());
+			}
+			return;
+		}
+
+		uint32_t base = 0, size = 0, acpiver = 0;
+		int32_t irq = -1;
+		READ_POD(&base,base);
+		READ_POD(&size,size);
+		READ_POD(&acpiver,acpiver);
+		READ_POD(&irq,irq);
+		if (!have || base != ACPI_BASE || size != ACPI_buffer_size || acpiver != ACPI_version || irq != ACPI_IRQ) {
+			LOG_MSG("ACPI: the save state needs acpi=%x.%x%s and the same ACPI settings, ACPI state not loaded",
+				(unsigned int)(acpiver >> 8u),(unsigned int)((acpiver >> 4u) & 0xFu),
+				(acpiver & 0xFu) ? std::string(1,(char)('a' + (acpiver & 0xFu) - 0xA)).c_str() : "");
+			setRegisters(Registers());
+			return;
+		}
+
+		Registers r = {};
+		READ_POD_SIZE(&r,v == 1 ? registers_v1 : sizeof(r));
+		std::vector<unsigned char> tables(ACPI_buffer_size);
+		READ_POD_SIZE(tables.data(),tables.size());
+		uint32_t iobase = 0;
+		READ_POD(&iobase,iobase);
+		if (stream.gcount() != (std::streamsize)sizeof(iobase)) iobase = ACPI_IO_BASE_DEFAULT; /* an older state. The stream cannot peek() */
+		if (iobase != ACPI_IO_BASE) {
+			LOG_MSG("ACPI: the save state needs \"acpi iobase=%x\", ACPI state not loaded",(unsigned int)iobase);
+			setRegisters(Registers());
+			return;
+		}
+		setRegisters(r);
+		memcpy(ACPI_buffer,tables.data(),tables.size());
+	}
+} dummy_acpi;
+
+/* save states: what the guest set up with the APM BIOS. In a new process the BIOS has no connection yet, and
+ * without it every call fails: Windows 98's idle call returns at once and the guest runs busy all the time.
+ * Optional: states saved before it load, but the connection stays as it is. */
+class SerializeAPM : public SerializeGlobalPOD {
+public:
+	SerializeAPM() : SerializeGlobalPOD("APM") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	struct State {
+		uint8_t		connected;
+		uint8_t		connect_mode;
+		uint8_t		connected_minor;
+		uint8_t		resume_suspend;
+		uint8_t		resume_standby;
+		uint8_t		inactivity_timer;
+	};
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+		const uint8_t v = version;
+		WRITE_POD(&v,v);
+		State s = {};
+		s.connected = apm_realmode_connected ? 1 : 0;
+		s.connect_mode = (uint8_t)APMBIOS_connect_mode;
+		s.connected_minor = (uint8_t)APM_BIOS_connected_minor_version;
+		s.resume_suspend = APM_ResumeNotificationFromSuspend ? 1 : 0;
+		s.resume_standby = APM_ResumeNotificationFromStandby ? 1 : 0;
+		s.inactivity_timer = APM_inactivity_timer ? 1 : 0;
+		WRITE_POD(&s,s);
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+		uint8_t v = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("APM BIOS: save state version %u not supported, APM state not loaded",(unsigned int)v);
+			return;
+		}
+		State s = {};
+		READ_POD(&s,s);
+		if (s.connected && !APMBIOS)
+			LOG_MSG("APM BIOS: the save state needs apmbios=true, the guest is not connected to the APM BIOS");
+		apm_realmode_connected = s.connected != 0 && APMBIOS;
+		APMBIOS_connect_mode = s.connect_mode;
+		APM_BIOS_connected_minor_version = s.connected_minor;
+		APM_ResumeNotificationFromSuspend = s.resume_suspend != 0;
+		APM_ResumeNotificationFromStandby = s.resume_standby != 0;
+		APM_inactivity_timer = s.inactivity_timer != 0;
+		PowerButtonClicks = 0; /* a click from before the load is not for this guest */
+	}
+} dummy_apm;
+
+/* save states: the PC-98 calendar as the guest set it, as a difference from the host clock, so that it goes on
+ * while the state is not loaded. Optional: states saved before it load, but the calendar stays as it is. */
+class SerializePC98Calendar : public SerializeGlobalPOD {
+public:
+	SerializePC98Calendar() : SerializeGlobalPOD("PC98_Calendar") {
+		registerPOD(pc98_calendar_offset);
+	}
+
+	bool optional() const override { return true; }
+} dummy_pc98_calendar;
+}
+
 void BIOS_Enter_Boot_Phase(void) {
     /* direct CS:IP right to the instruction that leads to the boot process */
     /* note that since it's a callback instruction it doesn't really matter
@@ -14225,8 +15604,8 @@ void BIOS_SetLPTPort(Bitu port, uint16_t baseaddr) {
 }
 
 void BIOS_PnP_ComPortRegister(Bitu port,Bitu irq) {
-    /* add to PnP BIOS */
-    if (ISAPNPBIOS) {
+    /* add to PnP BIOS and ACPI tables */
+    if (ISAPNPBIOS || ACPI_enabled) {
         unsigned char tmp[256];
         unsigned int i;
 
@@ -14298,6 +15677,8 @@ void BIOS_OnPowerOn(Section* sec) {
 
 void swapInNextDisk(bool pressed);
 void swapInPrevDisk(bool pressed);
+void swapInNextDiskA(bool pressed);
+void swapInNextDiskB(bool pressed);
 void swapInCD(bool pressed, bool rev);
 void swapInNextCD(bool pressed);
 void swapInPrevCD(bool pressed);
@@ -14363,6 +15744,13 @@ void BIOS_Init() {
     MAPPER_AddHandler(swapInPrevDisk, MK_o, MMODHOST | MMOD3, "swapimgrev", "Swap floppy drive (prev)", &item); /*  */
     item->set_text("Swap floppy drive (prev)");
 
+    /* the same for one of the drives, for software that has different disks in both */
+    MAPPER_AddHandler(swapInNextDiskA, MK_o, MMODHOST | MMOD1, "swapimga", "Swap disk in drive A", &item);
+    item->set_text("Swap disk in drive A");
+
+    MAPPER_AddHandler(swapInNextDiskB, MK_o, MMODHOST | MMOD2, "swapimgb", "Swap disk in drive B", &item);
+    item->set_text("Swap disk in drive B");
+
     MAPPER_AddHandler(swapInNextCD,MK_d,MMODHOST,"swapcd","Swap CD drive",&item); /* Variant of "Swap Image" for CDs */
     item->set_text("Swap CD drive");
 
@@ -14409,7 +15797,14 @@ void GEN_PowerButton(bool pressed) {
     if (!pressed)
         return;
 
-    if (PowerManagementEnabledButton()) {
+    if (IS_PC98_ARCH) {
+        /* power management not yet known or implemented */
+        LOG(LOG_MISC,LOG_WARN)("Power button: Not implemented for PC-98");
+    }
+    else if (ACPI_GuestEnabled()) { /* a guest that enabled ACPI does not use the APM BIOS */
+        ACPI_PowerButtonEvent();
+    }
+    else if (apm_realmode_connected) { /* guest has connected to the APM BIOS */
         PowerButtonClicks++;
     }
     else {
@@ -14425,8 +15820,8 @@ void ROMBIOS_Init() {
     Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
     Bitu oi;
 
-    /* This is GENERIC. Right now it only ties into the APM BIOS emulation.
-     * In the future, it will also tie into the ACPI emulation. We'll have
+    /* This is GENERIC. It ties into the ACPI emulation if the guest has
+     * enabled ACPI, and the APM BIOS emulation otherwise. We'll have
      * menu items to trigger specific APM/ACPI events of course, but for
      * the mapper, we'll try not to confuse the user with APM vs ACPI for
      * the same reason PC manufacturers don't have two power buttons for
@@ -14508,6 +15903,7 @@ void ROMBIOS_Init() {
     rombios_alloc.name = "ROM BIOS";
     rombios_alloc.topDownAlloc = true;
     rombios_alloc.initSetRange(rombios_minimum_location,0xFFFF0 - 1);
+    smbios_base = 0;
 
     if (IS_PC98_ARCH) {
 	    /* TODO: Is this needed? And where? */

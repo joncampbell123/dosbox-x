@@ -35,6 +35,24 @@ void KVM_CoreShutdown(void);
 
 /* The CPU core (cpudecoder) */
 Bits CPU_Core_KVM_Run(void);
+
+/* The KVM core is the CPU core and has not given up (fallen back to the normal core) */
+bool KVM_CoreInUse(void);
+
+/* Long mode: an interrupt from the PIC (or an NMI, vector 2) that the vCPU has to deliver */
+void KVM_LongInterrupt(uint8_t num);
+
+/* This core runs the guest, or waits in HLT for it */
+bool KVM_IsCore(void);
+/* An NMI for the guest while its registers are in the vCPU, which delivers it. False: DOSBox-X has to do it */
+bool KVM_GiveNMI(void);
+
+/* Save states: the guest's time stamp counter, if the vCPU has it (false: CPU_RDTSC() does), and setting it to
+ * what it was at the emulated time when. It goes on from there when the guest runs under KVM again */
+bool KVM_GetTSC(int64_t &tsc);
+void KVM_SetTSC(int64_t tsc,double when);
+/* It stops until the guest runs again */
+void KVM_HoldTSC(void);
 #endif
 
 #endif

@@ -1,0 +1,9 @@
+● The Windows 98 shutdown hang is a Windows bug, not a fault in the KVM core, so there's no code change. The same tests also turned up a different problem that's still open: a few
+  boots in a hundred fail before Windows finishes starting.
+
+  Shutdown hang: explained
+  - My test program forces a shutdown while Explorer is still starting, then exits at once. That can crash KERNEL32, and Windows then waits behind an error box that no longer takes
+    input.
+  - The same crash, at the same address, also happened once on the dynamic core. KVM's timing just hits it more often.
+  - With the shutdown 15 seconds later, from a settled desktop, all 93 KVM runs that got that far shut down properly.
+

@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:Japanese
 :DOSBOX-X:CODEPAGE:932
-:DOSBOX-X:VERSION:2026.12.01
+:DOSBOX-X:VERSION:2027.01.01
 :DOSBOX-X:REMARK:PC-98, JEGA, DOS/V エミュレーション、または とコード ページ 932 の日本語フォントを使用して、日本語の表示と印刷を直接サポートします
 :AUTOEXEC_CONFIGFILE_HELP
 このセクションに記載の行は起動時に実行されます。
@@ -1750,7 +1750,7 @@ DOSBox-Xへようこそ !
 [32m例[37m: 出力オプション[33mTrueType font[37m,[33mOpenGL pixel-perfect[37mを試して下さい
 .
 :SHELL_STARTUP_TEXT2_PC98
-[33m設定ツール[37mの起動 [31mhost+C[37m. host キーは [32mF11[37m.                         
+[33m設定ツール[37mの起動 [31mhost+C[37m. host キーは [32m{host}[37m.                         
 [33mマッパーエディタ[37m(キー設定)の起動 [31mhost+M[37m.                          
 全画面表示とウィンドウ表示の切替 [31mhost+F[37m.                          
 エミュレーション速度の調整       [31mhost+プラス[37m[37m または [31mhost+マイナス[37m.
@@ -1777,9 +1777,9 @@ DOSBox-Xへようこそ !
 [36m便利なデフォルトのショートカット                                            [37m
 .
 :SHELL_STARTUP_TEXT2
-- 全画面表示とウィンドウ表示の切替 [31mF11 [37m+ [31mF[37m                                  [37m
-- [33m設定ツール[37m の起動 [31mF11 [37m+ [31mC[37m[37m, [33mマッパーエディタ[37m の起動 [31mF11 [37m+ [31mM[37m                [37m
-- エミュレーション速度の調整 [31mF11 [37m+ [31mプラス[37m[37m または [31mF11 [37m+ [31mマイナス[37m             [37m
+- 全画面表示とウィンドウ表示の切替 [31m{host} [37m+ [31mF[37m                                  [37m
+- [33m設定ツール[37m の起動 [31m{host} [37m+ [31mC[37m[37m, [33mマッパーエディタ[37m の起動 [31m{host} [37m+ [31mM[37m                [37m
+- エミュレーション速度の調整 [31m{host} [37m+ [31mプラス[37m[37m または [31m{host} [37m+ [31mマイナス[37m             [37m
 .
 :SHELL_STARTUP_DOSV
 [32mDOS/V モード[37mが実行中。 一般的なDOS環境には [32mTTF CJK モード[37mもお試しください。 
@@ -3873,11 +3873,13 @@ El Torito ブートセクタが読み取れません。
 :PROGRAM_IMGMAKE_ROOTDIR
 無効な -rootdir オプションです。
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 ブートセクタの位置が不正です。
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 健全性チェック: ボリュームサイズの位置が不正です。
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 健全性チェック: FAT テーブルの位置が不正です。

@@ -611,13 +611,42 @@ uint8_t VESA_GetCPUWindow(uint8_t window,uint16_t & address) {
 }
 
 
+void VGA_SetSyncControl(uint8_t val);
+uint8_t VGA_GetSyncControl(void);
+
+/* VBE/PM 1.0 (AX=4F10h): monitor power states through the sync signals. func = BL, BH in state */
+uint8_t VESA_PowerManagement(uint8_t func,uint8_t &state,uint8_t &version) {
+	static const uint8_t hsync_off = 0x10, vsync_off = 0x40; /* as in SR0D of the S3 cards */
+
+	switch (func) {
+		case 0x00: /* capabilities */
+			version = 0x10;
+			state = 0x07; /* standby, suspend, off; no reduced on */
+			return VESA_SUCCESS;
+		case 0x01: /* set the state */
+			switch (state) {
+				case 0x00: VGA_SetSyncControl(0); return VESA_SUCCESS;
+				case 0x01: VGA_SetSyncControl(hsync_off); return VESA_SUCCESS;
+				case 0x02: VGA_SetSyncControl(vsync_off); return VESA_SUCCESS;
+				case 0x04: VGA_SetSyncControl(hsync_off | vsync_off); return VESA_SUCCESS;
+				default: return VESA_FAIL;
+			}
+		case 0x02: /* get the state */
+			state = ((VGA_GetSyncControl() & 0x30u) ? 0x01u : 0x00u) | ((VGA_GetSyncControl() & 0xC0u) ? 0x02u : 0x00u);
+			if (state == 0x03) state = 0x04;
+			return VESA_SUCCESS;
+		default:
+			return VESA_FAIL;
+	}
+}
+
 uint8_t VESA_SetPalette(PhysPt data,Bitu index,Bitu count,bool wait) {
 //Structure is (vesa 3.0 doc): blue,green,red,alignment
 	if (index>255) return VESA_FAIL;
 	if (index+count>256) return VESA_FAIL;
 	
 	// Wait for retrace if requested
-	if (wait) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
+	if (wait && !INT10_InEmulatedCall) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
 	
 	IO_Write(0x3c8,(uint8_t)index);
 	while (count) {
@@ -892,7 +921,7 @@ uint8_t VESA_SetDisplayStart(uint16_t x,uint16_t y,bool wait) {
 		dosbox_int_pop_save_state();
 
 		// Wait for retrace if requested
-		if (wait) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
+		if (wait && !INT10_InEmulatedCall) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
 
 		return VESA_SUCCESS;
 	}
@@ -948,7 +977,7 @@ uint8_t VESA_SetDisplayStart(uint16_t x,uint16_t y,bool wait) {
 	IO_Write(0x3c0,(uint8_t)new_panning);
 
 	// Wait for retrace if requested
-	if (wait) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
+	if (wait && !INT10_InEmulatedCall) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
 
 	return VESA_SUCCESS;
 }

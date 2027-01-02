@@ -18,6 +18,8 @@
 
 
 #include <string.h>
+#include <algorithm>
+#include <vector>
 
 #include "dosbox.h"
 #include "logging.h"
@@ -26,6 +28,8 @@
 #include "inout.h"
 #include "int10.h"
 #include "callback.h"
+#include "paging.h"
+#include "regs.h"
 #include "jfont.h"
 
 bool int10_vga_bios_vector = true;
@@ -859,6 +863,295 @@ void INT10_SetupRomMemoryChecksum(void) {
 		sum = (uint8_t)((256 - (Bitu)sum)&0xff);
 		phys_writeb(rom_base + last_rombyte,sum);
 	}
+}
+
+/* INT 10h for guests that emulate the BIOS's code instead of running it on the CPU.
+ *
+ * Windows Vista and later call the video BIOS with an x86 emulator in the HAL. It interprets the code at the INT 10h
+ * vector while the CPU is in protected mode, and stops at the callback instruction that DOSBox-X's BIOS consists of,
+ * which only DOSBox-X's CPU cores know: every call failed, and Windows Vista stayed at "Windows is loading files" since
+ * it could not set a video mode. What such an emulator does pass on is port I/O. So, if ACPI is enabled (those versions
+ * of Windows need it), INT 10h points at code in the VGA BIOS that asks port ACPI_IO_BASE+18h who runs it. In real and
+ * virtual 8086 mode it goes on to the BIOS as always. Otherwise it writes the registers to the port, DOSBox-X runs
+ * INT10_Handler() with them, and the code reads the registers back.
+ *
+ * The emulator has its own idea of the memory below A0000h (the HAL has a copy of the first 2KB and a buffer of 4KB at
+ * 2000:0000), so the buffer a function has at ES:reg goes through the port as well. The handler sees it at that address
+ * in the real memory, which is put back afterwards: that may be any page of Windows. */
+#define INT10_EMUCALL_QUERY	0x4531u		/* written to ask, and read back if the code is being emulated */
+
+bool INT10_InEmulatedCall = false;		/* the CPU is not in the BIOS: do not run guest code or let time pass */
+
+extern unsigned int ACPI_IO_BASE;
+
+namespace {
+	enum EmuCallReg { ECR_AX=0,ECR_DX,ECR_BX,ECR_CX,ECR_SI,ECR_DI,ECR_BP,ECR_DS,ECR_ES,ECR_COUNT };
+	enum EmuCallState { ECS_Idle=0,ECS_Answer,ECS_Regs,ECS_Command,ECS_BufferIn,ECS_BufferOut,ECS_Result };
+
+	struct EmuCall {
+		EmuCallState			state = ECS_Idle;
+		unsigned int			pos = 0;
+		uint16_t			regs[ECR_COUNT] = {};
+		uint16_t			command[4] = {};	/* what to do (0 none, 1 read, 2 write), length, offset, segment */
+		std::vector<uint8_t>		buffer;
+		uint16_t			buf_ofs = 0;
+		bool				buf_out = false;	/* the function writes to the buffer */
+	} emucall;
+}
+
+/* The buffer of the function in emucall.regs */
+static void INT10_EmuCallBuffer(void) {
+	const uint16_t * const r = emucall.regs;
+	const uint8_t ah = r[ECR_AX] >> 8u,al = r[ECR_AX] & 0xFFu,bh = r[ECR_BX] >> 8u,bl = r[ECR_BX] & 0xFFu,dl = r[ECR_DX] & 0xFFu;
+	EmuCallReg reg = ECR_DX;
+	Bitu len = 0;
+	bool out = false;
+
+	switch (ah) {
+		case 0x10: /* palette */
+			if (al == 0x02 || al == 0x09) len = 17;
+			else if (al == 0x12 || al == 0x17) len = r[ECR_CX] * 3u;
+			out = (al == 0x09 || al == 0x17);
+			break;
+		case 0x11: /* load font */
+			reg = ECR_BP;
+			if (al == 0x00 || al == 0x10) len = (Bitu)r[ECR_CX] * bh;
+			break;
+		case 0x13: /* write string */
+			reg = ECR_BP;
+			len = r[ECR_CX] * ((al & 2u) ? 2u : 1u);
+			break;
+		case 0x1B: /* functionality and state */
+			reg = ECR_DI;
+			len = 64;
+			out = true;
+			break;
+		case 0x1C: /* save, restore video state */
+			reg = ECR_BX;
+			if (al == 1 || al == 2) len = INT10_VideoState_GetSize(r[ECR_CX]) * 64u;
+			out = (al == 1);
+			break;
+		case 0x4F: /* VBE */
+			reg = ECR_DI;
+			if (al == 0x00) { len = 512; out = true; }
+			else if (al == 0x01) { len = 256; out = true; }
+			else if (al == 0x04) {
+				reg = ECR_BX;
+				if (dl == 1 || dl == 2) len = INT10_VideoState_GetSize(r[ECR_CX]) * 64u;
+				out = (dl == 1);
+			}
+			else if (al == 0x09) { len = r[ECR_CX] * 4u; out = (bl == 1); }
+			break;
+		default:
+			break;
+	}
+
+	emucall.buf_ofs = r[reg];
+	emucall.buf_out = out;
+	emucall.buffer.assign((size_t)std::min(len,(Bitu)(0x10000u - r[reg])),0);
+}
+
+/* A block of the guest's memory for the code in the ROM to read (1) or write (2), or none (0) */
+static void INT10_EmuCallCommand(uint16_t what) {
+	emucall.command[0] = what;
+	emucall.command[1] = (uint16_t)emucall.buffer.size();
+	emucall.command[2] = emucall.buf_ofs;
+	emucall.command[3] = emucall.regs[ECR_ES];
+	emucall.state = ECS_Command;
+	emucall.pos = 0;
+}
+
+static void INT10_EmuCallRun(void) {
+	Bitu INT10_Handler(void);
+
+	/* The CPU is in the middle of the emulator, in protected mode with paging */
+	CPU_SyncRegisters();
+	const CPU_Regs old_regs = cpu_regs;
+	const Segments old_segs = Segs;
+	const bool old_pmode = cpu.pmode;
+	const bool old_paging = paging.enabled;
+
+	cpu.pmode = false;
+	paging.enabled = false;
+	PAGING_ClearTLB();
+
+	uint16_t * const r = emucall.regs;
+	reg_eax = r[ECR_AX]; reg_ebx = r[ECR_BX]; reg_ecx = r[ECR_CX]; reg_edx = r[ECR_DX];
+	reg_esi = r[ECR_SI]; reg_edi = r[ECR_DI]; reg_ebp = r[ECR_BP];
+	SegSet16(ds,r[ECR_DS]);
+	SegSet16(es,r[ECR_ES]);
+
+	const PhysPt buf = PhysMake(r[ECR_ES],emucall.buf_ofs);
+	const size_t len = emucall.buffer.size();
+	std::vector<uint8_t> saved(len);
+	const bool vbe2 = (reg_ax == 0x4F00 && len >= 4 && !memcmp(emucall.buffer.data(),"VBE2",4));
+	const bool vbeinfo = (reg_ax == 0x4F00);
+	for (size_t i=0;i < len;i++) {
+		saved[i] = mem_readb(buf+(PhysPt)i);
+		mem_writeb(buf+(PhysPt)i,emucall.buffer[i]);
+	}
+
+	INT10_InEmulatedCall = true;
+	INT10_Handler();
+	INT10_InEmulatedCall = false;
+
+	for (size_t i=0;i < len;i++) {
+		emucall.buffer[i] = mem_readb(buf+(PhysPt)i);
+		mem_writeb(buf+(PhysPt)i,saved[i]);
+	}
+	/* a caller that does not ask for VBE 2.0 information has a buffer of 256 bytes */
+	if (vbeinfo && !vbe2 && len > 256) emucall.buffer.resize(256);
+
+	r[ECR_AX] = reg_ax; r[ECR_BX] = reg_bx; r[ECR_CX] = reg_cx; r[ECR_DX] = reg_dx;
+	r[ECR_SI] = reg_si; r[ECR_DI] = reg_di; r[ECR_BP] = reg_bp;
+	r[ECR_DS] = SegValue(ds); r[ECR_ES] = SegValue(es);
+
+	cpu_regs = old_regs;
+	Segs = old_segs;
+	cpu.pmode = old_pmode;
+	paging.enabled = old_paging;
+	PAGING_ClearTLB();
+}
+
+void INT10_EmuCallWrite(Bitu /*port*/,Bitu val,Bitu iolen) {
+	if (iolen == 2 && val == INT10_EMUCALL_QUERY && emucall.state != ECS_Regs) {
+		CPU_SyncRegisters();
+		emucall.state = (cpu.pmode && !(reg_flags & FLAG_VM)) ? ECS_Answer : ECS_Idle;
+		emucall.pos = 0;
+	}
+	else if (emucall.state == ECS_Regs && iolen == 2) {
+		emucall.regs[emucall.pos++] = (uint16_t)val;
+		if (emucall.pos == ECR_COUNT) {
+			LOG(LOG_INT10,LOG_DEBUG)("INT 10h from an x86 emulator: AX=%04x BX=%04x CX=%04x DX=%04x",
+				emucall.regs[ECR_AX],emucall.regs[ECR_BX],emucall.regs[ECR_CX],emucall.regs[ECR_DX]);
+			INT10_EmuCallBuffer();
+			if (!emucall.buffer.empty()) {
+				INT10_EmuCallCommand(1);
+			}
+			else {
+				INT10_EmuCallRun();
+				INT10_EmuCallCommand(0);
+			}
+		}
+	}
+	else if (emucall.state == ECS_BufferIn && iolen == 1) {
+		emucall.buffer[emucall.pos++] = (uint8_t)val;
+		if (emucall.pos == emucall.buffer.size()) {
+			const uint16_t es_in = emucall.regs[ECR_ES];
+			INT10_EmuCallRun();
+			INT10_EmuCallCommand(emucall.buf_out ? 2 : 0);
+			emucall.command[3] = es_in;
+		}
+	}
+}
+
+Bitu INT10_EmuCallRead(Bitu /*port*/,Bitu iolen) {
+	if (iolen == 2) {
+		if (emucall.state == ECS_Answer) {
+			emucall.state = ECS_Regs;
+			emucall.pos = 0;
+			return INT10_EMUCALL_QUERY;
+		}
+		else if (emucall.state == ECS_Command) {
+			const uint16_t v = emucall.command[emucall.pos++];
+			if (emucall.command[0] == 0) emucall.state = ECS_Result;
+			else if (emucall.pos == 4) emucall.state = (emucall.command[0] == 1) ? ECS_BufferIn : ECS_BufferOut;
+			if (emucall.state != ECS_Command) emucall.pos = 0;
+			return v;
+		}
+		else if (emucall.state == ECS_Result) {
+			/* in the order the code in the ROM takes them: AX and DX last */
+			static const uint8_t order[ECR_COUNT] = { ECR_BX,ECR_CX,ECR_SI,ECR_DI,ECR_BP,ECR_DS,ECR_ES,ECR_DX,ECR_AX };
+			const uint16_t v = emucall.regs[order[emucall.pos++]];
+			if (emucall.pos == ECR_COUNT) emucall.state = ECS_Idle;
+			return v;
+		}
+	}
+	else if (iolen == 1 && emucall.state == ECS_BufferOut) {
+		const uint8_t v = emucall.buffer[emucall.pos++];
+		if (emucall.pos == emucall.buffer.size()) INT10_EmuCallCommand(0);
+		return v;
+	}
+
+	return (iolen >= 4) ? 0xFFFFFFFFu : ((1u << (iolen * 8u)) - 1u);
+}
+
+/* After the rest of the VGA BIOS is there. Appended to it, so that nothing in it moves. */
+void INT10_SetupEmulatedCall(void) {
+	extern bool VGA_BIOS_use_rom;
+	RealPt GetSystemBiosINT10Vector(void);
+
+	emucall.state = ECS_Idle;
+
+	const PhysPt rom_base = PhysMake(0xc000,0);
+	const RealPt biosint10 = GetSystemBiosINT10Vector();
+
+	/* the JMP that INT10_SetupRomMemory() made, which it makes again when the machine restarts */
+	if (!IS_EGAVGA_ARCH || VGA_BIOS_use_rom || !int10_vga_bios_vector || biosint10 == 0) return;
+	if (phys_readb(rom_base+0xEE) != 0xEA || phys_readd(rom_base+0xEF) != biosint10) return;
+
+	const uint8_t port_l = (uint8_t)((ACPI_IO_BASE + 0x18u) & 0xFFu),port_h = (uint8_t)((ACPI_IO_BASE + 0x18u) >> 8u);
+	const uint8_t code[] = {
+		0x52,				/* 00 PUSH DX */
+		0x50,				/* 01 PUSH AX */
+		0xBA,port_l,port_h,		/* 02 MOV DX,port */
+		0xB8,INT10_EMUCALL_QUERY & 0xFFu,INT10_EMUCALL_QUERY >> 8u, /* 05 MOV AX,query */
+		0xEF,				/* 08 OUT DX,AX */
+		0xED,				/* 09 IN AX,DX */
+		0x3D,INT10_EMUCALL_QUERY & 0xFFu,INT10_EMUCALL_QUERY >> 8u, /* 0A CMP AX,query */
+		0x74,0x07,			/* 0D JE 16h */
+		0x58,				/* 0F POP AX */
+		0x5A,				/* 10 POP DX */
+		0xEA,(uint8_t)biosint10,(uint8_t)(biosint10 >> 8u),(uint8_t)(biosint10 >> 16u),(uint8_t)(biosint10 >> 24u), /* 11 JMP FAR */
+		0x58,0xEF,			/* 16 POP AX; OUT DX,AX (AX) */
+		0x58,0xEF,			/* 18 POP AX; OUT DX,AX (DX) */
+		0x89,0xD8,0xEF,			/* 1A MOV AX,BX; OUT DX,AX */
+		0x89,0xC8,0xEF,			/* 1D MOV AX,CX; OUT DX,AX */
+		0x89,0xF0,0xEF,			/* 20 MOV AX,SI; OUT DX,AX */
+		0x89,0xF8,0xEF,			/* 23 MOV AX,DI; OUT DX,AX */
+		0x89,0xE8,0xEF,			/* 26 MOV AX,BP; OUT DX,AX */
+		0x8C,0xD8,0xEF,			/* 29 MOV AX,DS; OUT DX,AX */
+		0x8C,0xC0,0xEF,			/* 2C MOV AX,ES; OUT DX,AX */
+		0xFC,				/* 2F CLD */
+		0xED,				/* 30 IN AX,DX (command) */
+		0x09,0xC0,			/* 31 OR AX,AX */
+		0x74,0x20,			/* 33 JZ 55h */
+		0x89,0xC3,			/* 35 MOV BX,AX */
+		0xED,0x89,0xC1,			/* 37 IN AX,DX; MOV CX,AX */
+		0xED,0x89,0xC6,0x89,0xC7,	/* 3A IN AX,DX; MOV SI,AX; MOV DI,AX */
+		0xED,0x8E,0xD8,0x8E,0xC0,	/* 3F IN AX,DX; MOV DS,AX; MOV ES,AX */
+		0x80,0xFB,0x01,			/* 44 CMP BL,1 */
+		0x75,0x06,			/* 47 JNE 4Fh */
+		0xAC,0xEE,			/* 49 LODSB; OUT DX,AL */
+		0xE2,0xFC,			/* 4B LOOP 49h */
+		0xEB,0xE1,			/* 4D JMP 30h */
+		0xEC,0xAA,			/* 4F IN AL,DX; STOSB */
+		0xE2,0xFC,			/* 51 LOOP 4Fh */
+		0xEB,0xDB,			/* 53 JMP 30h */
+		0xED,0x89,0xC3,			/* 55 IN AX,DX; MOV BX,AX */
+		0xED,0x89,0xC1,			/* 58 IN AX,DX; MOV CX,AX */
+		0xED,0x89,0xC6,			/* 5B IN AX,DX; MOV SI,AX */
+		0xED,0x89,0xC7,			/* 5E IN AX,DX; MOV DI,AX */
+		0xED,0x89,0xC5,			/* 61 IN AX,DX; MOV BP,AX */
+		0xED,0x8E,0xD8,			/* 64 IN AX,DX; MOV DS,AX */
+		0xED,0x8E,0xC0,			/* 67 IN AX,DX; MOV ES,AX */
+		0xED,0x50,			/* 6A IN AX,DX; PUSH AX (DX) */
+		0xED,				/* 6C IN AX,DX (AX) */
+		0x5A,				/* 6D POP DX */
+		0xCF				/* 6E IRET */
+	};
+
+	/* the last byte is the checksum */
+	if (int10.rom.used + sizeof(code) >= VGA_BIOS_Size) {
+		LOG_MSG("VGA BIOS: no space for the INT 10h entry point that Windows Vista needs, see \"vga bios size override\"");
+		return;
+	}
+
+	for (size_t i=0;i < sizeof(code);i++) phys_writeb(rom_base+int10.rom.used+(PhysPt)i,code[i]);
+	phys_writew(rom_base+0xEF,(uint16_t)int10.rom.used);
+	phys_writew(rom_base+0xF1,0xC000);
+	int10.rom.used += (uint16_t)sizeof(code);
+	INT10_SetupRomMemoryChecksum();
 }
 
 

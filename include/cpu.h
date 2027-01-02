@@ -39,16 +39,22 @@
 #define CPU_ARCHTYPE_MIXED			0xfe
 #define CPU_ARCHTYPE_8086			0x05
 #define CPU_ARCHTYPE_80186			0x15
+#define CPU_ARCHTYPE_V20			0x16	/* NEC V20: 80186 instructions, 8086 bus and flags (core_v20.cpp) */
+#define CPU_ARCHTYPE_V30			0x17	/* NEC V30: a V20 with a 16-bit bus */
 #define CPU_ARCHTYPE_286			0x25
 #define CPU_ARCHTYPE_386			0x35
 #define CPU_ARCHTYPE_486OLD			0x40
 #define CPU_ARCHTYPE_486NEW			0x45
 #define CPU_ARCHTYPE_PENTIUM			0x50
 #define CPU_ARCHTYPE_PMMXSLOW			0x55
+#define CPU_ARCHTYPE_K6				0x56	/* AMD K6: a Pentium MMX with SYSCALL/SYSRET */
+#define CPU_ARCHTYPE_K6_2			0x58	/* AMD K6-2: and 3DNow!, global pages */
 #define CPU_ARCHTYPE_PPROSLOW			0x60
 #define CPU_ARCHTYPE_PENTIUMII			0x65
 #define CPU_ARCHTYPE_PENTIUMIII			0x6A
 #define CPU_ARCHTYPE_PENTIUM4			0x6F
+#define CPU_ARCHTYPE_COREI7			0x7D	/* Intel Core i7 (Nehalem): 64-bit mode, SSE up to SSE4.2 */
+#define CPU_ARCHTYPE_OPTERON			0x7F	/* AMD Opteron (K8): SSE2, 3DNow! with its extensions, SYSCALL, NX */
 
 #define FPU_ARCHTYPE_8087			0x00
 #define FPU_ARCHTYPE_287			0x20
@@ -56,12 +62,32 @@
 #define FPU_ARCHTYPE_BEST			0xfe
 #define FPH_ARCHTYPE_EXPERIMENTAL		0xff
 
+/* NEC V20: IRET and POPF may change the mode flag (MD, bit 15 of the flags: 0 in 8080 mode). Only from
+ * BRKEM to RETEM, otherwise MD stays 1. */
+extern bool CPU_V20_MDWriteEnable;
+
 /* CPU Cycle Timing */
 extern cpu_cycles_count_t CPU_Cycles;
 extern cpu_cycles_count_t CPU_CycleLeft;
 extern cpu_cycles_count_t CPU_CycleMax;
 extern cpu_cycles_count_t CPU_OldCycleMax;
 extern cpu_cycles_count_t CPU_CyclePercUsed;
+
+/* The lowest cycle count the auto-adjustment (cycles=max) may set, at 100%. On a busy host it went
+ * down to a few hundred, where the guest cannot finish a 1000 Hz timer interrupt before the next one
+ * (Windows 98: they nest until the kernel's stack is full). Lower does not save much host time, since
+ * the devices and the display cost the same; the emulation falls behind the host's time instead. */
+#define CPU_CYCLES_AUTO_FLOOR		2000
+static INLINE int32_t CPU_CyclesAutoFloor(void) {
+	const int32_t c = (int32_t)((int64_t)CPU_CYCLES_AUTO_FLOOR * CPU_CyclePercUsed / 100);
+	return (c > CPU_CYCLES_LOWER_LIMIT) ? c : CPU_CYCLES_LOWER_LIMIT;
+}
+/* the same for the current core: the KVM core has its own (its cycles are nanoseconds) */
+extern int32_t (*CPU_CyclesFloorHook)(void);
+static INLINE int32_t CPU_CyclesFloor(void) {
+	return (CPU_CyclesFloorHook != NULL) ? CPU_CyclesFloorHook() : CPU_CyclesAutoFloor();
+}
+
 extern cpu_cycles_count_t CPU_CycleLimit;
 extern cpu_cycles_count_t CPU_IODelayRemoved;
 extern cpu_cycles_count_t CPU_CyclesSet;
@@ -83,12 +109,63 @@ static inline bool CPU_IsPentiumP5(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM || CPU_ArchitectureType == CPU_ARCHTYPE_PMMXSLOW;
 }
 
-/* A 386 with a 4GB (FFFFFFFFh) segment limit does not fault a data access that runs past offset
- * FFFFFFFFh. A Pentium MMX and a Pentium III tested on real hardware do raise #GP(0) for a dword at
- * FFFFFFFEh in a 4GB segment, so the Pentium and P6 types (Pentium Pro, II, III) check it. */
-static inline bool CPU_SegLimitWrapFaults(void) {
-	return CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM && CPU_ArchitectureType <= CPU_ARCHTYPE_PENTIUMIII;
+/* Undefined flags as on the Pentium MMX for BT*, BSF/BSR, SHLD/SHRD, DAA/DAS/AAA/AAS/AAD: a real
+ * 486DX2 (CPUID 0435, cputype=486) gives the same results there, but not for MUL/IMUL, and DIV/IDIV
+ * was not checked on it (those use CPU_IsPentiumP5). */
+static inline bool CPU_UndefFlagsP5(void) {
+	return CPU_IsPentiumP5() || CPU_ArchitectureType == CPU_ARCHTYPE_486NEW;
 }
+
+/* A 386 with a 4GB (FFFFFFFFh) segment limit does not fault a data access that runs past offset
+ * FFFFFFFFh. A 486DX2 (cputype=486), a Pentium MMX and a Pentium III tested on real hardware do
+ * raise #GP(0) for a dword at FFFFFFFEh in a 4GB segment, so cputype=486 and the Pentium and P6
+ * types (Pentium Pro, II, III) check it. cputype=486_old (no CPUID) keeps the 386 rule. */
+static inline bool CPU_SegLimitWrapFaults(void) {
+	return CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW && CPU_ArchitectureType <= CPU_ARCHTYPE_PENTIUMIII;
+}
+
+static inline bool CPU_IsNEC(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_V20 || CPU_ArchitectureType == CPU_ARCHTYPE_V30;
+}
+
+/* cputype k6 or k6_2 */
+static inline bool CPU_IsK6(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_K6 || CPU_ArchitectureType == CPU_ARCHTYPE_K6_2;
+}
+
+static inline bool CPU_IsOpteron(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON;
+}
+
+static inline bool CPU_IsCoreI7(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_COREI7;
+}
+
+/* SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, and LAHF and SAHF in 64-bit mode */
+static inline bool CPU_HasSSE4(void) {
+	return CPU_IsCoreI7();
+}
+
+/* FISTTP came with SSE3 */
+static inline bool CPU_HasFISTTP(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL || CPU_HasSSE4();
+}
+
+/* the types with long mode, NX, a local APIC and the MSRs of SYSCALL and SWAPGS */
+static inline bool CPU_Is64BitType(void) {
+	return CPU_IsOpteron() || CPU_IsCoreI7();
+}
+
+/* 3DNow!, FEMMS, PREFETCH and PREFETCHW */
+static inline bool CPU_Has3DNow(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_K6_2 || CPU_IsOpteron();
+}
+
+/* one 3DNow! instruction (cpu/amd3dnow.cpp): the byte after its operands, the destination and the source.
+ * AMD3DNow_Valid: whether there is an instruction with this byte */
+bool AMD3DNow_Valid(const uint8_t suffix);
+void AMD3DNow(const uint8_t suffix,uint64_t &d,const uint64_t src);
+extern uint32_t AMD3DNow_Count;	/* how many were run, for core=kvm */
 
 extern unsigned int CPU_PrefetchQueueSize;
 
@@ -119,9 +196,12 @@ static INLINE void CPU_SyncRegisters(void) {
  * interrupt can be delivered needs, so that a core that keeps the state (KVM) is not made to
  * hand it over while the guest runs with interrupts disabled */
 extern bool (*CPU_StateIFHook)(void);
+/* In long mode the KVM core lets the CPU deliver the interrupts, which needs the 64-bit interrupt table: the vector the PIC
+ * gave, until the vCPU has it. -1: none */
+extern int32_t CPU_QueuedIRQ;
 static INLINE bool CPU_InterruptFlag(void) {
 	if (GCC_UNLIKELY(CPU_StateIFHook != NULL)) return CPU_StateIFHook();
-	return GETFLAG(IF) != 0;
+	return GETFLAG(IF) != 0 && CPU_QueuedIRQ < 0;
 }
 
 /* The time stamp counter for RDTSC from a hook, if it sets one and returns true: the KVM core
@@ -146,6 +226,8 @@ Bits CPU_Core286_Normal_Trap_Run(void);
 
 Bits CPU_Core8086_Normal_Run(void);
 Bits CPU_Core8086_Normal_Trap_Run(void);
+Bits CPU_CoreV20_Run(void);
+Bits CPU_CoreV20_Trap_Run(void);
 
 Bits CPU_Core286_Prefetch_Run(void);
 
@@ -157,6 +239,24 @@ extern bool cpu_dbg_active;
 Bits CPU_Debug_Run(void);
 void CPU_DebugRegsChanged(void);
 void CPU_DebugDataAccess(const LinearPt addr,const uint32_t size,const bool write);
+extern bool cpu_dbg_io;		/* a breakpoint on an I/O port is enabled: call CPU_DebugIOAccess() */
+void CPU_DebugIOAccess(const uint32_t port,const uint32_t size);
+/* these return false for #GP */
+bool CPU_RDMSR(void);
+bool CPU_WRMSR(void);
+bool CPU_RDPMC(void);
+uint32_t CPU_GetCR4Mask(void);				/* the bits of CR4 that this CPU type has */
+uint64_t *CPU_K8_MSRPointer(const uint32_t index);	/* cputype=opteron and core_i7, NULL: not one of the MSRs that are just stored */
+bool CPU_IsTrapDecoder(void);
+bool CPU_HasSYSCALL(void);
+bool CPU_SYSCALL(const uint32_t next_eip);
+int CPU_SYSRET(void);
+uint64_t CPU_GetPAT(void);
+void CPU_SetPAT(const uint64_t pat);
+bool CPU_P4_OwnsMSR(const uint32_t index);
+bool CPU_K8_GetState(uint64_t (&v)[6],uint32_t &efer);
+void CPU_K8_SetState(const uint64_t (&v)[6],const uint32_t efer);
+bool CPU_K6_OwnsMSR(const uint32_t index);
 
 void CPU_Enable_SkipAutoAdjust(void);
 void CPU_Disable_SkipAutoAdjust(void);
@@ -170,6 +270,7 @@ extern uint16_t parity_lookup[256];
 void CPU_SetCPL(Bitu newcpl);
 bool CPU_LLDT(Bitu selector);
 bool CPU_LTR(Bitu selector);
+void CPU_ClearTR(void);			/* no task register, as after a reset (LTR with a null selector is #GP) */
 void CPU_LIDT(Bitu limit,Bitu base);
 void CPU_LGDT(Bitu limit,Bitu base);
 
@@ -211,8 +312,11 @@ bool CPU_POPF(Bitu use32);
 bool CPU_PUSHF(Bitu use32);
 bool CPU_CLI(void);
 bool CPU_STI(void);
+bool CPU_STI_SliceEnd(bool if_before);
+bool CPU_IsHLTed(void);
 
 bool CPU_IO_Exception(Bitu port,Bitu size);
+bool CPU_IO_IsTrapped(Bitu port,Bitu size);
 
 void CPU_ENTER(bool use32,Bitu bytes,Bitu level);
 void init_vm86_fake_io();
@@ -244,6 +348,16 @@ static INLINE void CPU_SW_Interrupt_NoIOPLCheck(Bitu num,uint32_t oldeip) {
 
 bool CPU_PrepareException(Bitu which,Bitu error);
 void CPU_Exception(Bitu which,Bitu error=0);
+/* CPU_Exception() for callers that a C++ exception must not pass (generated code below them) or that go on
+ * with the main loop: a reset of the CPU or of the machine while the fault is delivered, or in the guest's
+ * handler if that runs in a nested loop (PAGING_NewPageFault()), is done from the main loop afterwards.
+ * Returns false then: the caller must go back to the main loop. */
+bool CPU_ExceptionCatchReset(Bitu which,Bitu error=0);
+/* a triple fault or a port write resets the CPU: thrown to CPU_ExceptionCatchReset() */
+class CPUResetException { };
+extern unsigned int cpu_exception_catchers;	/* CPU_ExceptionCatchReset() calls on the host's stack */
+extern unsigned int cpu_generated_nested;	/* nested loops that only generated code is below of: cannot be left by an exception */
+bool CPU_DecoderIsDynamic(CPU_Decoder *decoder);
 void CPU_DebugException(uint32_t triggers,Bitu oldeip);
 
 bool CPU_SetSegGeneral(SegNames seg,uint16_t value);
@@ -263,8 +377,6 @@ void CPU_SetFlags(Bitu word,Bitu mask);
 bool FPU_CoprocessorException(void);
 bool FPU_WaitException(void);
 bool FPU_NumericException(void);
-bool FPU_NumericExceptionWithContext(uint32_t instruction_pointer_offset,
-                                     uint16_t opcode);
 bool MMX_CoprocessorException(void);
 
 #define EXCEPTION_DB            1
@@ -278,9 +390,16 @@ bool MMX_CoprocessorException(void);
 #define EXCEPTION_PF			14u
 #define EXCEPTION_MF			16u
 #define EXCEPTION_XM			19u
+/* No exception of the CPU: an x87 instruction waits for IRQ 13 (FPU_NumericException()), and
+ * CPU_Exception() delivers the interrupt instead. The instruction runs again after it */
+#define EXCEPTION_FPU_IRQ		0x20u
 
-/* MXCSR bits that LDMXCSR and FXRSTOR accept (no DAZ, as on the Pentium III), others #GP */
-#define CPU_MXCSR_MASK			0xFFBFu
+/* MXCSR bits that LDMXCSR and FXRSTOR accept (no DAZ, as on the Pentium III), others #GP.
+ * With the KVM core, which runs the guest on an emulated core now and then, the host CPU's
+ * (CPU_MXCSRMaskHost, otherwise 0): the guest must not see the CPU change. Windows Vista compares
+ * the MXCSR_MASK of two FXSAVEs as it starts, and stops (3Eh) if they are not the same. */
+extern uint32_t CPU_MXCSRMaskHost;
+#define CPU_MXCSR_MASK			(CPU_MXCSRMaskHost != 0u ? CPU_MXCSRMaskHost : 0xFFBFu)
 
 #define CR0_PROTECTION			0x00000001u
 #define CR0_MONITORPROCESSOR	0x00000002u
@@ -555,7 +674,7 @@ public:
 
     bool GetDescriptor  (Bitu selector, Descriptor& desc) {
         selector&=~7U;
-        if (selector>=table_limit) return false;
+        if (selector+7U>table_limit) return false;	/* all 8 bytes must be within the limit */
         desc.Load((LinearPt)(table_base+selector));
         return true;
     }
@@ -574,11 +693,11 @@ public:
 	bool GetDescriptor(Bitu selector, Descriptor& desc) {
 		Bitu address=selector & ~7U;
 		if (selector & 4U) {
-			if (address>=ldt_limit) return false;
+			if (address+7U>ldt_limit) return false;
 			desc.Load((LinearPt)(ldt_base+address));
 			return true;
 		} else {
-			if (address>=table_limit) return false;
+			if (address+7U>table_limit) return false;
 			desc.Load((LinearPt)(table_base+address));
 			return true;
 		}
@@ -586,11 +705,11 @@ public:
 	bool SetDescriptor(Bitu selector, Descriptor& desc) {
 		Bitu address=selector & ~7U;
 		if (selector & 4U) {
-			if (address>=ldt_limit) return false;
+			if (address+7U>ldt_limit) return false;
 			desc.Save((LinearPt)(ldt_base+address));
 			return true;
 		} else {
-			if (address>=table_limit) return false;
+			if (address+7U>table_limit) return false;
 			desc.Save((LinearPt)(table_base+address));
 			return true;
 		}
@@ -599,16 +718,18 @@ public:
 		return ldt_value;
 	}
 	bool LLDT(Bitu value) {
-		if ((value&0xfffc)==0) {
-			ldt_value=0;
+		/* the RPL bits stay in the register, but are not part of an error code */
+		const Bitu error=value&0xfffc;
+		if (error==0) {
+			ldt_value=value;
 			ldt_base=0;
 			ldt_limit=0;
 			return true;
 		}
 		Descriptor desc;
-		if (!GetDescriptor(value,desc)) return !CPU_PrepareException(EXCEPTION_GP,value);
-		if (desc.Type()!=DESC_LDT) return !CPU_PrepareException(EXCEPTION_GP,value);
-		if (!desc.saved.seg.p) return !CPU_PrepareException(EXCEPTION_NP,value);
+		if ((value&4) || !GetDescriptor(value,desc)) return !CPU_PrepareException(EXCEPTION_GP,error);
+		if (desc.Type()!=DESC_LDT) return !CPU_PrepareException(EXCEPTION_GP,error);
+		if (!desc.saved.seg.p) return !CPU_PrepareException(EXCEPTION_NP,error);
 		ldt_base=desc.GetBase();
 		ldt_limit=desc.GetLimit();
 		ldt_value=value;
@@ -691,9 +812,14 @@ static INLINE bool CPU_SSE(void) {
 	return (cpu.cr4 & 0x200u) && (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
 }
 
-// SSE2 instructions: SSE plus the "enable sse2" option (SSE2 is being added step by step, so it is opt-in)
+// SSE2 instructions: SSE plus the "enable sse2" option, or a Pentium 4
 static INLINE bool CPU_SSE2(void) {
-	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) && CPU_SSE();
+	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_Is64BitType()) && CPU_SSE();
+}
+
+// the CPU has SSE2, whether CR4 enables it or not (for the debugger's disassembler)
+static INLINE bool CPU_HasSSE2(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_Is64BitType() || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
 }
 
 // SSE exceptions enabled by bit 10
@@ -747,6 +873,7 @@ extern dyncore_flags_t      dyncore_flags;
 extern dyncore_method_t     dyncore_method;
 
 int64_t CPU_RDTSC();
+uint32_t CPU_TSC_AUX(void); /* what RDTSCP has in ECX */
 void RDTSC_rebase();
 void EnterMMX(void);
 

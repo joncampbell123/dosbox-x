@@ -18,6 +18,8 @@
 #include "build_timestamp.h"
 #include "callback.h"
 #include "cpu.h"
+#include "cpu_state.h"
+#include "core_kvm.h"
 #ifdef WIN32
 #include "direct.h"
 #endif
@@ -52,6 +54,8 @@ extern bool use_save_file, clearline, dos_kernel_disabled;
 bool auto_save_state=false;
 bool noremark_save_state = false;
 bool force_load_state = false;
+void DiskImages_Save(std::ostream &stream); /* dos_files.cpp */
+void ResetForLoadState(void); /* sdlmain.cpp */
 std::string saveloaderr="";
 void refresh_slots(void);
 void GFX_LosingFocus(void), GFX_ReleaseMouse(void), MAPPER_ReleaseAllKeys(void), resetFontSize(void);
@@ -185,8 +189,7 @@ namespace
 		LOG_MSG("Active save slot: %d %s", (int)currentSlot + 1,  emptySlot ? "[Empty]" : "");
 	}
 
-	void SaveGameState(bool pressed) {
-		if (!pressed) return;
+	void SaveGameStateNow(void) {
 
 		GFX_LosingFocus();
 
@@ -206,8 +209,14 @@ namespace
 	}
 
 
-	void LoadGameState(bool pressed) {
+	void SaveGameState(bool pressed) {
 		if (!pressed) return;
+		/* the automatic save has set the slot for this call only, and waited itself (vga_draw.cpp) */
+		if (auto_save_state) SaveGameStateNow();
+		else DOSBOX_WhenSettled(SaveGameStateNow);
+	}
+
+	void LoadGameStateNow(void) {
 
 		//    if (SaveState::instance().isEmpty(currentSlot))
 		//    {
@@ -227,6 +236,10 @@ namespace
 		{
 			notifyError(err);
 		}
+	}
+
+	void LoadGameState(bool pressed) {
+		if (pressed) DOSBOX_WhenSettled(LoadGameStateNow);
 	}
 
 	void NextSaveSlot(bool pressed) {
@@ -423,30 +436,82 @@ int flagged_backup(char *zip);
 int flagged_restore(char* zip);
 
 int zipOutOpenFile(zipFile zf,const char *zfname,zip_fileinfo &zi,const bool compress) {
-	const int opt_compress_level = compress ? 9 : 0;
-
+	/* raw: zip_ostreambuf compresses the data itself, on more than one thread */
 	return zipOpenNewFileInZip3_64(zf,zfname,&zi,
 		NULL,0,NULL,0,NULL/* comment*/,
-		(opt_compress_level != 0) ? Z_DEFLATED : 0,
-		opt_compress_level,0,
+		compress ? Z_DEFLATED : 0,
+		compress ? zip_ostreambuf::level : 0,compress ? 1 : 0/*raw*/,
 		-MAX_WBITS, DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY,
 		NULL/*password*/,0/*crcFile*/,1/*zip64*/);
+}
+
+/* see DOSBOX_InNestedCall() */
+static bool saving_nested = false, saving_restart = false, saving_lost = false;
+static int loaded_program = -1; /* DOSBOX_ProgramRuns() of the state */
+static int loaded_nested = -1; /* -1 for a state without the information */
+
+namespace {
+class SerializeNestedCall : public SerializeGlobalPOD {
+public:
+	SerializeNestedCall() : SerializeGlobalPOD("NestedCall") {}
+	bool optional() const override { return true; }
+	void missing() override {
+		loaded_nested = loaded_program = -1;
+		DOS_ForgetInputLine();
+		DOS_ForgetLostCalls();
+	}
+private:
+	void getBytes(std::ostream& stream) override {
+		const uint8_t nested = saving_nested ? 1 : 0, program = DOSBOX_ProgramRuns() ? 1 : 0;
+		SerializeGlobalPOD::getBytes(stream);
+		WRITE_POD( &nested, nested );
+		WRITE_POD( &program, program );
+		DOS_SaveInputCall(stream,saving_restart,saving_lost);
+	}
+	void setBytes(std::istream& stream) override {
+		uint8_t nested = 0, program = 0;
+		SerializeGlobalPOD::setBytes(stream);
+		READ_POD( &nested, nested );
+		loaded_nested = nested != 0 ? 1 : 0;
+		READ_POD( &program, program );
+		loaded_program = program != 0 ? 1 : 0;
+		DOS_LoadInputCall(stream);
+	}
+} dummy_nested_call;
+}
+
+/* A state was loaded: the program in it goes on in the emulation loop that it needs */
+static void nested_call_loaded(const bool at_prompt) {
+	/* not at the prompt of the shell, which goes on there after the program of the state */
+	const bool same = loaded_program == (DOSBOX_ProgramRuns() ? 1 : 0);
+	if (loaded_nested == 0 && same && DOSBOX_LeaveNestedCalls()) return;
+	if (loaded_nested == (DOSBOX_InNestedCall() ? 1 : 0)) return;
+	if (loaded_nested < 0 && !DOSBOX_InNestedCall()) return;
+	if (loaded_nested == 0 && loaded_program == 1 && at_prompt) return; /* the shell reads its next command after the program */
+	LOG_MSG("Save state: %s inside a DOS or BIOS call that DOSBox-X runs. The program may not continue correctly.",
+		loaded_nested > 0 ? "the state was saved" : "loaded");
 }
 
 bool SaveState::save(size_t slot) { //throw (Error)
 	if (slot >= SLOT_COUNT*MAX_PAGE)  return false;
 	CPU_SyncState();
+#if C_KVM
+	KVM_HoldTSC(); /* the guest is not to see the time that saving takes */
+#endif
+	/* the program waits for a key in a DOS call: save it before the call */
+	const DOS_RestartInputCall restart;
+	saving_restart = restart.active;
+	saving_lost = !restart.active && DOS_NestedCallRestarts();
+	saving_nested = DOSBOX_InNestedCall() && !saving_restart && !saving_lost;
+	if (saving_nested && DOSBOX_ProgramRuns())
+		LOG_MSG("Save state: the program is in the middle of a DOS or BIOS call that DOSBox-X runs. The state can only be loaded "
+			"while it is in the same call.");
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
 #else
         SDL_PauseAudio(0);
 #endif
 	bool save_err=false;
-	if((MEM_TotalPages()*4096/1024/1024)>1024) {
-		LOG_MSG("Stopped. 1 GB is the maximum memory size for saving/loading states.");
-		notifyError("Unsupported memory size for saving states.", false);
-		return false;
-	}
 	bool compresssaveparts = static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_bool("compresssaveparts");
 	const char *save_remark = "";
 #if !defined(HX_DOS)
@@ -511,7 +576,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"DOSBox-X_Version",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream emulatorversion(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream emulatorversion(&zos);
 
 		emulatorversion << "DOSBox-X " << VERSION << " (" << SDL_STRING << ")" << std::endl << GetPlatform(true) << std::endl << UPDATED_STR;
 		/* 2025/01/12: Backwards compat: The old code compressed data to zlib, even though the ZIP support code
@@ -524,7 +589,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Program_Name",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream programname(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream programname(&zos);
 
 		programname << RunningProgram;
 
@@ -533,7 +598,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Memory_Size",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream memorysize(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream memorysize(&zos);
 
 		memorysize << std::to_string( MEM_TotalPages());
 
@@ -541,8 +606,17 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	}
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
+		if ((errclose=zipOutOpenFile(zf,"Memory_Size_4GB",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream memorysize(&zos);
+
+		memorysize << std::to_string( MEM_TotalPagesAt4GB());
+
+		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
+	}
+	{
+		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Machine_Type",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream machinetype(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream machinetype(&zos);
 
 		machinetype << getType();
 
@@ -551,16 +625,26 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Callback_Encoding",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream callbackencoding(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream callbackencoding(&zos);
 
 		callbackencoding << CallbackEncodingName(CALLBACK_Int3Prefix);
+
+		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
+	}
+	if (cpu_long.active) {
+		/* the guest runs in 64-bit mode, which not every session can continue (see load()) */
+		zip_fileinfo zi; zipSetCurrentTime(zi);
+		if ((errclose=zipOutOpenFile(zf,"CPU_Long_Mode",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream longmode(&zos);
+
+		longmode << (CPU_IsCoreI7() ? "core_i7" : "opteron");
 
 		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
 	}
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Time_Stamp",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream timestamp(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream timestamp(&zos);
 
 		timestamp << getTime(true);
 
@@ -569,16 +653,25 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Save_Remark",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream saveremark(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream saveremark(&zos);
 
 		saveremark << std::string(save_remark);
+
+		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
+	}
+	{
+		zip_fileinfo zi; zipSetCurrentTime(zi);
+		if ((errclose=zipOutOpenFile(zf,"Disk_Images",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream diskimages(&zos);
+
+		DiskImages_Save(diskimages);
 
 		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
 	}
 	for (CompEntry::iterator i = components.begin(); i != components.end(); ++i) {
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,i->first.c_str(),zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream ss(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream ss(&zos);
 
 		i->second.comp.getBytes(ss);
 
@@ -605,28 +698,94 @@ void savestatecorrupt(const char* part) {
 	systemmessagebox("Error", MSG_Get("SAVE_CORRUPTED"),"ok","error", 1);
 }
 
+/* dos_files.cpp */
+void DiskImages_Forget(void);
+std::string DiskImages_Check(std::istream &stream, bool &guest);
+
 bool confres=false;
 std::string loadstate_detail_saved;
 std::string loadstate_detail_current;
 bool loadstateconfirm(int ind) {
-	if (ind<0||ind>4) return false;
+	if (ind<0||ind>5) return false;
 	if (unattended_save_state) return false;
 	confres=true;
-	GUI_Shortcut(23+ind);
+	GUI_Shortcut(ind==5?45:23+ind);
 	bool ret=confres;
 	confres=false;
 	return ret;
 }
 
+/* true while the components of a state are loaded. The CPU comes before the memory, so the guest's memory cannot be
+ * used through the page tables then: a page fault would run the guest in the middle of the load. */
+static bool savestate_loading = false;
+
+bool SaveState_IsLoading(void) {
+	return savestate_loading;
+}
+
+/* DOSBox-X's own DOS is gone once another system was booted. A state of it is loaded by its first shell after a reset,
+ * which brings it back. All questions are asked before the reset. */
+static struct {
+	bool reset, load; /* to do: the reset, then the loading */
+	size_t slot;
+	bool use_file, unattended;
+	std::string file;
+} after_reset;
+
+static void load_after_reset(void) {
+	if (!after_reset.load) return;
+	after_reset.load = false;
+	struct Restore { /* the menu's own settings, however this ends */
+		const bool unattended = unattended_save_state, use_file = use_save_file, force = force_load_state;
+		const std::string name = savefilename;
+		~Restore() { unattended_save_state = unattended; use_save_file = use_file; force_load_state = force; savefilename = name; }
+	} restore;
+	unattended_save_state = after_reset.unattended;
+	use_save_file = after_reset.use_file;
+	savefilename = after_reset.file;
+	force_load_state = true;
+	try {
+		if (!SaveState::instance().load(after_reset.slot)) LOG_MSG("Save state: not loaded after the reset");
+#if defined(USE_TTF)
+		else if (ttf.inUse) resetFontSize();
+#endif
+	}
+	catch (const SaveState::Error& err) {
+		notifyError(err);
+	}
+}
+
+static void reset_for_load(void) {
+	if (!after_reset.reset) return;
+	after_reset.reset = false;
+	LOG_MSG("Save state: resetting the machine, the state is one of DOSBox-X's own DOS");
+	ResetForLoadState();
+}
+
+/* for the debugger: the state is not loaded yet */
+bool SaveState_LoadsAfterReset(void) {
+	return after_reset.reset;
+}
+
+/* for the first shell: true if it has to go to its prompt at once, where the state is loaded */
+bool SaveState_LoadAfterReset(void) {
+	after_reset.reset = false;
+	if (!after_reset.load) return false;
+	DOSBOX_QueueSettled(load_after_reset);
+	return true;
+}
+
 bool SaveState::load(size_t slot) const { //throw (Error)
+	struct LoadingFlag {
+		LoadingFlag() { savestate_loading = true; }
+		~LoadingFlag() { savestate_loading = false; }
+	} loading_flag;
+
 	//	if (isEmpty(slot)) return;
 	CPU_SyncState(); /* the loaded state replaces DOSBox-X's copy, which then counts */
-	bool load_err=false;
-	if((MEM_TotalPages()*4096/1024/1024)>1024) {
-		LOG_MSG("Stopped. 1 GB is the maximum memory size for saving/loading states.");
-		notifyError("Unsupported memory size for loading states.", false);
-		return false;
-	}
+	bool load_err=false,reset=false;
+	const bool at_prompt=DOS_PromptWaits();
+	after_reset.reset=after_reset.load=false;
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
 #else
@@ -735,36 +894,44 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 	}
 
 	{
-		if ((err=unzLocateFile(zf,"Memory_Size",1/*case sensitive*/)) != UNZ_OK) { load_err=true; goto done; }
-		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
-		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
-		zip_istreambuf zis(zf);
+		/* pages below and above 4GB, states saved before there was the second entry have none above */
+		unsigned long long saved_pages[2] = {0,0};
+		const unsigned long long current_pages[2] = {MEM_TotalPages(),MEM_TotalPagesAt4GB()};
+		static const char * const entries[2] = {"Memory_Size","Memory_Size_4GB"};
 
-		char buffer[4096];
-		size_t length = (size_t)zis.xsgetn((zip_istreambuf::char_type*)buffer,sizeof(buffer)-1); buffer[length] = 0;
+		for (unsigned int i=0;i < 2;i++) {
+			if ((err=unzLocateFile(zf,entries[i],1/*case sensitive*/)) != UNZ_OK) {
+				if (i == 1) break;
+				load_err=true; goto done;
+			}
+			if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
+			if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+			zip_istreambuf zis(zf);
 
-		char str[10];
-		itoa((int)MEM_TotalPages(), str, 10);
-		if(!length||(size_t)length!=strlen(str)||strncmp(buffer,str,length)) {
-			buffer[length]='\0';
-			{
-				char tmp[32];
-				int saved_mb = length ? (atoi(buffer)*4096/1024/1024) : 0;
-				int current_mb = (int)MEM_TotalPages()*4096/1024/1024;
-				snprintf(tmp,sizeof(tmp),"%d MB",saved_mb);
-				loadstate_detail_saved = tmp;
-				snprintf(tmp,sizeof(tmp),"%d MB",current_mb);
-				loadstate_detail_current = tmp;
+			char buffer[64];
+			size_t length = (size_t)zis.xsgetn((zip_istreambuf::char_type*)buffer,sizeof(buffer)-1); buffer[length] = 0;
+			saved_pages[i] = strtoull(buffer,NULL,10);
+
+			if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
+		}
+
+		if (saved_pages[0] != current_pages[0] || saved_pages[1] != current_pages[1]) {
+			loadstate_detail_saved = std::to_string((saved_pages[0]+saved_pages[1])/256u) + " MB";
+			loadstate_detail_current = std::to_string((current_pages[0]+current_pages[1])/256u) + " MB";
+			/* The saved memory would not fit into the memory of this session, so this is refused even if loading is forced. */
+			if (saved_pages[0] > current_pages[0] || saved_pages[1] > current_pages[1]) {
+				notifyError("This state cannot be loaded. It was saved with " + loadstate_detail_saved + " of memory, more than the " +
+					loadstate_detail_current + " of this session. Set \"memsize\" in the [dosbox] section to the size of the state, "
+					"restart DOSBox-X, then load the state again.");
+				load_err=true;
+				goto done;
 			}
 			if(!force_load_state&&!loadstateconfirm(2)) {
-				int size=atoi(buffer)*4096/1024/1024;
-				LOG_MSG("Aborted. Check your memory size: %d MB", size);
+				LOG_MSG("Aborted. Check your memory size: %s", loadstate_detail_saved.c_str());
 				load_err=true;
 				goto done;
 			}
 		}
-
-		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
 	}
 
 	{
@@ -821,9 +988,86 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 		}
 	}
 
+	/* Only cputype=opteron and core_i7 have the 64-bit mode of the CPU: refused elsewhere, even if loading is forced. And
+	 * with the other one of the two: they have their own model specific registers, among them those of SYSCALL */
+	if (unzLocateFile(zf,"CPU_Long_Mode",1/*case sensitive*/) == UNZ_OK) {
+		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
+		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+		zip_istreambuf zis(zf);
+
+		char buffer[64];
+		size_t length = (size_t)zis.xsgetn((zip_istreambuf::char_type*)buffer,sizeof(buffer)-1); buffer[length] = 0;
+		std::string saved_type = buffer;
+		if (saved_type == "1") saved_type = "opteron"; /* before there was core_i7 */
+
+		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
+
+		if (!CPU_HasLongMode || saved_type != (CPU_IsCoreI7() ? "core_i7" : "opteron")) {
+			notifyError("This state cannot be loaded. The guest was in the 64-bit mode of the CPU when it was saved, with "
+				"cputype=" + saved_type + ".\n\nSet \"cputype\" to \"" + saved_type + "\" in the [cpu] section, restart DOSBox-X, "
+				"then load the state again.");
+			load_err=true;
+			goto done;
+		}
+	}
+
+	/* the last question: nothing has been changed yet */
+	DiskImages_Forget();
+	if (unzLocateFile(zf,"Disk_Images",1/*case sensitive*/) == UNZ_OK) {
+		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
+		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+		zip_istreambuf zis(zf); std::istream ss(&zis);
+
+		bool guest = false;
+		const std::string problems = DiskImages_Check(ss,guest);
+
+		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
+
+		reset = dos_kernel_disabled && !guest;
+
+		if (!problems.empty()) {
+			LOG_MSG("The hard disk images are not as they were when the state was saved:\n%s",problems.c_str());
+			/* DOSBox-X's own DOS reads the disk again, and programs save files all the time: no question there */
+			loadstate_detail_saved = problems;
+			if (guest && !force_load_state && !loadstateconfirm(5)) {
+				LOG_MSG("Aborted. The guest system would damage the file system on the disk");
+				load_err=true;
+				goto done;
+			}
+		}
+	}
+
+	/* saved in the middle of a call that DOSBox-X runs, and there is none now: the program would end at once */
+	if (!DOSBOX_InNestedCall() && !force_load_state && unzLocateFile(zf,"NestedCall",1) == UNZ_OK) {
+		uint8_t nested = 0;
+		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+		if (unzReadCurrentFile(zf,&nested,1) != 1) nested = 0;
+		unzCloseCurrentFile(zf);
+		if (nested != 0) {
+			LOG_MSG("Save state: not loaded. It was saved in the middle of a DOS or BIOS call that DOSBox-X runs, and can only be "
+				"loaded while the program is in the same call.");
+			load_err=true;
+			goto done;
+		}
+	}
+
+	if (reset) {
+		after_reset.slot = slot;
+		after_reset.use_file = use_save_file;
+		after_reset.file = savefilename;
+		after_reset.unattended = unattended_save_state;
+		after_reset.reset = after_reset.load = true;
+		unzClose(zf);
+		DOSBOX_QueueSettled(reset_for_load);
+		return true;
+	}
+
 	for (CompEntry::const_iterator i = components.begin(); i != components.end(); ++i) {
 		if ((err=unzLocateFile(zf,i->first.c_str(),1/*case sensitive*/)) != UNZ_OK) {
-			if (i->second.comp.optional()) continue; /* saved before the component existed */
+			if (i->second.comp.optional()) { /* saved before the component existed */
+				i->second.comp.missing();
+				continue;
+			}
 			load_err=true; goto done;
 		}
 		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
@@ -842,8 +1086,14 @@ done:
 	}
 
 	if (!dos_kernel_disabled) flagged_restore((char *)save.c_str());
+	if (!load_err) nested_call_loaded(at_prompt);
 	if (!load_err) LOG_MSG("[%s]: Loaded. (Slot %d)", getTime().c_str(), (int)slot+1);
 	return !load_err;
+}
+
+/* the state that was saved last can only be loaded in the same call, see above */
+bool SaveState_SavedNested(void) {
+	return saving_nested && DOSBOX_ProgramRuns();
 }
 
 bool SaveState_Unattended(bool load, size_t slot, const std::string &file) {

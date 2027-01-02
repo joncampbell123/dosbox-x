@@ -42,6 +42,7 @@ bool has_pcibus_enable(void) {
 static uint32_t pci_caddress=0;			// current PCI addressing
 
 static PCI_Device* pci_devices[PCI_MAX_PCIBUSSES][PCI_MAX_PCIDEVICES]={{NULL}};		// registered PCI devices
+static PCI_Device* ISA_PCI=NULL;		// PCI to ISA bridge
 
 // PCI address
 // 31    - set for a PCI access
@@ -74,6 +75,7 @@ static void write_pci(Bitu port,Bitu val,Bitu iolen) {
 		PCI_Device* dev=pci_devices[busnum][devnum];
 		if (dev == NULL) return;
 		dev->config_write(regnum,iolen,(uint32_t)val);
+		dev->config_written(regnum,iolen);
 	}
 }
 
@@ -107,8 +109,13 @@ static Bitu read_pci(Bitu port,Bitu iolen) {
 }
 
 
+/* Entry point for protected mode, which INT 1Ah AX=B101h returns in EDI. It is called with a far call from 32-bit code, with
+ * the registers of INT 1Ah. There are no flags on the stack as with an interrupt, the carry flag is returned as it is. */
 static Bitu PCI_PM_Handler() {
-	LOG(LOG_PCI,LOG_WARN)("PCI PMode handler, unhandled function %x",reg_ax);
+	bool ok = false;
+	if (reg_ah == 0xB1) ok = PCI_BIOS_Call();
+	else reg_ah = 0x81;	/* function not supported */
+	SETFLAGBIT(CF,!ok);
 	return CBRET_NONE;
 }
 
@@ -125,12 +132,45 @@ PCI_Device::PCI_Device(uint16_t vendor, uint16_t device) {
 	host_writew(config_writemask+0x04,0x0403);	/* allow changing mem/io enable and interrupt disable */
 }
 
-class PCI_DOSBoxIGVGADevice:public PCI_Device {
+/* Base of the S3 cards and the DOSBox Integrated Device: the video memory is where BAR 0 puts it, if the command register
+ * has the memory space on. */
+void VGA_PCIWindowChanged(uint32_t base,uint32_t mask,bool moved); /* vga_memory.cpp */
+
+class PCI_LFBDevice:public PCI_Device {
+public:
+	PCI_LFBDevice(uint16_t vendor,uint16_t device):PCI_Device(vendor,device) { }
+	/* after a reset the window is where "svga lfb base" puts it */
+	void power_on(void) {
+		config[0x04] = 0x23;	// command register (vga palette snoop, ports enabled, memory space enabled)
+		config[0x05] = 0x00;
+		host_writed(config+0x10,(((uint32_t)S3_LFB_BASE)&0xfffffff0) | 0x8);
+	}
+	bool MemoryEnabled(void) const {
+		return (config[0x04] & 0x02u) != 0;
+	}
+	uint32_t Base(void) const {
+		return host_readd(config+0x10) & 0xfffffff0u;
+	}
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		const bool moved = config_touches(regnum,iolen,0x10,0x13);
+		if (moved || config_touches(regnum,iolen,0x04,0x04)) changed(moved);
+	}
+	/* the chip registers with the position of the window are in the state of the video card, which is loaded later */
+	void config_loaded() override {
+		changed(false);
+	}
+private:
+	void changed(bool moved) {
+		VGA_PCIWindowChanged(Base(),host_readd(config_writemask+0x10),moved);
+	}
+};
+
+class PCI_DOSBoxIGVGADevice:public PCI_LFBDevice {
 private:
 	static const uint16_t vendor=0xD05B;		// DOSBox
 	static const uint16_t device=0x6845;		// VGA device
 public:
-	PCI_DOSBoxIGVGADevice():PCI_Device(vendor,device) {
+	PCI_DOSBoxIGVGADevice():PCI_LFBDevice(vendor,device) {
 		Bitu vmmask = bitop::rounduppow2mask(vga.mem.memsize - 1u); // vga.mem.memmask is not yet initialized here
 
 		config[0x08] = 0x00;	// revision ID
@@ -144,19 +184,17 @@ public:
 
 		config[0x3c] = 0xff;	// no irq
 
-		// reset
-		config[0x04] = 0x23;	// command register (vga palette snoop, ports enabled, memory space enabled)
-		config[0x05] = 0x00;
+		// reset (command register and BAR0: power_on())
 		config[0x06] = 0x80;	// status register (medium timing, fast back-to-back)
 		config[0x07] = 0x02;
 
 		host_writew(config_writemask+0x04,0x0023);	/* allow changing mem/io enable and VGA palette snoop */
 		host_writed(config_writemask+0x10,(uint32_t)(~vmmask));	/* BAR0: memory resource aligned to vmemsize */
-		host_writed(config+0x10,(((uint32_t)S3_LFB_BASE)&0xfffffff0) | 0x8);
+		power_on();
 	}
 };
 
-class PCI_VGADevice:public PCI_Device {
+class PCI_VGADevice:public PCI_LFBDevice {
 private:
 	static const uint16_t vendor=0x5333;		// S3
 //	static const uint16_t device=0x8811;		// trio64
@@ -192,7 +230,7 @@ public:
 
 		return 0x8811; // Trio64 DOSBox SVN default even though SVN is closer to Vision864 functionally
 	}
-	PCI_VGADevice():PCI_Device(vendor,GetDevice()) {
+	PCI_VGADevice():PCI_LFBDevice(vendor,GetDevice()) {
 		// init (S3 graphics card)
 
 		// revision ID
@@ -210,9 +248,7 @@ public:
 
 		config[0x3c] = 0xff;	// no irq
 
-		// reset
-		config[0x04] = 0x23;	// command register (vga palette snoop, ports enabled, memory space enabled)
-		config[0x05] = 0x00;
+		// reset (command register and BAR0: power_on())
 		config[0x06] = 0x80;	// status register (medium timing, fast back-to-back)
 		config[0x07] = 0x02;
 
@@ -239,7 +275,7 @@ public:
 				host_writed(config_writemask+0x10,0xFF800000);	/* BAR0: memory resource 8MB aligned [22:0 reserved] */
 				break;
 		};
-		host_writed(config+0x10,(((uint32_t)S3_LFB_BASE)&0xfffffff0) | 0x8);
+		power_on();
 	}
 };
 
@@ -270,6 +306,9 @@ public:
 	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
 		PCI_Device::config_write(regnum,iolen,value);
 		if (regnum < 0x14 && regnum + iolen > 0x04) Mach32_PCIConfigChanged();
+	}
+	void config_loaded() override {
+		Mach32_PCIConfigChanged();
 	}
 	uint32_t ApertureBase(void) {
 		return host_readd(config+0x10) & 0xFFC00000u;
@@ -308,7 +347,8 @@ public:
 		host_writew(config_writemask+0x04,0x0123);	/* allow changing mem/io enable, B2B enable, and VGA palette snoop */
 
 		host_writed(config_writemask+0x10,0xFF000000);	/* BAR0: memory resource 16MB aligned */
-		host_writed(config+0x10,(((uint32_t)VOODOO_INITIAL_LFB)&0xfffffff0) | 0x8);
+		/* not VOODOO_INITIAL_LFB: with more than 3.25GB of memory the window is above that */
+		host_writed(config+0x10,(VOODOO_PCI_GetLFB()&0xfffffff0) | 0x8);
 
 		if (getDeviceID() >= 2) {
 			config[0x40] = 0x00;
@@ -351,6 +391,10 @@ public:
 		else {
 			PCI_Device::config_write(regnum,iolen,value); /* which will break down I/O into 8-bit */
 		}
+	}
+	/* the window; the state of the chip itself is not in save states */
+	void config_loaded() override {
+		VOODOO_PCI_SetLFB(host_readd(config+0x10)&0xfffffff0UL);
 	}
 	uint32_t config_read(uint8_t regnum,Bitu iolen) override {
 		if (iolen == 1) {
@@ -399,6 +443,7 @@ static IO_WriteHandleObject PCI_WriteHandler[5];
 static IO_ReadHandleObject PCI_ReadHandler[5];
 
 static CALLBACK_HandlerObject callback_pci;
+static bool pcibios_pm_entry = true;
 
 static PhysPt GetPModeCallbackPointer(void) {
 	return Real2Phys(callback_pci.Get_RealPointer());
@@ -423,9 +468,42 @@ static void InitializePCI(void) {
 		PCI_ReadHandler[1+ct].Install(0xcfc+ct,read_pci,msk);
 	}
 
-	callback_pci.Install(&PCI_PM_Handler,CB_IRETD,"PCI PM");
+	callback_pci.Install(&PCI_PM_Handler,CB_RETF,"PCI PM"); /* RETF is a 32-bit one in 32-bit code */
 
 	initialized=true;
+}
+
+/* Interrupt pin (0=none 1=INTA#) and line of a device, for the ACPI tables. False if there is no such device. */
+bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &line) {
+	if (bus >= PCI_MAX_PCIBUSSES || slot >= PCI_MAX_PCIDEVICES) return false;
+	const PCI_Device *dev = pci_devices[bus][slot];
+	if (dev == NULL) return false;
+	pin = dev->config[0x3d];
+	line = dev->config[0x3c];
+	return true;
+}
+
+/* Class and subclass of a device (0300h = VGA), for the SMBIOS tables. -1 if there is no such device. */
+int PCI_GetDeviceClass(unsigned int bus,unsigned int slot) {
+	if (bus >= PCI_MAX_PCIBUSSES || slot >= PCI_MAX_PCIDEVICES || pci_devices[bus][slot] == NULL) return -1;
+	return host_readw(pci_devices[bus][slot]->config + 0x0a);
+}
+
+/* does a PCI device have I/O ports in this range (base address registers)? */
+bool PCI_UsesIO(const uint32_t first,const uint32_t last) {
+	for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++) {
+		for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+			const PCI_Device *dev = pci_devices[bus][slot];
+			if (dev == NULL) continue;
+			for (unsigned int reg=0x10;reg < 0x28;reg += 4) {
+				const uint32_t bar = host_readd(dev->config+reg), mask = host_readd(dev->config_writemask+reg) & 0xFFFCu;
+				if (!(bar & 1u) || mask == 0 || (bar & 0xFFFCu) == 0) continue;
+				const uint32_t base = bar & 0xFFFCu, size = mask & (~mask + 1u);
+				if (base <= last && first < base + size) return true;
+			}
+		}
+	}
+	return false;
 }
 
 bool UnregisterPCIDevice(PCI_Device* device) {
@@ -501,6 +579,7 @@ static void Deinitialize(void) {
 	for (Bitu bus=0;bus<PCI_MAX_PCIBUSSES;bus++) {
 		for (Bitu i=0;i < PCI_MAX_PCIDEVICES;i++) {
 			if (pci_devices[bus][i] != NULL) {
+				if (pci_devices[bus][i] == ISA_PCI) ISA_PCI = NULL;
 				delete pci_devices[bus][i];
 				pci_devices[bus][i] = NULL;
 			}
@@ -508,9 +587,44 @@ static void Deinitialize(void) {
 	}
 }
 
-static PCI_Device *S3_PCI=NULL;
+/* PCI to ISA bridge of the PIIX3/PIIX4, configuration space only. The ISA bus works without it, but an OS that
+ * finds its devices on the PCI bus looks for the ISA bus behind such a bridge. Windows XP without ACPI does not
+ * use the PnP BIOS devices (IDE, keyboard) without one. */
+class PCI_PIIX_ISA_Device:public PCI_Device {
+public:
+	static constexpr int slot = 6; /* the IDE function of the PIIX is device 7, see ide.cpp */
+
+	PCI_PIIX_ISA_Device(bool piix4):PCI_Device(0x8086,piix4 ? 0x7110 : 0x7000) {
+		config[0x08] = piix4 ? 0x02 : 0x01;	// revision
+		config[0x09] = 0x00;	// interface
+		config[0x0a] = 0x01;	// subclass (ISA bridge)
+		config[0x0b] = 0x06;	// class (bridge)
+		config[0x0e] = 0x00;	// header type (one function)
+
+		/* memory, I/O and bus master are always on */
+		host_writew(config+0x04,0x0007);
+		host_writew(config_writemask+0x04,0x0000);
+		host_writew(config+0x06,0x0280);	// medium DEVSEL, fast back-to-back
+
+		/* registers a BIOS or OS may program, at their power-on values. They have no effect. */
+		config[0x4c] = 0x4d;	// ISA I/O recovery timer
+		config[0x4e] = 0x03;	// X-bus chip select
+		config[0x69] = 0x02;	// top of memory
+		config_writemask[0x4c] = config_writemask[0x4e] = config_writemask[0x4f] = config_writemask[0x69] = 0xff;
+		for (unsigned int i=0x60;i < 0x64;i++) {	// PIRQ route control: not routed
+			config[i] = 0x80;
+			config_writemask[i] = 0x8f;
+		}
+	}
+};
+
+int PCI_GetISABridgeSlot(void) {
+	return (ISA_PCI != NULL) ? PCI_PIIX_ISA_Device::slot : -1;
+}
+
+static PCI_LFBDevice *S3_PCI=NULL;
 static PCI_Device *SST_PCI=NULL;
-static PCI_Device *DOSBoxIG_PCI=NULL;
+static PCI_LFBDevice *DOSBoxIG_PCI=NULL;
 
 extern bool enable_pci_vga;
 
@@ -541,6 +655,21 @@ void PCI_AddSVGAS3_Device(void) {
 
 		RegisterPCIDevice(S3_PCI);
 	}
+}
+
+/* Is the S3 card or the DOSBox Integrated Device a PCI device? Then: BAR 0, and whether the memory space is on. */
+bool PCI_GetLFB(uint32_t &base,bool &enabled) {
+	const PCI_LFBDevice *dev = (svgaCard == SVGA_DOSBoxIG) ? DOSBoxIG_PCI : S3_PCI;
+	if (dev == NULL) return false;
+	base = dev->Base();
+	enabled = dev->MemoryEnabled();
+	return true;
+}
+
+/* reset of the machine, after S3_LFB_BASE has been set again */
+void PCI_ResetLFB(void) {
+	if (S3_PCI != NULL) S3_PCI->power_on();
+	if (DOSBoxIG_PCI != NULL) DOSBoxIG_PCI->power_on();
 }
 
 static PCI_Mach32Device *Mach32_PCI=NULL;
@@ -606,8 +735,9 @@ void PCI_RemoveSST_Device(void) {
 	}
 }
 
+/* physical address of the entry point for protected mode, 0 if there is none */
 PhysPt PCI_GetPModeInterface(void) {
-	if (!pcibus_enable) return 0;
+	if (!pcibus_enable || !pcibios_pm_entry) return 0;
 	return GetPModeCallbackPointer();
 }
 
@@ -623,7 +753,15 @@ void PCI_OnPowerOn(Section *sec) {
 	Deinitialize();
 
 	pcibus_enable = secprop->Get_bool("enable pci bus");
+	pcibios_pm_entry = secprop->Get_bool("pci bios protected mode entry point");
 	if (pcibus_enable) InitializePCI();
+
+	const std::string bridge = secprop->Get_string("pci isa bridge");
+	if (pcibus_enable && !IS_PC98_ARCH && (bridge == "piix3" || bridge == "piix4")) {
+		ISA_PCI = new PCI_PIIX_ISA_Device(bridge == "piix4");
+		RegisterPCIDevice(ISA_PCI,0,PCI_PIIX_ISA_Device::slot);
+		LOG(LOG_MISC,LOG_DEBUG)("PCI to ISA bridge (%s) is PCI device %d",bridge.c_str(),PCI_PIIX_ISA_Device::slot);
+	}
 }
 
 void PCI_ShutDown(Section* sec) {
@@ -649,3 +787,76 @@ void PCIBUS_Init() {
      *      I/O ports for PCI bus control are the SAME on both platforms (0xCF8-0xCFF). */
 }
 
+/* save states: the address register and what the guest wrote to the configuration space of the devices that do not
+ * save it themselves. Only the writable bits are loaded, and only into the same device in the same slot. The name puts
+ * it after "Memory" and before "Vga" in the loading order. */
+namespace {
+class SerializePCI : public SerializeGlobalPOD {
+public:
+	SerializePCI() : SerializeGlobalPOD("PCI") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+
+		const uint8_t v = version;
+		uint16_t count = 0;
+		for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++)
+			for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++)
+				if (pci_devices[bus][slot] != NULL && !pci_devices[bus][slot]->config_saved_elsewhere()) count++;
+
+		WRITE_POD(&v,v);
+		WRITE_POD(&pci_caddress,pci_caddress);
+		WRITE_POD(&count,count);
+		for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++) {
+			for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+				const PCI_Device *dev = pci_devices[bus][slot];
+				if (dev == NULL || dev->config_saved_elsewhere()) continue;
+				const uint8_t where[2] = { (uint8_t)bus,(uint8_t)slot };
+				WRITE_POD(&where,where);
+				WRITE_POD(&dev->config,dev->config);
+			}
+		}
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+
+		uint8_t v = 0;
+		uint16_t count = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("PCI: save state version %u not supported, configuration space not loaded",(unsigned int)v);
+			return;
+		}
+		uint32_t address = 0;
+		READ_POD(&address,address);
+		if (initialized) pci_caddress = address;
+
+		READ_POD(&count,count);
+		for (unsigned int n=0;n < count && stream.good();n++) {
+			uint8_t where[2] = { 0,0 };
+			unsigned char config[256] = {};
+			READ_POD(&where,where);
+			READ_POD(&config,config);
+			if (!stream.good()) break;
+
+			PCI_Device *dev = (where[0] < PCI_MAX_PCIBUSSES && where[1] < PCI_MAX_PCIDEVICES) ? pci_devices[where[0]][where[1]] : NULL;
+			if (dev == NULL || dev->config_saved_elsewhere() || memcmp(dev->config,config,4) != 0) {
+				LOG_MSG("PCI: the save state has a device %04x:%04x at %u:%u that this machine does not have there, its configuration is not loaded",
+					(unsigned int)host_readw(config),(unsigned int)host_readw(config+2),(unsigned int)where[0],(unsigned int)where[1]);
+				continue;
+			}
+			for (unsigned int i=0;i < 256;i++) {
+				const unsigned char mask = dev->config_writemask[i];
+				dev->config[i] = (unsigned char)((dev->config[i] & ~mask) | (config[i] & mask));
+			}
+			dev->config_loaded();
+		}
+	}
+} dummy_pci;
+}

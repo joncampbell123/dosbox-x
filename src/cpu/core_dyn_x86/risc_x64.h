@@ -379,6 +379,15 @@ static GenReg * FindDynReg(DynReg * dynreg,bool stale=false) {
 	return newreg;
 }
 
+/* the GenReg of host register index (as GetNextReg returns it) */
+static GenReg* dyn_genreg_of_index(uint8_t index) {
+	for (Bitu i=0;i<X64_REGS;i++) {
+		if (x64gen.regs[i]->index==index) return x64gen.regs[i];
+	}
+	IllegalOption("dyn_genreg_of_index");
+	return x64gen.regs[0];
+}
+
 static uint8_t GetNextReg(bool low=false) {
 	Bitu i;
 	Bitu first_used,first_index;
@@ -547,6 +556,16 @@ static void gen_load_host(void * data,DynReg * dr1,Bitu size) {
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
+static void gen_dop_word_imm(DualOps op,bool dword,DynReg * dr1,Bits imm);
+/* the arithmetic flags of the guest from data (reg_flags after a call that sets them there), tmp is released */
+static void gen_setflags_host(void * data,DynReg * tmp) {
+	gen_protectflags();
+	gen_load_host(data,tmp,4);
+	gen_dop_word_imm(DOP_AND,true,tmp,FMASK_TEST);
+	opcode(FindDynReg(tmp)->index).setea(4,-1,0,CALLSTACK).Emit8(0x89); // mov [rsp+8/40], tmp
+	gen_releasereg(tmp);
+}
+
 static void gen_mov_host(void * data,DynReg * dr1,Bitu size,Bitu di1=0) {
 	int idx = FindDynReg(dr1,size==4)->index;
 	opcode op;
@@ -699,7 +718,7 @@ static void gen_dop_byte_imm_mem(DualOps op,DynReg * dr1,Bitu di1,void* data) {
 	opcode i;
 	Bits addr = (Bits)data;
 	Bits rbpdiff = addr - (Bits)&cpu_regs;
-	Bits ripdiff = addr - (Bits)cache.pos;
+	Bits ripdiff = addr - (Bits)cache_rwtox(cache.pos);
 	if (ripdiff<0) ripdiff = ~ripdiff+32;
 	if ((int32_t)addr==addr || (int32_t)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
 		i = opcode(FindDynReg(dr1)->index,true,di1).setabsaddr(data);
@@ -939,7 +958,7 @@ static void gen_dop_word_imm_mem(DualOps op,bool dword,DynReg * dr1,void* data) 
 	opcode i;
 	Bits addr = (Bits)data;
 	Bits rbpdiff = addr - (Bits)&cpu_regs;
-	Bits ripdiff = addr - (Bits)cache.pos;
+	Bits ripdiff = addr - (Bits)cache_rwtox(cache.pos);
 	if (ripdiff<0) ripdiff = ~ripdiff+32;
 	if ((int32_t)addr==addr || (int32_t)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
 		i = opcode(FindDynReg(dr1,dword && op==DOP_MOV)->index,dword).setabsaddr(data);
@@ -972,6 +991,18 @@ static void gen_lea_imm_mem(DynReg * ddr,DynReg * dsr,void* data) {
 static void gen_imul_word(bool dword,DynReg * dr1,DynReg * dr2) {
 	// dr1 = dr1*dr2
 	opcode(FindDynReg(dr1)->index,dword).setrm(FindDynReg(dr2)->index).Emit16(0xAF0F);
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
+/* CMOVcc: dr1=dr2 if the condition holds. The guest flags must be active (gen_needflags) */
+static void gen_cmov_word(BranchTypes type,bool dword,DynReg * dr1,DynReg * dr2) {
+	opcode(FindDynReg(dr1)->index,dword).setrm(FindDynReg(dr2)->index).Emit16((uint16_t)(0x400F+((unsigned int)type<<8)));
+	dr1->flags|=DYNFLG_CHANGED;
+}
+
+/* BSWAP (0F C8+r, which has the form of a ModRM byte with reg=1). Changes no flags */
+static void gen_bswap(DynReg * dr1) {
+	opcode(1).setrm(FindDynReg(dr1)->index).Emit8(0x0F);
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
@@ -1028,6 +1059,18 @@ static void gen_shift_word_imm(Bitu op,bool dword,DynReg * dr1,uint8_t imm) {
 	if (imm==1) inst.Emit8(0xD1);
 	else inst.setimm(imm,1).Emit8(0xC1);
 	dr1->flags|=DYNFLG_CHANGED;
+}
+
+/* BT, BTS, BTR, BTC (op 0-3) of dr1, the bit number in dr2 or imm */
+static void gen_bit_test(unsigned int op,bool dword,DynReg * dr1,DynReg * dr2) {
+	const int bit = FindDynReg(dr2)->index;
+	opcode(bit,dword).setrm(FindDynReg(dr1)->index).Emit16((uint16_t)(0xA30F+(op<<11)));
+	if (op) dr1->flags|=DYNFLG_CHANGED;
+}
+
+static void gen_bit_test_imm(unsigned int op,bool dword,DynReg * dr1,uint8_t imm) {
+	opcode((int)(4+op),dword).setimm(imm,1).setrm(FindDynReg(dr1)->index).Emit16(0xBA0F);
+	if (op) dr1->flags|=DYNFLG_CHANGED;
 }
 
 static void gen_cbw(bool dword,DynReg * dyn_ax) {
@@ -1314,8 +1357,11 @@ static void gen_return_fast(BlockReturnDynX86 retcode,bool ret_exception=false) 
  * block when the entry still describes it: the TLB maps the page to the block's code
  * page, the page holds code of the current size (16/32-bit), the block starts at that
  * offset and is in use (Clear() drops page.handler, continuation blocks have no hash
- * index). Anything else returns BR_Normal as before. */
-#define DYN_DISPATCH_SIZE 2048u
+ * index). Anything else returns BR_Normal as before.
+ * The size: with 2048 entries, blocks with the same index replaced each other 26 million times in
+ * 90 seconds of The Sims, with 4096 1 million times. 16384 and 65536 were not faster on the host. */
+#define DYN_DISPATCH_BITS 12u
+#define DYN_DISPATCH_SIZE (1u << DYN_DISPATCH_BITS)
 static struct DynDispatchEntry {
 	uint32_t lin;
 	uint32_t unused;
@@ -1324,7 +1370,7 @@ static struct DynDispatchEntry {
 static uint8_t * dyn_dispatch_stub = nullptr;	/* executable address */
 
 static INLINE Bitu dyn_dispatch_index(uint32_t lin) {
-	return (lin ^ (lin >> 11u)) & (DYN_DISPATCH_SIZE - 1u);
+	return (lin ^ (lin >> DYN_DISPATCH_BITS)) & (DYN_DISPATCH_SIZE - 1u);
 }
 
 static INLINE void gen_dispatch_note(uint32_t lin,CacheBlock * block) {
@@ -1335,6 +1381,8 @@ static INLINE void gen_dispatch_note(uint32_t lin,CacheBlock * block) {
 
 static void gen_dispatch_clear(void) {
 	memset(dyn_dispatch,0,sizeof(dyn_dispatch));
+	/* no block yet: slot 0 must not match linear address 0, which belongs there; 1 does not */
+	dyn_dispatch[0].lin = 1;
 }
 
 static Bits dyn_dispatch_flags_off = 0;
@@ -1344,7 +1392,7 @@ static void gen_dispatch_lookup(void) {
 	opcode(0).setabsaddr(&Segs.phys[cs]).Emit8(0x8B);		// mov eax,[cs base]
 	opcode(0).setabsaddr(&reg_eip).Emit8(0x03);			// add eax,[eip]
 	opcode(1).setrm(0).Emit8(0x8B);					// mov ecx,eax
-	opcode(5).setrm(1).setimm(11,1).Emit8(0xC1);			// shr ecx,11
+	opcode(5).setrm(1).setimm(DYN_DISPATCH_BITS,1).Emit8(0xC1);	// shr ecx,DYN_DISPATCH_BITS
 	opcode(1).setrm(0).Emit8(0x33);					// xor ecx,eax
 	opcode(4).setrm(1).setimm(DYN_DISPATCH_SIZE-1,4).Emit8(0x81);	// and ecx,size-1
 	opcode(4).setrm(1).setimm(4,1).Emit8(0xC1);			// shl ecx,4
@@ -1397,6 +1445,50 @@ static void gen_dispatch_init(void) {
 static void gen_jmp_x(uint8_t * xto) {
 	cache_addb(0xe9);
 	cache_addd((uint32_t)(xto - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
+}
+
+/* rcx: what the TLB has for the page of CS:EIP, or for the one after it. The registers are stored. */
+static void gen_load_code_tlb(bool next_page) {
+	opcode(1).setabsaddr(&Segs.phys[cs]).Emit8(0x8B);		// mov ecx,[cs base]
+	opcode(1).setabsaddr(&reg_eip).Emit8(0x03);			// add ecx,[eip]
+	opcode(5).setrm(1).setimm(12,1).Emit8(0xC1);			// shr ecx,12
+	opcode(0).set64().setimm((Bitu)&paging.tlb.readhandler[0],8).Emit8Reg(0xB8); // mov rax,readhandler
+	opcode(1).set64().setea(0,1,3,next_page ? 8 : 0).Emit8(0x8B);	// mov rcx,[rax+8*rcx(+8)]
+}
+
+/* gen_jmp_ptr for a link to a block on another page: only while the TLB maps that page to the
+ * code page of the block. The run loop handles the rest, and links it anew. The check is in a stub
+ * (gen_link_check_init), short jumps go over the exits of LOOP and Jcc. */
+static uint8_t * dyn_link_check_stub[2] = {nullptr,nullptr};	/* executable addresses */
+static void gen_jmp_link_checked(CacheBlock * block,Bitu index) {
+	opcode(2).set64().setimm((Bitu)&block->link[index].to,8).Emit8Reg(0xB8); // mov rdx,&link.to
+	gen_jmp_x(dyn_link_check_stub[index]);
+}
+
+/* write the stub at cache.pos (in the stub page) */
+static void gen_link_check_init(Bitu index) {
+	dyn_link_check_stub[index] = (uint8_t*)cache_rwtox(cache.pos);
+	x64gen.flagsactive = false;	/* entered like a block: flags saved on the stack */
+	opcode(2).set64().setea(2,-1,0,0).Emit8(0x8B);			// mov rdx,[rdx]
+	gen_load_code_tlb(false);
+	opcode(1).set64().setea(2,-1,0,(Bits)offsetof(CacheBlock,page.handler)).Emit8(0x3B); // cmp rcx,[rdx+page.handler]
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	opcode(4).setea(2,-1,0,(Bits)offsetof(CacheBlock,cache.xstart)).Emit8(0xFF); // jmp [rdx+cache.xstart]
+	gen_fill_branch(miss);
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+/* the entry of a block that continues on the next page: BR_CrossPage unless the TLB maps that
+ * page to the code page it was translated from */
+static void gen_crosspage_entry(CacheBlock * block,CodePageHandler * next_page) {
+	gen_load_code_tlb(true);
+	opcode(0).set64().setimm((Bitu)next_page,8).Emit8Reg(0xB8);	// mov rax,next_page
+	opcode(1).set64().setrm(0).Emit8(0x3B);				// cmp rcx,rax
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	gen_jmp_x((uint8_t*)cache_rwtox(block->cache.start));
+	gen_fill_branch(miss);
+	gen_save_host_direct(&cache.block.running,(uintptr_t)block);
+	gen_return(BR_CrossPage);
 }
 
 /* gen_return(BR_Normal) through the dispatch stub (emitting the lookup at each exit

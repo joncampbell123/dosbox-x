@@ -134,11 +134,8 @@ class ACPIPageHandler : public PageHandler {
 
 static ACPIPageHandler acpi_mem_handler;
 
-PageHandler* acpi_memio_cb(MEM_CalloutObject &co,Bitu phys_page) {
-	(void)co;//UNUSED
-	(void)phys_page;//UNUSED
-
-	if (ACPI_buffer != NULL && ACPI_REGION_SIZE != 0 && phys_page >= (ACPI_BASE/4096) && phys_page < ((ACPI_BASE+ACPI_REGION_SIZE)/4096))
+static PageHandler* acpi_page_handler(Bitu phys_page) {
+	if (acpi_mem_setup && ACPI_buffer != NULL && ACPI_REGION_SIZE != 0 && phys_page >= (ACPI_BASE/4096) && phys_page < ((ACPI_BASE+ACPI_REGION_SIZE)/4096))
 		return &acpi_mem_handler;
 
 	return NULL;
@@ -428,7 +425,24 @@ template <enum MEM_Type_t iotype> static unsigned int MEM_Gen_Callout(Bitu &ret,
     return match;
 }
 
+/* Alias of the ROM BIOS at the top of memory, set by MEM_map_ROM_alias_physmem() */
+static Bitu rom_alias_first_page = 1,rom_alias_last_page = 0;
+
+/* The ROM BIOS alias and the ACPI tables stay where they are, whatever a PCI device decodes. An OS writes FFFFFFFFh to
+ * a PCI base address register to get the size, which puts the device over them for a moment. When it moves away, these
+ * pages have to come back instead of becoming unmapped. */
 static unsigned int MEM_Motherboard_Callout(Bitu &ret,PageHandler* &f,Bitu page) {
+    if (page >= rom_alias_first_page && page <= rom_alias_last_page) {
+        f = &rom_page_alias_handler;
+        return 1;
+    }
+
+    PageHandler *acpi = acpi_page_handler(page);
+    if (acpi != NULL) {
+        f = acpi;
+        return 1;
+    }
+
     return MEM_Gen_Callout<MEM_TYPE_MB>(ret,f,page);
 }
 
@@ -440,6 +454,26 @@ static unsigned int MEM_ISA_Callout(Bitu &ret,PageHandler* &f,Bitu page) {
     return MEM_Gen_Callout<MEM_TYPE_ISA>(ret,f,page);
 }
 
+class Mem4GBPageHandler : public PageHandler {
+	public:
+		Mem4GBPageHandler() : PageHandler(PFLAG_READABLE|PFLAG_WRITEABLE) {}
+		Mem4GBPageHandler(Bitu flags) : PageHandler(flags) {}
+		HostPt GetHostReadPt(PageNum phys_page) override {
+			assert(memory_file_base != NULL);
+			const size_t ofs = size_t(phys_page) * size_t(4096u);
+			assert(ofs < memory_file_size);
+			return (unsigned char*)memory_file_base + ofs;
+		}
+		HostPt GetHostWritePt(PageNum phys_page) override {
+			assert(memory_file_base != NULL);
+			const size_t ofs = size_t(phys_page) * size_t(4096u);
+			assert(ofs < memory_file_size);
+			return (unsigned char*)memory_file_base + ofs;
+		}
+};
+
+static Mem4GBPageHandler mem4gb_handler;
+
 static PageHandler *MEM_SlowPath(Bitu page) {
     PageHandler *f = &unmapped_page_handler;
     unsigned int match = 0;
@@ -447,6 +481,10 @@ static PageHandler *MEM_SlowPath(Bitu page) {
 
     if (page >= memory.handler_pages)
         return &illegal_page_handler;
+
+    /* above 4GB there is only RAM, and no device to ask */
+    if (page >= 0x100000ul)
+        return memory.phandlers[page] = &mem4gb_handler;
 
     /* TEMPORARY, REMOVE LATER. SHOULD NOT HAPPEN. */
     if (page < memory.reported_pages) {
@@ -856,31 +894,25 @@ void MEM_SetLFB(Bitu page, Bitu pages, PageHandler *handler, PageHandler *mmioha
     PAGING_ClearTLB();
 }
 
-class Mem4GBPageHandler : public PageHandler {
-	public:
-		Mem4GBPageHandler() : PageHandler(PFLAG_READABLE|PFLAG_WRITEABLE) {}
-		Mem4GBPageHandler(Bitu flags) : PageHandler(flags) {}
-		HostPt GetHostReadPt(PageNum phys_page) override {
-			assert(memory_file_base != NULL);
-			const size_t ofs = size_t(phys_page) * size_t(4096u);
-			assert(ofs < memory_file_size);
-			return (unsigned char*)memory_file_base + ofs;
-		}
-		HostPt GetHostWritePt(PageNum phys_page) override {
-			assert(memory_file_base != NULL);
-			const size_t ofs = size_t(phys_page) * size_t(4096u);
-			assert(ofs < memory_file_size);
-			return (unsigned char*)memory_file_base + ofs;
-		}
-};
-
-static Mem4GBPageHandler mem4gb_handler;
-
 bool MEM_PageHandlerKnown(Bitu phys_page) {
 	phys_page &= memory.mem_alias_pagemask_active;
 	if (phys_page < memory.handler_pages && !(glide.enabled && (phys_page>=(GLIDE_LFB>>12)) && (phys_page<(GLIDE_LFB>>12)+GLIDE_PAGES)))
 		return memory.phandlers[phys_page] != NULL;
 	return true;
+}
+
+void MEM_CodeWritten(PhysPt addr,Bitu len) {
+	while (len != 0) {
+		const Bitu start = addr & 4095u,n = std::min(len,(Bitu)4096u - start);
+		const Bitu page = (addr >> 12u) & memory.mem_alias_pagemask_active;
+		/* a page with translated code has its handler in the table (MEM_SetPageHandler()) */
+		if (memory.phandlers != NULL && page < memory.handler_pages) {
+			PageHandler *ph = memory.phandlers[page];
+			if (ph != NULL && (ph->flags & PFLAG_HASCODE)) ph->CodeWritten(start,start + n - 1u);
+		}
+		addr += (PhysPt)n;
+		len -= n;
+	}
 }
 
 PageHandler * MEM_GetPageHandler(Bitu phys_page) {
@@ -894,11 +926,6 @@ PageHandler * MEM_GetPageHandler(Bitu phys_page) {
 			return memory.phandlers[phys_page];
 
 		return MEM_SlowPath(phys_page); /* will also fill in phandlers[] if zero or one matches, so the next access is very fast */
-	}
-
-	if (phys_page >= 0x100000ul && phys_page < (0x100000ul+(unsigned long)memory.reported_pages_4gb)) {
-		assert(memory_file_base != NULL);
-		return &mem4gb_handler;
 	}
 
 	return &illegal_page_handler;
@@ -1491,6 +1518,14 @@ uint32_t mem_readd(const LinearPt address) {
     return mem_readd_inline(address);
 }
 
+uint64_t mem_readq(const LinearPt address) {
+    return mem_readq_inline(address);
+}
+
+void mem_writeq(const LinearPt address,const uint64_t val) {
+    mem_writeq_inline(address,val);
+}
+
 #include "cpu.h"
 
 extern bool warn_on_mem_write;
@@ -1717,6 +1752,13 @@ void On_Software_CPU_Reset() {
         }
     }
 
+    /* in a page fault handler that generated code waits for: the exception cannot get out */
+    if (cpu_generated_nested != 0) {
+        LOG_MSG("Reset in a nested page fault on the dynamic core: restarting DOSBox-X");
+        try { RebootLanguage(""); } catch (int) { }
+        exit(0);
+    }
+
 #if C_DYNAMIC_X86
     /* this technique is NOT reliable when running the dynamic core! */
     if (cpudecoder == &CPU_Core_Dyn_X86_Run || cpudecoder == &CPU_Core_Dynrec_Run) {
@@ -1920,6 +1962,9 @@ bool MEM_map_ROM_alias_physmem(Bitu start,Bitu end) {
     for (p=start;p <= end;p++)
         memory.phandlers[p] = &rom_page_alias_handler;
 
+    rom_alias_first_page = start;
+    rom_alias_last_page = end;
+
     MEM_MapChanged(start,end+1-start);
     PAGING_ClearTLB();
     return true;
@@ -2046,10 +2091,10 @@ void Init_AddressLimitAndGateMask() {
 
     if (memory.address_bits == 0) {
         /* TODO: We don't know the memsize yet. If memsize is 60GB or more, 40 bits, else 36 bits.
-         *       Pentium II/III systems are PSE-36 type PSE extensions.
+         *       Pentium II/III systems are PSE-36 type PSE extensions, the Pentium Pro has PAE.
          *       For similar reasons for 486, if 60MB or more, 32 bits, else 26 bits.
          *       For similar reasons for 386, if 14mB or more, 32 bits, else 24 bits. */
-        if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMII)
+        if (CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW)
             memory.address_bits = 36;
         else if (CPU_ArchitectureType >= CPU_ARCHTYPE_386)
             memory.address_bits = 32; /* NTS: 26 is also valid for 486SX emulation, 24 for 386SX emulation */
@@ -2113,6 +2158,18 @@ void MEM_InitCallouts(void) {
     MEM_callouts[MEM_callouts_index(MEM_TYPE_ISA)].resize(64);
     MEM_callouts[MEM_callouts_index(MEM_TYPE_PCI)].resize(64);
     MEM_callouts[MEM_callouts_index(MEM_TYPE_MB)].resize(64);
+}
+
+/* The address of a small PCI device (up to 64KB, "membase" in the settings, F0xxxxxxh by default). With more than 3840MB
+ * of RAM there is RAM at that address: then it moves to the same place in FE800000h-FEBFFFFFh, above what
+ * MEM_HardwareAllocate() gives out and below the I/O APIC. */
+uint32_t MEM_DeviceBaseOutsideRAM(const char *name,uint32_t base) {
+    if ((base >> 12u) < MEM_TotalPages()) {
+        const uint32_t moved = 0xFE800000u + (base & 0x3FFFFFu);
+        LOG_MSG("%s: there is RAM at the address %08Xh, using %08Xh",name,(unsigned int)base,(unsigned int)moved);
+        return moved;
+    }
+    return base;
 }
 
 uint32_t MEM_HardwareAllocate(const char *name,uint32_t sz) {
@@ -2496,6 +2553,12 @@ void Init_RAM() {
         MemBase = new(std::nothrow) uint8_t[memory.pages*4096];
 #endif // C_GAMELINK
     }
+    /* page handlers for the memory above 4GB too: the dynamic cores put theirs there for pages with translated code */
+    if (memory.reported_pages_4gb != 0 && memory.handler_pages < 0x100000ul+memory.reported_pages_4gb) {
+        delete [] memory.phandlers;
+        memory.handler_pages = 0x100000ul+memory.reported_pages_4gb;
+        memory.phandlers = new PageHandler* [memory.handler_pages];
+    }
     MemSize = size_t(memory.pages*4096);
     if (!MemBase) E_Exit("Can't allocate main memory of %d KB",(int)memsizekb);
     /* Clear the memory, as new doesn't always give zeroed memory
@@ -2789,6 +2852,8 @@ uint8_t physdev_readb(const PhysPt64 addr) {
 	if (ph->flags & PFLAG_READABLE)
 		return *((uint8_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu)));
 
+	if (pagenum >= TLB_SIZE) return 0xFFu; /* above 4GB there is only RAM */
+
 	/* This hack is necessary because of the weird way that CPU linear addresses
 	 * make their way down to the hardware read/write callbacks */
 	const uint32_t orig = paging.tlb.phys_page[pagenum];
@@ -2805,6 +2870,8 @@ uint16_t physdev_readw(const PhysPt64 addr) {
 
 		if (ph->flags & PFLAG_READABLE)
 			return *((uint16_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu)));
+
+		if (pagenum >= TLB_SIZE) return 0xFFFFu; /* above 4GB there is only RAM */
 
 		/* This hack is necessary because of the weird way that CPU linear addresses
 		 * make their way down to the hardware read/write callbacks */
@@ -2827,6 +2894,8 @@ uint32_t physdev_readd(const PhysPt64 addr) {
 
 		if (ph->flags & PFLAG_READABLE)
 			return *((uint32_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu)));
+
+		if (pagenum >= TLB_SIZE) return 0xFFFFFFFFu; /* above 4GB there is only RAM */
 
 		/* This hack is necessary because of the weird way that CPU linear addresses
 		 * make their way down to the hardware read/write callbacks */
@@ -2852,6 +2921,11 @@ void physdev_writeb(const PhysPt64 addr,const uint8_t val) {
 		*((uint8_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 	}
 	else {
+		if (pagenum >= TLB_SIZE) { /* above 4GB there is only RAM, or RAM with translated code. That handler looks at the offset only */
+			if (ph->flags & PFLAG_HASCODE) ph->writeb((PhysPt)addr,val);
+			return;
+		}
+
 		/* This hack is necessary because of the weird way that CPU linear addresses
 		 * make their way down to the hardware read/write callbacks */
 		const uint32_t orig = paging.tlb.phys_page[pagenum];
@@ -2870,6 +2944,11 @@ void physdev_writew(const PhysPt64 addr,const uint16_t val) {
 			*((uint16_t*)(ph->GetHostWritePt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 		}
 		else {
+			if (pagenum >= TLB_SIZE) { /* above 4GB there is only RAM, or RAM with translated code. That handler looks at the offset only */
+				if (ph->flags & PFLAG_HASCODE) ph->writew((PhysPt)addr,val);
+				return;
+			}
+
 			/* This hack is necessary because of the weird way that CPU linear addresses
 			 * make their way down to the hardware read/write callbacks */
 			const uint32_t orig = paging.tlb.phys_page[pagenum];
@@ -2893,6 +2972,11 @@ void physdev_writed(const PhysPt64 addr,const uint32_t val) {
 			*((uint32_t*)(ph->GetHostWritePt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 		}
 		else {
+			if (pagenum >= TLB_SIZE) { /* above 4GB there is only RAM, or RAM with translated code. That handler looks at the offset only */
+				if (ph->flags & PFLAG_HASCODE) ph->writed((PhysPt)addr,val);
+				return;
+			}
+
 			/* This hack is necessary because of the weird way that CPU linear addresses
 			 * make their way down to the hardware read/write callbacks */
 			const uint32_t orig = paging.tlb.phys_page[pagenum];
@@ -2940,6 +3024,26 @@ extern bool dos_kernel_disabled;
 
 namespace
 {
+/* Read guest memory from a save state. Pages that are already the same are not written: the host gives memory (or, with
+ * a memory file, disk space) only to pages that were written, and most of a large guest memory is often still zero. */
+void read_guest_memory(std::istream& stream,uint8_t *dst,size_t len)
+{
+	std::vector<char> buf(1024u*1024u);
+
+	while (len > 0) {
+		const size_t n = std::min(len,buf.size());
+
+		stream.read(buf.data(),(std::streamsize)n);
+		if ((size_t)stream.gcount() != n) return;
+		for (size_t i=0;i < n;i += 4096u) {
+			const size_t c = std::min(size_t(4096u),n-i);
+			if (memcmp(dst+i,buf.data()+i,c) != 0) memcpy(dst+i,buf.data()+i,c);
+		}
+		dst += n;
+		len -= n;
+	}
+}
+
 class SerializeMemory : public SerializeGlobalPOD
 {
 public:
@@ -2947,13 +3051,16 @@ public:
 	{}
 
 private:
+	/* one byte for each page, and always at least the 1GB that the table had when that was the limit */
+	static size_t pagehandler_idx_size(void) {
+		return std::max(size_t(0x40000),size_t(memory.pages));
+	}
+
 	void getBytes(std::ostream& stream) override
 	{
-		uint8_t pagehandler_idx[0x40000] = {0};
+		std::vector<uint8_t> pagehandler_idx(pagehandler_idx_size(),0);
 		unsigned int size_table;
 
-		// Assume 1GB maximum memory size
-		// FIXME: Memory size can be even larger! Up to 3.5GB on 64-bit builds!
 		size_table = sizeof(Memory_PageHandler_table) / sizeof(void *);
 		for( unsigned int lcv=0; lcv<memory.pages; lcv++ ) {
 			pagehandler_idx[lcv] = 0xff;
@@ -2990,18 +3097,20 @@ private:
 				WRITE_POD_SIZE( &m, sizeof(MemHandle) );
 			}
 		}
-		WRITE_POD( &pagehandler_idx, pagehandler_idx );
+		WRITE_POD_SIZE( pagehandler_idx.data(), pagehandler_idx.size() );
 	}
 
 	void setBytes(std::istream& stream) override
 	{
-		uint8_t pagehandler_idx[0x40000];
-		void *old_ptrs[4];
+		void *old_ptrs[2];
+		const Bitu old_handler_pages = memory.handler_pages; /* the size of phandlers[], which stays */
 
 		old_ptrs[0] = (void *) memory.phandlers;
 		old_ptrs[1] = (void *) memory.mhandles;
-		old_ptrs[2] = (void *) memory.lfb.handler;
-		old_ptrs[3] = (void *) memory.lfb_mmio.handler;
+		/* where the linear framebuffer is mapped now. The video card is loaded later and moves it; with the place of the
+		 * save state here, MEM_SetLFB() would take that for done. */
+		const auto old_lfb = memory.lfb;
+		const auto old_lfb_mmio = memory.lfb_mmio;
 
 		//***********************************************
 		//***********************************************
@@ -3013,15 +3122,16 @@ private:
 		READ_POD( &memory, memory );
 
 		// - static 'new' ptr
-		READ_POD_SIZE( MemBase, memory.pages*4096 );
+		read_guest_memory( stream, MemBase, memory.pages*4096 );
 
 		//***********************************************
 		//***********************************************
 
+		memory.handler_pages = old_handler_pages;
 		memory.phandlers = (PageHandler **) old_ptrs[0];
 		memory.mhandles = (MemHandle *) old_ptrs[1];
-		memory.lfb.handler = (PageHandler *) old_ptrs[2];
-		memory.lfb_mmio.handler = (PageHandler *) old_ptrs[3];
+		memory.lfb = old_lfb;
+		memory.lfb_mmio = old_lfb_mmio;
 
 
 		if (!dos_kernel_disabled) {
@@ -3034,7 +3144,8 @@ private:
 				READ_POD_SIZE( &m, sizeof(MemHandle) );
 			}
 		}
-		READ_POD( &pagehandler_idx, pagehandler_idx );
+		std::vector<uint8_t> pagehandler_idx(pagehandler_idx_size(),0);
+		READ_POD_SIZE( pagehandler_idx.data(), pagehandler_idx.size() );
 
 		MEM_MapChanged(0,0);
 
@@ -3048,4 +3159,31 @@ private:
 		}
 	}
 } dummy;
+
+/* The memory above 4GB, which is only there with a memory file. The name puts it after "Memory", which has its size.
+ * Optional: states saved before it have no such memory. */
+class SerializeMemory4GB : public SerializeGlobalPOD
+{
+public:
+	SerializeMemory4GB() : SerializeGlobalPOD("Memory_4GB")
+	{}
+	bool optional() const override { return true; }
+
+private:
+	static uint8_t *base(void) {
+		return (uint8_t*)memory_file_base + (size_t(0x100000ul) * size_t(4096u));
+	}
+
+	void getBytes(std::ostream& stream) override
+	{
+		SerializeGlobalPOD::getBytes(stream);
+		if (memory.reported_pages_4gb != 0) WRITE_POD_SIZE( base(), memory.reported_pages_4gb*4096 );
+	}
+
+	void setBytes(std::istream& stream) override
+	{
+		SerializeGlobalPOD::setBytes(stream);
+		if (memory.reported_pages_4gb != 0) read_guest_memory( stream, base(), memory.reported_pages_4gb*4096 );
+	}
+} dummy_4gb;
 }

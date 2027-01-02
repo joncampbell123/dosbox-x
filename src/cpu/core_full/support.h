@@ -40,6 +40,7 @@ enum {
 	L_DOUBLE,
 	L_PREOP,L_PREADD,L_PREREP,L_PREREPNE,
 	L_STRING,
+	L_MMX,						//MMX and SSE, core_normal/prefix_0f_mmx.h
 
 /* Direct ones */
 	D_IRETw,D_IRETd,
@@ -64,7 +65,8 @@ enum {
 	D_CPUID,
 	D_HLT,D_CLTS,
 	D_LOCK,D_ICEBP,
-	D_RDTSC,
+	D_RDTSC,D_RDMSR,D_WRMSR,
+	D_INVD,D_RDPMC,D_SYSENTER,D_SYSEXIT,D_SYSCALL,D_SYSRET,
 	L_ERROR
 };
 
@@ -114,7 +116,8 @@ enum {
 	O_BSFw,O_BSRw,O_BSFd,O_BSRd,
 
 	O_BSWAPw, O_BSWAPd,
-	O_CMPXCHG,
+	O_CMPXCHGb,O_CMPXCHGw,O_CMPXCHGd,O_CMPXCHG8B,
+	O_XADDb,O_XADDw,O_XADDd,
 	O_FPU
 
 
@@ -126,6 +129,7 @@ enum {
 	S_Eb,S_Gb,S_EbGb,
 	S_Ew,S_Gw,S_EwGw,
 	S_Ed,S_Gd,S_EdGd,S_EdMw,
+	S_C_Gw,S_C_Gd,
 
 	
 	S_REGb,S_REGw,S_REGd,
@@ -166,7 +170,7 @@ enum {
 
 
 	M_SEG,M_EA,
-	M_GRP,
+	M_GRP,M_GRP6,M_GRP7,
 	//Special shift groups
 	M_SHIFT_1, M_SHIFT_Ib, M_SHIFT_CL,
 
@@ -212,6 +216,8 @@ struct FullData {
 	Bitu cond;
 	bool repz;
 	Bitu prefix;
+	uint8_t opt_prefix;			/* MP_*, selects the form of an MMX or SSE instruction */
+	uint8_t opcode3;			/* the byte after 0F 38 and 0F 3A */
 };
 
 /* Some defines to get the names correct. */

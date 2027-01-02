@@ -120,6 +120,8 @@
 #elif defined(__arm__) || defined(__aarch64__)
 // ARMv7 (Raspberry Pi) does not have long double, sizeof(long double) == sizeof(double)
 // ARM 64 has a quadruple-precision float instead of the 80-bit extended precision one used by x87
+#elif defined(FPU_NO_LONG_DOUBLE)
+// to build on x86 what other hosts get (with --disable-fpu-x86), see src/tools/fpu80test
 #elif defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ != 64
 // long double is not the x87 80-bit extended format: either the same as double (FreeBSD/powerpc64
 // and powerpc64le before 16.0) or IEEE binary128 (Linux ppc64le, riscv64, s390x, loongarch64)
@@ -236,6 +238,36 @@ const char*             MSG_Get(char const *);                 // Get messages f
 std::string             formatString(const char* format, ...); // Generates a formatted string using a format specifier and variable arguments.
 
 void					DOSBOX_RunMachine();
+
+/* DOSBox-X code that runs guest code (CALLBACK_RunRealInt(), CALLBACK_Idle() and so on) does it in a DOSBOX_RunMachine()
+ * of its own, called from the callback. A save state does not contain the host's stack: one that is saved in such a call
+ * and loaded outside of it, or the other way round, continues in the wrong loop. */
+bool					DOSBOX_InNestedCall(void);
+/* how many of them are in progress, one in the other */
+unsigned int			DOSBOX_NestedCalls(void);
+/* true if the shell has started a program (or itself again), false at its first prompt and without a shell */
+bool					DOSBOX_ProgramRuns(void);
+/* false if a state saved now would be one of the middle of such a call. A DOS call that waits for a key is no problem,
+ * see DOS_InputCallWaits() */
+bool					DOSBOX_CanSaveState(void);
+/* A state from outside of such calls was loaded: leave those of the replaced program, with an exception from the next turn
+ * of their loops. false if that is not possible */
+bool					DOSBOX_LeaveNestedCalls(void);
+/* Calls fn as soon as DOSBOX_CanSaveState(). Most take microseconds, a beep up to half a second;
+ * no call is waited for longer than a second of host time. At once if there is no such call, or the machine does not run. */
+void					DOSBOX_WhenSettled(void (*fn)(void));
+/* The same, but never at once: the machine has to run (again) first */
+void					DOSBOX_QueueSettled(void (*fn)(void));
+/* While it exists, the next DOSBOX_RunMachine() runs a program of the shell and does not count as a nested call */
+class DOSBOX_ProgramLevel {
+public:
+	DOSBOX_ProgramLevel();
+	~DOSBOX_ProgramLevel();
+	DOSBOX_ProgramLevel(const DOSBOX_ProgramLevel&) = delete;
+	DOSBOX_ProgramLevel& operator=(const DOSBOX_ProgramLevel&) = delete;
+private:
+	unsigned int before;
+};
 void					DOSBOX_SetLoop(LoopHandler * handler);
 void					DOSBOX_SetNormalLoop();
 
@@ -401,8 +433,9 @@ public:
         virtual void getBytes(std::ostream& stream) = 0;
         virtual void setBytes(std::istream& stream) = 0;
         /* an optional component may be missing from a state (one saved before it existed): it is then
-         * not loaded and keeps its current state, instead of the load failing */
+         * not loaded and keeps its current state, instead of the load failing. missing() is called then */
         virtual bool optional() const { return false; }
+        virtual void missing() {}
     };
 
     void registerComponent(const std::string& uniqueName, Component& comp); //comp must have global lifetime!

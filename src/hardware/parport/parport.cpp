@@ -290,7 +290,16 @@ uint8_t CParallel::getPrinterStatus()
 
 #include "callback.h"
 
+/* a delay of INT 17h, with interrupts serviced. Emulated devices get emulated time: the CPU is halted
+ * until then, and the wait is the same at any emulation speed. */
 void RunIdleTime(Bitu milliseconds)
+{
+	const double endtime=(double)PIC_FullIndex()+(double)milliseconds;
+	while (CALLBACK_IdleUntil(endtime));
+}
+
+/* the same in host time, for devices outside of the emulation */
+static void RunIdleTimeHost(Bitu milliseconds)
 {
 	Bitu time=SDL_GetTicks()+milliseconds;
 	while(SDL_GetTicks()<time)
@@ -299,12 +308,18 @@ void RunIdleTime(Bitu milliseconds)
 
 void CParallel::initialize()
 {
+	bool host_device = (parallelType == PARALLEL_TYPE_EXTLPT);
+#if HAS_CDIRECTLPT
+	if (parallelType == PARALLEL_TYPE_REALLPT) host_device = true;
+#endif
+	void (* const wait)(Bitu) = host_device ? RunIdleTimeHost : RunIdleTime;
+
 	Write_IOSEL(0x55); // output mode
 	Write_CON(0x08); // init low
 	Write_PR(0);
-	RunIdleTime(10);
+	wait(10);
 	Write_CON(0x0c); // init high
-	RunIdleTime(500);
+	wait(500);
 	//LOG_MSG("printer init");
 }
 

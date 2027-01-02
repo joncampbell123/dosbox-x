@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:Russian (Russia)
 :DOSBOX-X:CODEPAGE:866
-:DOSBOX-X:VERSION:2026.12.01
+:DOSBOX-X:VERSION:2027.01.01
 :DOSBOX-X:REMARK:
 :AUTOEXEC_CONFIGFILE_HELP
 Строки в этом разделе будут выполнены при запуске.
@@ -1860,7 +1860,7 @@ a
 ←[32mПример:←[37m Попробуйте выбрать опцию ←[33mTrueType font←[37m или ←[33mOpenGL perfect←[37m output.
 .
 :SHELL_STARTUP_TEXT2_PC98
-Для запуска ←[33mКонфигурационного инструмента←[37m используйте ←[31mhost+C←[37m. Главная клавиша - ←[32mF11←[37m.
+Для запуска ←[33mКонфигурационного инструмента←[37m используйте ←[31mhost+C←[37m. Главная клавиша - ←[32m{host}←[37m.
 Чтобы активировать ←[33mредактор отображения←[37m для назначения клавиш, используйте ←[31mhost+M←[37m.
 Для переключения между оконным и полноэкранным режимами используйте ←[31mhost+F←[37m.
 Для настройки эмулируемой скорости ЦП используйте ←[31mhost+Plus←[37m и ←[31mhost+Minus←[37m.
@@ -1891,9 +1891,9 @@ a
 ←[36mПолезные сочетания клавиш по умолчанию:                                     ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- переключение между оконным и полноэкранным режимами сочетанием клавиш←[31mF11←[37m+←[31mF←[37m
-- ←[33mКонфигурационного инструмента←[37m ←[31mF11 ←[37m+ ←[31mC←[37m, и ←[33mредактора отображения←[37m ←[31mF11 ←[37m+ ←[31mM←[37m    
-- увеличение или уменьшение скорости эмуляции с помощью ←[31mF11←[37m+←[31mPlus←[37m←[37mили←[31mF11←[37m+←[31mMinus←[37m
+- переключение между оконным и полноэкранным режимами сочетанием клавиш←[31m{host}←[37m+←[31mF←[37m
+- ←[33mКонфигурационного инструмента←[37m ←[31m{host} ←[37m+ ←[31mC←[37m, и ←[33mредактора отображения←[37m ←[31m{host} ←[37m+ ←[31mM←[37m    
+- увеличение или уменьшение скорости эмуляции с помощью ←[31m{host}←[37m+←[31mPlus←[37m←[37mили←[31m{host}←[37m+←[31mMinus←[37m
 .
 :SHELL_STARTUP_DOSV
 Режим ←[32mDOS/V←[37m активен. Попробуйте также режим ←[32mTTF CJK←[37m для общей эмуляции DOS.
@@ -4009,11 +4009,13 @@ Invalid -spc option, must be a power of 2
 :PROGRAM_IMGMAKE_ROOTDIR
 Invalid -rootdir option
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Invalid bootsector position
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Sanity check failed: Volume size not aligned
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Sanity check failed: FAT tables not aligned
@@ -4055,8 +4057,9 @@ EMS block allocated (%uKB)
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Unable to allocate EMS block
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS not active
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS block allocated (%uKB)

@@ -22,6 +22,14 @@
 
 class CodePageHandlerDynRec;	// forward
 
+class CacheBlockDynRec;
+// backends that patch the jump of a linked block exit into a direct branch (DRC_LINK_PATCH)
+// define this; the others get an empty one (decoder_basic.h)
+static void gen_link_patch(CacheBlockDynRec * from,Bitu index);
+// backends whose dispatch table holds a block's code address (DRC_DISPATCH_FORGET) drop the
+// entry of a block that is cleared; the others get an empty one (decoder_basic.h)
+static void gen_dispatch_forget(CacheBlockDynRec * block);
+
 // basic cache block representation
 class CacheBlockDynRec {
 public:
@@ -33,14 +41,18 @@ public:
 		link[index].to=toblock;
 		link[index].next=toblock->link[index].from;	// set target block
 		toblock->link[index].from=this;				// remember who links me
+		gen_link_patch(this,index);
 	}
+	// take back LinkTo(): the exit goes to the run loop again
+	void Unlink(Bitu index);
 	struct {
 		uint16_t start,end;		// where in the page is the original code
 		CodePageHandlerDynRec * handler;			// page containing this code
 	} page;
 	struct {
 		uint8_t * start;			// where in the cache are we
-		uint8_t * xstart;			// where in the cache are we, executable mapping (because so much of the risc generation points at this pointer!)
+		uint8_t * xbody;			// the code after the check of the next page (dyn_check_crosspage)
+		uint8_t * xstart;			// where to enter the block, executable mapping (because so much of the risc generation points at this pointer!)
 		Bitu size;
 		CacheBlockDynRec * next;
 		// writemap masking maskpointer/start/length
@@ -57,8 +69,10 @@ public:
 		CacheBlockDynRec * to;		// this block can transfer control to the to-block
 		CacheBlockDynRec * next;
 		CacheBlockDynRec * from;	// the from-block can transfer control to this block
+		uint8_t * site;			// the patchable jump of this exit (DRC_LINK_PATCH), or nullptr
 	} link[2];	// maximum two links (conditional jumps)
 	CacheBlockDynRec * crossblock;
+	uint32_t dispatch_slot;		// 1 + the dispatch table entry last made for this block, or 0
 };
 
 static struct {
@@ -67,12 +81,18 @@ static struct {
 		CacheBlockDynRec * active;		// the current cache block
 		CacheBlockDynRec * free;		// pointer to the free list
 		CacheBlockDynRec * running;		// the last block that was entered for execution
+		Bitu used;					// blocks taken from cache_blocks[] since the last reset
 	} block;
 	uint8_t * pos;		// position in the cache block
 	CodePageHandlerDynRec * free_pages;		// pointer to the free list
 	CodePageHandlerDynRec * used_pages;		// pointer to the list of used pages
 	CodePageHandlerDynRec * last_page;		// the last used page
+	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES*cache_factor
 } cache;
+
+// set when a block is thrown away, 0 when the translated code is entered: a store that finds it set
+// may have changed the block it is in, and leaves the block
+static uint32_t cache_cleared=0;
 
 
 // cache memory pointers, to be malloc'd later
@@ -81,7 +101,18 @@ static uint8_t * cache_code=NULL;
 static uint8_t * cache_code_link_blocks=NULL;
 
 static CacheBlockDynRec * cache_blocks=NULL;
+static Bitu cache_factor=1;		// CACHE_TOTAL, CACHE_PAGES and CACHE_BLOCKS times this, set once by cache_init()
 static CacheBlockDynRec link_blocks[2];		// default linking (specially marked)
+
+void CacheBlockDynRec::Unlink(Bitu index) {
+	if (link[index].to==&link_blocks[index]) return;
+	CacheBlockDynRec * * where=&link[index].to->link[index].from;
+	while (*where && *where!=this) where=&(*where)->link[index].next;
+	if (*where) *where=link[index].next;
+	link[index].next=nullptr;
+	link[index].to=&link_blocks[index];
+	gen_link_patch(this,index);
+}
 
 
 // the CodePageHandlerDynRec class provides access to the contained
@@ -136,6 +167,8 @@ public:
 				// test if this block is in the range
 				if (start<=block->page.end && end>=block->page.start) {
 					if (ip_point<=block->page.end && ip_point>=block->page.start) is_current_block=true;
+					// the running block started in the page before and continues here (no hash index)
+					if (!block->hash.index && block->crossblock && block->crossblock==cache.block.running) is_current_block=true;
 					block->Clear();		// clear the block, decrements the write_map accordingly
 				}
 				block=nextblock;
@@ -143,6 +176,23 @@ public:
 			index--;
 		}
 		return is_current_block;
+	}
+
+	// memory written directly, not through this handler (MEM_CodeWritten())
+	void CodeWritten(Bitu start,Bitu end) override {
+		if (!active_blocks) return;
+		Bitu ofs=start;
+		while (ofs<=end && write_map[ofs]==0) ofs++;
+		if (ofs>end) return;	// no code there
+		// not InvalidateRange(), which adds up write_map for the whole range at each step
+		for (Bits index=1+(Bits)(end>>DYN_HASH_SHIFT);index>=0 && active_blocks;index--) {
+			CacheBlockDynRec * block=hash_map[index];
+			while (block) {
+				CacheBlockDynRec * nextblock=block->hash.next;
+				if (start<=block->page.end && end>=block->page.start) block->Clear();
+				block=nextblock;
+			}
+		}
 	}
 
 	// the following functions will clean all cache blocks that are invalid now due to the write
@@ -464,6 +514,7 @@ static struct {
 	uint64_t vptr;			// the CodePageHandlerDynRec vtable pointer
 	int32_t fast_write;		// offsets of the members
 	int32_t write_map;
+	int32_t direct_write;	// PageHandler::direct_write[0]
 } drc_codepage_layout;
 
 static inline void drc_codepage_layout_init(void) {
@@ -472,6 +523,7 @@ static inline void drc_codepage_layout_init(void) {
 	memcpy(&drc_codepage_layout.vptr,(const void*)p,sizeof(uint64_t));
 	drc_codepage_layout.fast_write=(int32_t)((uint8_t*)&p->fast_write-(uint8_t*)p);
 	drc_codepage_layout.write_map=(int32_t)((uint8_t*)&p->write_map[0]-(uint8_t*)p);
+	drc_codepage_layout.direct_write=(int32_t)((uint8_t*)&p->direct_write[0]-(uint8_t*)p);
 	delete p;
 }
 
@@ -483,18 +535,23 @@ static INLINE void cache_addunusedblock(CacheBlockDynRec * block) {
 }
 
 static CacheBlockDynRec * cache_getblock(void) {
-	// get a free cache block and advance the free pointer
+	// get a free cache block and advance the free pointer; with none on the free list, take the
+	// next one that was not used since the last reset (which only has to clear the used ones)
 	CacheBlockDynRec * ret=cache.block.free;
-    if (!ret)
-        E_Exit("Ran out of CacheBlocks");
-    else {
-        cache.block.free = ret->cache.next;
-        ret->cache.next = nullptr;
-    }
+	if (ret) cache.block.free=ret->cache.next;
+	else {
+		if (cache.block.used>=CACHE_BLOCKS*cache_factor) E_Exit("Ran out of CacheBlocks");
+		ret=&cache_blocks[cache.block.used++];
+		ret->link[0].to=(CacheBlockDynRec *)1;
+		ret->link[1].to=(CacheBlockDynRec *)1;
+	}
+	ret->cache.next=nullptr;
 	return ret;
 }
 
 void CacheBlockDynRec::Clear(void) {
+	cache_cleared=1;
+	gen_dispatch_forget(this);
 	// check if this is not a cross page block
 	if (hash.index) for (Bitu ind=0;ind<2;ind++) {
 		CacheBlockDynRec * fromlink=link[ind].from;
@@ -504,6 +561,7 @@ void CacheBlockDynRec::Clear(void) {
 			// clear the next-link and let the block point to the standard linkcode
 			fromlink->link[ind].next=nullptr;
 			fromlink->link[ind].to=&link_blocks[ind];
+			gen_link_patch(fromlink,ind);
 
 			fromlink=nextlink;
 		}
@@ -564,8 +622,13 @@ static CacheBlockDynRec * cache_openblock(void) {
 skipresize:
 	// adjust parameters and open this block
 	block->cache.size=size;
+	block->link[0].site=nullptr;
+	block->link[1].site=nullptr;
+	block->dispatch_slot=0;
 	block->cache.next=nextblock;
 	cache.pos=block->cache.start;
+	block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);	// dyn_check_crosspage() changes it
+	block->cache.xbody=block->cache.xstart;
 	return block;
 }
 
@@ -600,7 +663,7 @@ static void cache_closeblock(void) {
 		}
 	}
 	// advance the active block pointer
-	if (!block->cache.next || (block->cache.next->cache.start>(cache_code_start_ptr + CACHE_TOTAL - CACHE_MAXSIZE))) {
+	if (!block->cache.next || (block->cache.next->cache.start>(cache_code_start_ptr + CACHE_TOTAL*cache_factor - CACHE_MAXSIZE))) {
 //		LOG_MSG("Cache full restarting");
 		cache.block.active=cache.block.first;
 	} else {
@@ -659,7 +722,7 @@ static bool cache_initialized = false;
 
 static void cache_ensure_allocation(void) {
 	if (cache_code_start_ptr==NULL) {
-        cache_dynamic_common_alloc(CACHE_TOTAL+CACHE_MAXSIZE); /* sets cache_code_start_ptr/cache_code */
+        cache_dynamic_common_alloc(CACHE_TOTAL*cache_factor+CACHE_MAXSIZE); /* sets cache_code_start_ptr/cache_code */
  
 		cache_code_link_blocks=cache_code;
 		cache_code+=PAGESIZE_TEMP;
@@ -670,20 +733,12 @@ static void dyn_dispatch_init(void);
 
 static void cache_reset(void) {
 	if (cache_initialized) {
-		// ClearRelease moves the page to the free list, deleted below
+		// ClearRelease moves the page to the free list
 		while (cache.used_pages) cache.used_pages->ClearRelease();
 
-		if (cache_blocks == NULL) {
-			cache_blocks=(CacheBlockDynRec*)malloc(CACHE_BLOCKS*sizeof(CacheBlockDynRec));
-			if(!cache_blocks) E_Exit("Allocating cache_blocks has failed");
-		}
-		memset(cache_blocks,0,sizeof(CacheBlockDynRec)*CACHE_BLOCKS);
-		cache.block.free=&cache_blocks[0];
-		for (Bits i=0;i<CACHE_BLOCKS-1;i++) {
-			cache_blocks[i].link[0].to=(CacheBlockDynRec *)1;
-			cache_blocks[i].link[1].to=(CacheBlockDynRec *)1;
-			cache_blocks[i].cache.next=&cache_blocks[i+1];
-		}
+		memset(cache_blocks,0,sizeof(CacheBlockDynRec)*cache.block.used);
+		cache.block.free=nullptr;
+		cache.block.used=0;
 
 		cache_remap_rw();
 
@@ -694,7 +749,7 @@ static void cache_reset(void) {
 		cache.block.active=block;
 		block->cache.start=&cache_code[0];
 		block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);
-		block->cache.size=CACHE_TOTAL;
+		block->cache.size=CACHE_TOTAL*cache_factor;
 		block->cache.next=nullptr;								//Last block in the list
 
 		/* Setup the default blocks for block linkage returns */
@@ -702,25 +757,14 @@ static void cache_reset(void) {
 		link_blocks[0].cache.start=cache.pos;
 		link_blocks[0].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[0].cache.start);
 		dyn_return(BR_Link1,false);
+		if (cache.pos>&cache_code_link_blocks[32]) E_Exit("dynrec: link stub larger than 32 bytes");
 		cache.pos=&cache_code_link_blocks[32];
 		link_blocks[1].cache.start=cache.pos;
 		link_blocks[1].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[1].cache.start);
 		dyn_return(BR_Link2,false);
+		if (cache.pos>&cache_code_link_blocks[64]) E_Exit("dynrec: link stub larger than 32 bytes");
 		dyn_dispatch_init();
-		/* release the free pages before making a new set, or every reset leaks CACHE_PAGES of them */
-		while (cache.free_pages) {
-			CodePageHandlerDynRec * npage=cache.free_pages->next;
-			delete cache.free_pages;
-			cache.free_pages=npage;
-		}
-		cache.last_page=nullptr;
-		cache.used_pages=nullptr;
-		/* Setup the code pages */
-		for (Bitu i=0;i<CACHE_PAGES;i++) {
-			CodePageHandlerDynRec * newpage=new CodePageHandlerDynRec();
-			newpage->next=cache.free_pages;
-			cache.free_pages=newpage;
-		}
+		perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynrec runcode+link stubs");
 
 		cache_remap_rx();
 	}
@@ -729,26 +773,19 @@ static void cache_reset(void) {
 
 static void cache_init(bool enable) {
 	if (enable) {
-		Bits i;
 		// see if cache is already initialized
 		if (cache_initialized) return;
 		cache_initialized = true;
 		if (cache_blocks == NULL) {
-			// allocate the cache blocks memory
-			cache_blocks=(CacheBlockDynRec*)malloc(CACHE_BLOCKS*sizeof(CacheBlockDynRec));
-            if (!cache_blocks)
-                E_Exit("Allocating cache_blocks has failed");
-            else
-                memset(cache_blocks, 0, sizeof(CacheBlockDynRec) * CACHE_BLOCKS);
-			cache.block.free=&cache_blocks[0];
-			// initialize the cache blocks
-            if (cache_blocks != NULL) {
-                for (i = 0; i < CACHE_BLOCKS - 1; i++) {
-                    cache_blocks[i].link[0].to = (CacheBlockDynRec*)1;
-                    cache_blocks[i].link[1].to = (CacheBlockDynRec*)1;
-                    cache_blocks[i].cache.next = &cache_blocks[i + 1];
-                }
-            }
+			// the cache is allocated once, before the RAM: take the size from the settings (see Init_RAM())
+			const Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
+			const int64_t kb=(int64_t)section->Get_int("memsizekb")+(int64_t)section->Get_int("memsize")*1024;
+			if (kb > (int64_t)CACHE_LARGE_MEMORY*1024) cache_factor=CACHE_LARGE_FACTOR;
+			// zeroed, and not touched by the host until used
+			cache_blocks=(CacheBlockDynRec*)calloc(CACHE_BLOCKS*cache_factor,sizeof(CacheBlockDynRec));
+			if (!cache_blocks) E_Exit("Allocating cache_blocks has failed");
+			cache.block.free=nullptr;
+			cache.block.used=0;
 		}
 
 		if (cache_code_start_ptr==NULL) {
@@ -759,7 +796,7 @@ static void cache_init(bool enable) {
 			cache.block.active=block;
 			block->cache.start=&cache_code[0];
 			block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);
-			block->cache.size=CACHE_TOTAL;
+			block->cache.size=CACHE_TOTAL*cache_factor;
 			block->cache.next=nullptr;						// last block in the list
 		}
 		// setup the default blocks for block linkage returns
@@ -779,16 +816,7 @@ static void cache_init(bool enable) {
 //		link_blocks[1].cache.start=cache.pos;
 		dyn_run_code();
 		dyn_dispatch_init();
-
-		cache.free_pages=nullptr;
-		cache.last_page=nullptr;
-		cache.used_pages=nullptr;
-		// setup the code pages
-		for (i=0;i<CACHE_PAGES;i++) {
-			CodePageHandlerDynRec * newpage=new CodePageHandlerDynRec();
-			newpage->next=cache.free_pages;
-			cache.free_pages=newpage;
-		}
+		perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynrec runcode+link stubs");
 	}
 }
 

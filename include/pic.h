@@ -75,9 +75,30 @@ static INLINE pic_tickindex_t PIC_FullIndex(void) {
 
 void PIC_ActivateIRQ(Bitu irq);
 void PIC_DeActivateIRQ(Bitu irq);
+
+/* Interrupt lines that several devices share, as the INTx# lines of PCI: the line is up as long as one of them holds
+ * it. The devices are known by a number of their own. A device calls it with its own level, as often as it likes. */
+enum {
+	PIC_LINE_ACPI_SCI=0,
+	PIC_LINE_NE2000,
+	PIC_LINE_SCSI,
+	PIC_LINE_AUDIOPCI,
+	PIC_LINE_EMU10K1,
+	PIC_LINE_AC97,
+	PIC_LINE_HDAUDIO,
+	PIC_LINE_AHCI,
+	PIC_LINE_USB1,		/* and the second USB controller */
+	PIC_LINE_USB2,
+	PIC_LINE_ASPI		/* the SCSI card for the ASPI manager (aspi.cpp) */
+};
+void PIC_SetIRQLine(Bitu irq,unsigned int device,bool level);
+/* after a save state load: what the device holds, the PIC itself has its state already */
+void PIC_RestoreIRQLine(Bitu irq,unsigned int device,bool level);
 void PIC_EdgeTrigger(Bitu irq,bool set=true);
+void PIC_SetLevelTriggered(unsigned int irq); /* ELCR, for the BIOS */
 
 void PIC_runIRQs(void);
+bool PIC_CanDeliverIRQ(Bitu irq);	/* requested, and PIC_runIRQs() would deliver it or one that comes before it */
 bool PIC_RunQueue(void);
 
 //Delay in milliseconds
@@ -102,6 +123,7 @@ void PIC_SetIRQMask(Bitu irq, bool masked);
  * cycles count throttles the guest to that many nanoseconds per emulated millisecond. Above
  * 1000000 a cycle is less than a nanosecond, so that an emulated millisecond never takes more
  * than a host millisecond of guest execution. */
+unsigned int PIC_MaskedRequests(void);		/* IRQs requested that only the PIC masks hold back, one bit each */
 uint64_t PIC_HostTimeNow(void);			/* KVM: monotonic host time in nanoseconds */
 uint64_t PIC_HostTimeMark(void);		/* KVM: count host time from now (before running the guest),
 						   return now */

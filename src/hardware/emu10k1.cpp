@@ -62,9 +62,7 @@
 #include <algorithm>
 
 #include "dosbox.h"
-#if defined(_MSC_VER) || defined(__MINGW64__)
-#include "mic_input_win32.h"
-#endif
+#include "mic_input.h"
 #include "inout.h"
 #include "pic.h"
 #include "setup.h"
@@ -214,6 +212,15 @@ struct EMU10K1_DSPInstr {
 	uint16_t	r = 0x40, a = 0x40, x = 0x40, y = 0x40;
 };
 
+/* an instruction as dsp_run() executes it (see dsp_prepare) */
+struct EMU10K1_DSPOp {
+	uint8_t		op = DSP_SKIP;
+	bool		result_only = false;		/* nothing sees its accumulator and condition codes */
+	uint16_t	r = 0x40, a = 0x40, x = 0x40, y = 0x40;
+	const uint32_t	*pa = NULL, *px = NULL, *py = NULL;	/* the operands that are plain memory, else NULL */
+	uint32_t	*pr = NULL;
+};
+
 /* the state of a voice's modulation engine (envelopes, LFOs, filter), not visible in registers */
 enum { ENV_OFF = 0, ENV_DELAY, ENV_ATTACK, ENV_HOLD, ENV_DECAY, ENV_RELEASE };
 struct EMU10K1_VoiceState {
@@ -248,6 +255,7 @@ public:
 	/* what the AC'97 codec's input records ([sblive] recording source) */
 	enum { REC_SILENCE = 0, REC_HISS, REC_1KHZ_TONE, REC_MICROPHONE };
 	unsigned int	rec_source = REC_SILENCE;
+	MicClient	mic_client;
 	unsigned int	rec_tone = 0;		/* 1 kHz tone phase, in 48 kHz frames */
 	uint32_t	rec_hiss = 1;
 	uint32_t	glob[0x40] = {};	/* global registers 40h-7Fh */
@@ -262,6 +270,13 @@ public:
 	/* DSP */
 	EMU10K1_DSPInstr code[512];
 	unsigned int	code_len = 0;		/* instructions up to the last one that does something */
+	EMU10K1_DSPOp	ops[512];		/* the program prepared for dsp_run() */
+	unsigned int	ops_len = 0;
+	bool		ops_dirty = true;	/* the microcode changed since */
+	uint32_t	dsp_sink = 0;		/* takes the results written nowhere */
+	uint8_t		tank_op[2][0xA0];	/* the tank registers that read or clear [0] and write [1] */
+	unsigned int	tank_ops[2] = {};
+	bool		tank_dirty = true;	/* the flags of the tank addresses changed since */
 	uint32_t	io[0x40] = {};		/* FX buses, inputs, outputs, FX capture */
 	int64_t		acc = 0;		/* the accumulator: the last result before saturation */
 	uint32_t	ccr = 0;
@@ -305,13 +320,16 @@ public:
 	void ac97_write(unsigned int reg,uint16_t v);
 
 	void uart_command(uint8_t cmd);
+	void midi_int_enable(uint32_t en);
 	void uart_rx_push(uint8_t b);
 	uint8_t uart_rx_pop(void);
 
 	void dsp_decode(unsigned int i);
 	uint32_t dsp_rd(unsigned int o);
 	void dsp_wr(unsigned int o,uint32_t v);
+	void dsp_prepare(void);
 	void dsp_run(void);
+	void tram_prepare(void);
 	void tram_step(void);
 	int32_t out_gain(unsigned int side) const;
 	void render(Bitu len);
@@ -376,7 +394,7 @@ EMU10K1::~EMU10K1() {
 	if (io_snoop_handler == EMU10K1_Snoop) io_snoop_handler = NULL;
 	PIC_RemoveEvents(EMU10K1_TimerEvent);
 	PIC_RemoveEvents(EMU10K1_LoopEvent);
-	if (irq_raised) PIC_DeActivateIRQ(irq);
+	if (irq_raised) PIC_SetIRQLine(irq,PIC_LINE_EMU10K1,false);
 	rh.Uninstall();
 	wh.Uninstall();
 }
@@ -392,7 +410,7 @@ void EMU10K1::install_io(void) {
 void EMU10K1::reset(void) {
 	ptr = inte = hcfg = 0;
 	legacy_update();
-	ipr = IPR_MIDITRANSBUFEMPTY;
+	ipr = 0;
 	timer = 0;
 	memset(chreg,0,sizeof(chreg));
 	for (unsigned int v=0;v < 64;v++) vs[v] = EMU10K1_VoiceState();
@@ -401,6 +419,7 @@ void EMU10K1::reset(void) {
 	memset(dsp,0,sizeof(dsp));
 	for (unsigned int i=0;i < 512;i++) code[i] = EMU10K1_DSPInstr();
 	code_len = 0;
+	ops_dirty = tank_dirty = true;
 	memset(io,0,sizeof(io));
 	memset(itram,0,sizeof(itram));
 	acc = 0;
@@ -446,8 +465,8 @@ void EMU10K1::update_irq(void) {
 	if (inte & INTE_MIDITXENABLE) mask |= IPR_MIDITRANSBUFEMPTY;
 	if (inte & INTE_MIDIRXENABLE) mask |= IPR_MIDIRECVBUFEMPTY;
 	const bool pending = (p & mask) != 0 || (inte & INTE_FORCEINT) != 0;
-	if (pending && !irq_raised) PIC_ActivateIRQ(irq);
-	else if (!pending && irq_raised) PIC_DeActivateIRQ(irq);
+	if (pending && !irq_raised) PIC_SetIRQLine(irq,PIC_LINE_EMU10K1,true);
+	else if (!pending && irq_raised) PIC_SetIRQLine(irq,PIC_LINE_EMU10K1,false);
 	irq_raised = pending;
 }
 
@@ -493,7 +512,7 @@ void EMU10K1::loop_schedule(void) {
 		const uint32_t *r = chreg[v];
 		if (r[VR_CPF] & CPF_STOP) continue;
 		const uint32_t pitch = r[VR_CPF] >> 16u, target = r[VR_PTRX] >> 16u;
-		const uint32_t p = std::max(pitch,target);	/* slewing up: the target is near; down: early is safe */
+		const uint32_t p = (std::max)(pitch,target);	/* slewing up: the target is near; down: early is safe */
 		if (p == 0) continue;
 		const uint32_t ca = r[VR_CCCA] & 0xFFFFFFu, le = r[VR_DSL] & 0xFFFFFFu;
 		if (ca >= le) continue;
@@ -501,7 +520,7 @@ void EMU10K1::loop_schedule(void) {
 		if (best < 0.0 || n < best) best = n;
 	}
 	if (best < 0.0) return;
-	PIC_AddEvent(EMU10K1_LoopEvent,(pic_tickindex_t)((std::max(best,1.0) + 0.5) / 48.0));
+	PIC_AddEvent(EMU10K1_LoopEvent,(pic_tickindex_t)(((std::max)(best,1.0) + 0.5) / 48.0));
 }
 
 void EMU10K1::timer_tick(void) {
@@ -551,20 +570,32 @@ void EMU10K1::ac97_write(unsigned int reg,uint16_t v) {
 
 void EMU10K1::uart_rx_push(uint8_t b) {
 	if (rx_count < sizeof(rx_fifo)) rx_fifo[rx_count++] = b;
-	ipr |= IPR_MIDIRECVBUFEMPTY;
+	if (inte & INTE_MIDIRXENABLE) ipr |= IPR_MIDIRECVBUFEMPTY;
 }
 
 uint8_t EMU10K1::uart_rx_pop(void) {
 	if (rx_count == 0) return 0xFF;
 	const uint8_t b = rx_fifo[0];
 	memmove(rx_fifo,rx_fifo + 1,--rx_count);
+	if (rx_count == 0) ipr &= ~IPR_MIDIRECVBUFEMPTY;	/* XP's driver only reads the data */
 	return b;
+}
+
+/* The MIDI bits of IPR are latched on the event, but only while their interrupt is enabled: XP's driver
+ * (emu10k1m.sys) never enables them, and its handler takes an interrupt with one of them set as not its own,
+ * even with its timer interrupt pending. The transmitter is always empty (en: the INTE bits just set). */
+void EMU10K1::midi_int_enable(uint32_t en) {
+	if (en & INTE_MIDITXENABLE) ipr |= IPR_MIDITRANSBUFEMPTY;
+	if ((en & INTE_MIDIRXENABLE) && rx_count != 0) ipr |= IPR_MIDIRECVBUFEMPTY;
+	if (!(inte & INTE_MIDITXENABLE)) ipr &= ~IPR_MIDITRANSBUFEMPTY;
+	if (!(inte & INTE_MIDIRXENABLE)) ipr &= ~IPR_MIDIRECVBUFEMPTY;
 }
 
 void EMU10K1::uart_command(uint8_t cmd) {
 	if (cmd == 0xFF) {		/* reset: back to intelligent mode */
 		uart_mode = false;
 		rx_count = 0;
+		ipr &= ~IPR_MIDIRECVBUFEMPTY;
 		uart_rx_push(0xFE);
 	}
 	else if (cmd == 0x3F) {		/* enter UART mode */
@@ -615,7 +646,7 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 				 * samples, CIS 3Ch gives 3Ch with 8 bit). Stereo pairs are not measured; taken per voice
 				 * like mono (as frames, Creative's DOS driver's stereo voices click) */
 				const bool w8 = (chreg[chn][VR_CCCA] & CCCA_8BITSELECT) != 0;
-				e.lead = std::min(v >> 25u,(w8 ? 64u : 32u) - 3u);
+				e.lead = (std::min)(v >> 25u,(w8 ? 64u : 32u) - 3u);
 			}
 			e.pos = (chreg[chn][VR_CCCA] - e.lead) & 0xFFFFFFu;
 		}
@@ -651,6 +682,7 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 	else if (reg >= 0x100 && reg < 0x800) {
 		dsp[reg - 0x100] = v;
 		if (reg >= 0x400) dsp_decode((reg - 0x400u) >> 1u);
+		else if (reg >= 0x300) tank_dirty = true;
 	}
 }
 
@@ -701,6 +733,7 @@ void EMU10K1::dsp_decode(unsigned int i) {
 	d.a = (uint16_t)(hi & 0x3FFu);
 	d.x = (uint16_t)((lo >> 10u) & 0x3FFu);
 	d.y = (uint16_t)(lo & 0x3FFu);
+	ops_dirty = true;
 	/* the program ends after the last instruction that is not a SKIP of nothing */
 	code_len = 0;
 	for (unsigned int n=512;n > 0;n--) {
@@ -834,12 +867,76 @@ static inline uint32_t acc_sat(int64_t acc,uint32_t &cc) {
 	return dsp_sat(acc >> 31,cc);
 }
 
+/* The program runs 48000 times a second, silence or not, so it is prepared after a change of the
+ * microcode: operands that are plain memory get pointers, the SKIPs that skip nothing and store nothing
+ * are left out if no SKIP can skip (it counts instructions), and an instruction is marked result_only if
+ * the next one replaces the condition codes and the accumulator without reading them. A SKIP reads the
+ * condition codes, and after an instruction other than SKIP the next one always runs. */
+void EMU10K1::dsp_prepare(void) {
+	ops_dirty = false;
+	ops_len = 0;
+	bool skips = false;
+	for (unsigned int i=0;i < code_len;i++) {
+		if (code[i].op == DSP_SKIP && code[i].y != 0x40) skips = true;
+	}
+	for (unsigned int i=0;i < code_len;i++) {
+		const EMU10K1_DSPInstr &c = code[i];
+		EMU10K1_DSPOp &d = ops[ops_len];
+		d.op = c.op; d.r = c.r; d.a = c.a; d.x = c.x; d.y = c.y;
+		const auto src = [this](unsigned int o) -> const uint32_t* {
+			if (o < 0x40u) return &io[o];
+			if (o < 0x56u) return &dsp_const[o - 0x40u];
+			if (o >= 0x100u && o < 0x200u) return &dsp[o - 0x100u];
+			return NULL;
+		};
+		d.pa = src(c.a); d.px = src(c.x); d.py = src(c.y);
+		if (c.r < 0x40u) d.pr = &io[c.r];
+		else if (c.r < 0x100u) d.pr = (c.r == 0x5Au) ? NULL : &dsp_sink;
+		else if (c.r < 0x200u) d.pr = &dsp[c.r - 0x100u];
+		else d.pr = NULL;
+		/* (a noise operand gives a new value every read: such a SKIP stays) */
+		if (c.op == DSP_SKIP && !skips && d.pr == &dsp_sink &&
+			c.a != 0x58u && c.a != 0x59u && c.x != 0x58u && c.x != 0x59u) continue;
+		d.result_only = false;
+		ops_len++;
+	}
+	for (unsigned int i=0;i + 1u < ops_len;i++) {
+		const EMU10K1_DSPOp &n = ops[i + 1u];
+		ops[i].result_only = ops[i].op != DSP_SKIP && n.op != DSP_SKIP && n.op != DSP_MACMV &&
+			n.a != 0x56u && n.x != 0x56u && n.y != 0x56u;
+	}
+}
+
 void EMU10K1::dsp_run(void) {
 	if (glob[REG_DBG - 0x40] & DBG_SINGLE_STEP) return;
-	for (unsigned int pc=0;pc < code_len;pc++) {
-		const EMU10K1_DSPInstr &d = code[pc];
-		const uint32_t a = dsp_rd(d.a), x = dsp_rd(d.x), y = dsp_rd(d.y);
+	if (ops_dirty) dsp_prepare();
+	for (unsigned int pc=0;pc < ops_len;pc++) {
+		const EMU10K1_DSPOp &d = ops[pc];
+		const uint32_t a = d.pa ? *d.pa : dsp_rd(d.a), x = d.px ? *d.px : dsp_rd(d.x), y = d.py ? *d.py : dsp_rd(d.y);
 		const int64_t sa = (int32_t)a, sx = (int32_t)x, sy = (int32_t)y;
+		if (d.result_only && d.a != 0x56u) {	/* the same results as below; the sums of 32 bit operands fit in 64 bits */
+			uint32_t r, cc = 0;
+			switch (d.op) {
+				case DSP_MACS:		r = dsp_sat((sa * 2147483648LL + sx * sy) >> 31,cc); break;
+				case DSP_MACS1:		r = dsp_sat((sa * 2147483648LL - sx * sy) >> 31,cc); break;
+				case DSP_MACW:		r = (uint32_t)((sa * 2147483648LL + sx * sy) >> 31); break;
+				case DSP_MACW1:		r = (uint32_t)((sa * 2147483648LL - sx * sy) >> 31); break;
+				case DSP_MACINTS:	r = dsp_sat(sa + sx * sy,cc); break;
+				case DSP_MACINTW:	r = (uint32_t)(sa + sx * sy) & 0x7FFFFFFFu; break;
+				case DSP_ACC3:		r = dsp_sat(sa + sx + sy,cc); break;
+				case DSP_MACMV:		r = a; break;
+				case DSP_ANDXOR:	r = (a & x) ^ y; break;
+				case DSP_TSTNEG:	r = (sa >= sy) ? x : ~x; break;
+				case DSP_LIMIT:		r = (sa >= sy) ? x : y; break;
+				case DSP_LIMIT1:	r = (sa < sy) ? x : y; break;
+				case DSP_LOG:		r = dsp_log(a,x,y); break;
+				case DSP_EXP:		r = dsp_exp(a,x,y); break;
+				default:		r = acc_sat(acc_add(sa * 2147483648LL,sx * (sy - sa)),cc); break; /* INTERP */
+			}
+			if (d.pr) *d.pr = r;
+			else dsp_wr(d.r,r);
+			continue;
+		}
 		const int64_t p = sx * sy;
 		/* A in the accumulator's scale (31 fraction bits below the integer part); the accumulator
 		 * itself as operand A keeps its full precision */
@@ -867,7 +964,7 @@ void EMU10K1::dsp_run(void) {
 				break; }
 			case DSP_ACC3: {	/* the sum has 34 bits; the accumulator keeps it, clamped here */
 				const int64_t t = sa + sx + sy;
-				acc = std::max((int64_t)-0xFFFFFFFFLL,std::min((int64_t)0xFFFFFFFFLL,t)) * 2147483648LL;
+				acc = (std::max)((int64_t)-0xFFFFFFFFLL,(std::min)((int64_t)0xFFFFFFFFLL,t)) * 2147483648LL;
 				addend = x;
 				r = dsp_sat(t,cc);
 				break; }
@@ -901,7 +998,7 @@ void EMU10K1::dsp_run(void) {
 				}
 				const bool skip = (mode & 1u) ? (t[0] && t[1] && t[2]) : (t[0] || t[1] || t[2]);
 				dsp_wr(d.r,f);
-				if (skip) pc += y;
+				if (skip) pc += (std::min)(y,ops_len - pc);	/* past the end: the end */
 				continue;
 			}
 		}
@@ -953,15 +1050,25 @@ static uint32_t emu_tram_decode(uint16_t w) {
  * 80h; ALIGN there is not measured, not done). CLEAR clears the data register: a read with CLEAR reads
  * 0 (the memory kept), a write with CLEAR writes 0. Not emulated: the external memory's write latency
  * (very short delays sometimes read the previous lap on the card). */
+void EMU10K1::tram_prepare(void) {	/* the program itself changes the addresses only, not the flags */
+	tank_dirty = false;
+	tank_ops[0] = tank_ops[1] = 0;
+	for (unsigned int i=0;i < 0xA0u;i++) {
+		const uint32_t t = dsp[0x200u + i];
+		if (t & TRAM_WRITE) tank_op[1][tank_ops[1]++] = (uint8_t)i;
+		else if (t & TRAM_READ) tank_op[0][tank_ops[0]++] = (uint8_t)i;
+	}
+}
+
 void EMU10K1::tram_step(void) {
+	if (tank_dirty) tram_prepare();
 	const uint32_t tcb = glob[REG_TCB - 0x40] & 0xFFFFF000u;
 	const uint32_t esize = (16384u << (glob[REG_TCBS - 0x40] & 7u)) / 2u; /* external, in 16 bit samples */
 	for (unsigned int pass=0;pass < 2;pass++) {
-		const uint32_t want = pass ? TRAM_WRITE : TRAM_READ;
-		for (unsigned int i=0;i < 0xA0u;i++) {
+		for (unsigned int k=0;k < tank_ops[pass];k++) {
+			const unsigned int i = tank_op[pass][k];
 			const uint32_t t = dsp[0x200u + i];
-			if (pass == 0 && !(t & TRAM_WRITE) && (t & TRAM_CLEAR) && (t & TRAM_READ)) { dsp[0x100u + i] = 0; continue; }
-			if ((t & (TRAM_READ | TRAM_WRITE)) == 0 || ((t & TRAM_WRITE) ? TRAM_WRITE : TRAM_READ) != want) continue;
+			if (pass == 0 && (t & TRAM_CLEAR)) { dsp[0x100u + i] = 0; continue; }
 			uint32_t &data = dsp[0x100u + i];
 			if (t & TRAM_CLEAR) data = 0;
 			if (i < 0x80u) {
@@ -971,7 +1078,7 @@ void EMU10K1::tram_step(void) {
 				else data = (uint32_t)itram[pos];
 			}
 			else if (tcb != 0) {
-				const PhysPt pos = (PhysPt)(tcb + (((t & 0xFFFFFu) + dbac) % esize) * 2u);
+				const PhysPt pos = (PhysPt)(tcb + (((t & 0xFFFFFu) + dbac) & (esize - 1u)) * 2u);
 				if (pass) phys_writew(pos,emu_tram_encode(data));
 				else data = emu_tram_decode(phys_readw(pos));
 			}
@@ -1100,11 +1207,11 @@ void EMU10K1::render(Bitu len) {
 	const uint16_t rg = ac97[0x1C / 2];
 	const double rgl = (rg & 0x8000u) ? 0.0 : pow(10.0,(double)((rg >> 8u) & 0xFu) * 1.5 / 20.0);
 	const double rgr = (rg & 0x8000u) ? 0.0 : pow(10.0,(double)(rg & 0xFu) * 1.5 / 20.0);
-#if defined(_MSC_VER) || defined(__MINGW64__)
+	/* the microphone is open only while the guest records, not whenever its driver has started the card */
 	static int16_t micbuf[MIXER_BUFSIZE / 2];
-	const bool mic = (rec_source == REC_MICROPHONE) && MIC_IsAvailable();
-	if (mic) MIC_GenerateInput((uint8_t*)micbuf,len * 4u,48000,true,true);
-#endif
+	const bool mic = (rec_source == REC_MICROPHONE) &&
+		((glob[REG_ADCBS - 0x40] | glob[REG_MICBS - 0x40] | glob[REG_FXBS - 0x40]) & 0x1Fu);
+	if (mic) MIC_GenerateInput(mic_client,(uint8_t*)micbuf,len * 4u,48000,true,true);
 	for (Bitu i=0;i < len;i++) {
 		double inl = 0.0, inr = 0.0;
 		switch (rec_source) {
@@ -1116,16 +1223,14 @@ void EMU10K1::render(Bitu len) {
 				inl = inr = 0.5 * sin(2.0 * M_PI * (double)rec_tone / 48.0);
 				if (++rec_tone >= 48u) rec_tone = 0;
 				break;
-#if defined(_MSC_VER) || defined(__MINGW64__)
 			case REC_MICROPHONE:
 				if (mic) { inl = (double)micbuf[i*2u] / 32768.0; inr = (double)micbuf[i*2u+1u] / 32768.0; }
 				break;
-#endif
 			default:
 				break;
 		}
-		io[0x10] = (uint32_t)(int32_t)std::max(-2147483648.0,std::min(2147483647.0,inl * rgl * 2147483648.0));
-		io[0x11] = (uint32_t)(int32_t)std::max(-2147483648.0,std::min(2147483647.0,inr * rgr * 2147483648.0));
+		io[0x10] = (uint32_t)(int32_t)(std::max)(-2147483648.0,(std::min)(2147483647.0,inl * rgl * 2147483648.0));
+		io[0x11] = (uint32_t)(int32_t)(std::max)(-2147483648.0,(std::min)(2147483647.0,inr * rgr * 2147483648.0));
 		voices_run();
 		dsp_run();
 		capture_run();
@@ -1208,7 +1313,7 @@ static uint32_t emu_attack_level(uint32_t c) {
 	unsigned int i = 0;
 	while (i < 5 && k > kx[i + 1]) i++;
 	const double g = (k >= 64.0) ? 0.0 : gy[i] + (gy[i + 1] - gy[i]) * (k - kx[i]) / (kx[i + 1] - kx[i]);
-	return (uint32_t)std::min(65535.0,65536.0 + g * 4096.0);
+	return (uint32_t)(std::min)(65535.0,65536.0 + g * 4096.0);
 }
 static double emu_tri(double ph) { return (ph < 0.25) ? 4.0 * ph : ((ph < 0.75) ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0); }
 static uint32_t emu_delay_ticks(uint32_t r) { r &= 0xFFFFu; return (r < 0x8000u) ? (0x8000u - r) : 0u; }
@@ -1298,7 +1403,7 @@ void EMU10K1::voice_control(unsigned int v) {
 			+ mval * (double)(int8_t)(r[VR_PEFE] >> 8u) * 32.0
 			+ l1 * (double)(int8_t)(r[VR_FMMOD] >> 8u) * 32.0
 			+ l2 * (double)(int8_t)(r[VR_FM2FRQ2] >> 8u) * 32.0;
-		e.pitch = (uint32_t)std::min(65535.0,16384.0 * pow(2.0,ip / 4096.0) + 0.5);
+		e.pitch = (uint32_t)(std::min)(65535.0,16384.0 * pow(2.0,ip / 4096.0) + 0.5);
 		/* volume: the envelope level less the initial attenuation (IFATN bits 7-0, 0.375 dB = 100h) and
 		 * the tremolo (TREMFRQ bits 15-8, signed, 12 dB at the extremes); level 0 is silence */
 		const double lv = (double)vlev - (double)(r[VR_IFATN] & 0xFFu) * 256.0
@@ -1309,8 +1414,8 @@ void EMU10K1::voice_control(unsigned int v) {
 		 * LFO 1 (FMMOD bits 7-0, signed, 28.125 cents, three octaves) */
 		double c = (double)(r[VR_IFATN] & 0xFF00u) + mval * (double)(int8_t)(r[VR_PEFE] & 0xFFu) * 512.0
 			+ l1 * (double)(int8_t)(r[VR_FMMOD] & 0xFFu) * 256.0;
-		c = std::max(0.0,std::min(65535.0,c));
-		const uint32_t vol = (uint32_t)std::min(65535.0,g * 65536.0);
+		c = (std::max)(0.0,(std::min)(65535.0,c));
+		const uint32_t vol = (uint32_t)(std::min)(65535.0,g * 65536.0);
 		/* the engine writes its targets to VTFT and PTRX (measured) */
 		e.target = (vol << 16u) | (uint32_t)c;
 		r[VR_VTFT] = e.target;
@@ -1352,7 +1457,7 @@ void EMU10K1::voice_filter(unsigned int v,unsigned int c) {
 	const double t = (x - fc[k]) / (fc[k + 1] - fc[k]);	/* below 40h: extrapolated */
 	const double F = pow(2.0,lf[k] + (lf[k + 1] - lf[k]) * t);
 	double FD = F * pow(2.0,ld[k] + (ld[k + 1] - ld[k]) * t - (double)q / 4.0);
-	FD = std::min(FD,2.0 - F * F);	/* a1 >= 0: stable, no pole near the Nyquist frequency */
+	FD = (std::min)(FD,2.0 - F * F);	/* a1 >= 0: stable, no pole near the Nyquist frequency */
 	e.fb = F * F * qgain;
 	e.fa1 = 2.0 - F * F - FD;
 	e.fa2 = FD - 1.0;
@@ -1590,12 +1695,15 @@ void EMU10K1::write(unsigned int off,unsigned int len,uint32_t v) {
 			}
 			update_irq();
 			break;
-		case EMU_INTE:
+		case EMU_INTE: {
+			const uint32_t old = inte;
 			inte = (inte & ~m) | (v & m);
+			midi_int_enable(inte & ~old);
 			legacy_update();
 			update_timer();
 			update_irq();
 			break;
+		}
 		case EMU_WC:
 			break;
 		case EMU_HCFG:
@@ -1606,12 +1714,12 @@ void EMU10K1::write(unsigned int off,unsigned int len,uint32_t v) {
 		case 0x18:
 			if (m & 0x000000FFu) {		/* MUDATA */
 				if (uart_mode) MIDI_RawOutByte((uint8_t)v);
-				ipr |= IPR_MIDITRANSBUFEMPTY;	/* sent at once */
+				if (inte & INTE_MIDITXENABLE) ipr |= IPR_MIDITRANSBUFEMPTY;	/* sent at once */
 				update_irq();
 			}
 			if (m & 0x0000FF00u) {		/* MUCMD */
 				uart_command((uint8_t)(v >> 8u));
-				ipr |= IPR_MIDITRANSBUFEMPTY;
+				if (inte & INTE_MIDITXENABLE) ipr |= IPR_MIDITRANSBUFEMPTY;
 				update_irq();
 			}
 			if (m & 0xFFFF0000u) {		/* TIMER */
@@ -1661,8 +1769,9 @@ public:
 		host_writew(config+0xE0,0x0000);	/* PMCSR: D0 */
 		config_writemask[0xE0] = 0x03;
 	}
-	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
-		PCI_Device::config_write(regnum,iolen,value);
+	bool config_saved_elsewhere() const override { return true; } /* with the card's own state */
+	void config_written(uint8_t regnum,Bitu iolen) override {
+		(void)regnum; (void)iolen;
 		if (emu10k1 == NULL) return;
 		const uint16_t nb = (uint16_t)(host_readd(config+0x10) & 0xFFE0u);
 		const bool io = (config[0x04] & 0x01) != 0;
@@ -1709,12 +1818,7 @@ static void EMU10K1_OnPowerOn(Section *sec) {
 	}
 	emu10k1 = new EMU10K1(iobase,irq);
 	emu10k1_pci = pci;
-	{
-		const std::string s = section->Get_string("recording source");
-		if (s == "hiss") emu10k1->rec_source = EMU10K1::REC_HISS;
-		else if (s == "1khz tone") emu10k1->rec_source = EMU10K1::REC_1KHZ_TONE;
-		else if (s == "microphone") emu10k1->rec_source = EMU10K1::REC_MICROPHONE;
-	}
+	emu10k1->rec_source = MIC_SourceFromString(section->Get_string("recording source"));
 	LOG_MSG("SB Live!: EMU10K1 at I/O %04Xh IRQ %u",iobase,irq);
 }
 
@@ -1729,7 +1833,13 @@ static void EMU10K1_ShutDown(Section *sec) {
 	EMU10K1_Destroy();
 }
 
+/* the recording source can change at any time, the rest of the settings at power on */
+static void EMU10K1_OnPropChange(Section *sec) {
+	if (emu10k1 != NULL) emu10k1->rec_source = MIC_SourceFromString(static_cast<Section_prop*>(sec)->Get_string("recording source"));
+}
+
 void EMU10K1_Init() {
+	control->GetSection("sblive")->onpropchange.push_back(&EMU10K1_OnPropChange);
 	AddExitFunction(AddExitFunctionFuncPair(EMU10K1_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(EMU10K1_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(EMU10K1_OnReset));
@@ -1812,10 +1922,13 @@ void POD_Load_EMU10K1(std::istream& stream) {
 	emu_state(in,*e,emu10k1_pci->config);
 
 	for (unsigned int i=0;i < 512;i++) e->dsp_decode(i);
+	e->tank_dirty = true;
 	e->base = (uint16_t)(host_readd(emu10k1_pci->config+0x10) & 0xFFE0u);
 	e->io_enabled = (emu10k1_pci->config[0x04] & 0x01) != 0;
 	e->install_io();
 	e->legacy_update();
+	e->midi_int_enable(0);	/* older states have the MIDI bits of IPR set always */
+	PIC_RestoreIRQLine(e->irq,PIC_LINE_EMU10K1,e->irq_raised);
 	/* irq_raised is as saved: the PIC restores its own request lines. The timer event is started by
 	 * EMU10K1_RestoreEvents(). */
 	e->timer_running = false;

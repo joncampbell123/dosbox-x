@@ -1,6 +1,6 @@
 :DOSBOX-X:LANGUAGE:Nederlands (Nederland)
 :DOSBOX-X:CODEPAGE:858
-:DOSBOX-X:VERSION:2026.12.01
+:DOSBOX-X:VERSION:2027.01.01
 :DOSBOX-X:REMARK:
 :AUTOEXEC_CONFIGFILE_HELP
 Lijnen in dit gedeelte worden uitgevoerd bij opstarten.
@@ -35,6 +35,12 @@ Mapper bestand opslaan
 :WARNING
 Waarschuwing
 .
+:ERROR
+Fout
+.
+:INFORMATION
+Informatie
+.
 :YES
 Ja
 .
@@ -49,6 +55,9 @@ Annuleer
 .
 :CLOSE
 Sluiten
+.
+:THEME
+Thema
 .
 :DEBUGCMD
 Voer debugger-opdracht in
@@ -174,7 +183,7 @@ Gebruik gebruiker configuratiebestand
 Voer de bestandsnaam in voor het configuratiebestand om in op te slaan:
 .
 :CONFIG_SAVEALL
-Sla alle (inclusief geavanceerde) configuratie-opties op in het configuratiebestand
+Alle configuratie-opties opslaan (ook geavanceerde)
 .
 :LANG_FILENAME
 Voer bestandsnaam in voor taalbestand:
@@ -197,25 +206,25 @@ Type
 Label
 .
 :DRIVE_NUMBER
-Schijf nummer
+Schijfnummer
 .
 :DISK_NAME
-Schijf naam
+Schijfnaam
 .
 :IDE_POSITION
-IDE positie
+IDE-positie
 .
 :SWAP_SLOT
-Ruil slot
+Ruilslot
 .
 :EMPTY_SLOT
-Slot legen
+Leeg slot
 .
 :SLOT
 Slot
 .
 :SELECT_EVENT
-Selecteer een evenement om te wijzigen.
+Selecteer een gebeurtenis om te wijzigen.
 .
 :SELECT_DIFFERENT_EVENT
 Selecteer een gebeurtenis of druk op de knoppen Toevoegen/Verwijderen/Volgende.
@@ -224,7 +233,7 @@ Selecteer een gebeurtenis of druk op de knoppen Toevoegen/Verwijderen/Volgende.
 Druk op een toets/joystickknop of beweeg de joystick.
 .
 :CAPTURE_ENABLED
-Opslaan ingeschakeld. Druk op ESC om de opname vrij te geven.
+Vastleggen ingeschakeld. Druk op ESC om dit op te heffen.
 .
 :MAPPER_FILE_SAVED
 Mapper bestand opgeslagen
@@ -237,6 +246,9 @@ Auto cycli [auto]
 .
 :AUTO_CYCLE_OFF
 Auto cycli [off]
+.
+:LANG_LOAD_ERROR
+Kan taalbestand %s niet laden. De standaardtaal wordt gebruikt.
 .
 :PROGRAM_CONFIG_PROPERTY_ERROR
 Geen dergelijke sectie of eigenschap.
@@ -308,7 +320,7 @@ Het DOSBox-X-configuratietool voor de opdrachtregel. Opties:
 -norem Gebruik met -wc, -wcp of -wcd om geen commentaar te schrijven.
 -l Geeft een overzicht van de configuratieparameters van DOSBox-X.
 -h, -help, -? Toont deze hulp; voeg "sections" toe voor een sectie lijst.
--h, -help, -? sectie / eigendom Toont info over de sectie of eigenschap.
+-h, -help, -? sectie / eigenschap Toont info over de sectie of eigenschap.
 -axclear Wist de [autoexec] sectie.
 -axadd [regel] Voegt een regel toe aan de [autoexec] sectie.
 -axtype Drukt de inhoud van de [autoexec]-sectie af.
@@ -490,11 +502,11 @@ Map %s bestaat niet.
 
 .
 :PROGRAM_MOUNT_IMGMOUNT
-Om imagebestanden te koppelen, gebruik het ←[34;1mIMGMOUNT←[0m commando, niet het ←[34;1mMOUNT←[0m commando.
+Gebruik voor imagebestanden het ←[34;1mIMGMOUNT←[0m commando, niet het ←[34;1mMOUNT←[0m commando.
 
 .
 :PROGRAM_MOUNT_ILL_TYPE
-Illegaal type %s
+Ongeldig type %s
 
 .
 :PROGRAM_MOUNT_ALREADY_MOUNTED
@@ -589,7 +601,8 @@ De overlay is NIET compatibel met de opgegeven schijf.
 
 .
 :PROGRAM_MOUNT_OVERLAY_MIXED_BASE
-De overlay moet worden gespecificeerd met dezelfde adressering als de onderliggende schijf. Geen vermenging van relatieve en absolute paden.
+De overlay moet dezelfde adressering gebruiken als de onderliggende schijf.
+Relatieve en absolute paden kunnen niet worden gecombineerd.
 .
 :PROGRAM_MOUNT_OVERLAY_SAME_AS_BASE
 De overlay-map mag niet hetzelfde zijn als de onderliggende schijf.
@@ -711,7 +724,7 @@ Afsluiten
 .
 :PROGRAM_INTRO_MENU_BASIC_HELP
 
-←[1m   ←[1m←[KMOUNT staat toe om echte hardware binnen DOSBox-X's te gebruiken.←[0m
+←[1m   ←[1m←[KMOUNT koppelt echte hardware aan de geëmuleerde pc van DOSBox-X.←[0m
 
 .
 :PROGRAM_INTRO_MENU_CDROM_HELP
@@ -722,7 +735,7 @@ Afsluiten
 .
 :PROGRAM_INTRO_MENU_USAGE_HELP
 
-←[1m   ←[1m←[KEen overzicht van de commandoregelopties die u aan DOSBox-X kunt geven..←[0m
+←[1m   ←[1m←[KEen overzicht van de commandoregelopties die u aan DOSBox-X kunt geven.←[0m
 
 .
 :PROGRAM_INTRO_MENU_INFO_HELP
@@ -774,14 +787,14 @@ dosbox-x [naam] [-exit] [-version] [-fastlaunch] [-fullscreen]
 ○Start DOSBox-X met de taal die is opgegeven in het taalbestand.
 
 ←[33;1m  -startmapper←[0m
-○Start de keymapper direct bij het opstarten in. Handig voor mensen met
+○Start de keymapper direct bij het opstarten. Handig voor mensen met
 ○toetsenbord problemen.
 
 ←[33;1m  -machine←[0m machinetype
 ○Start DOSBox-X met aangegeven machine type. Geldige keuzes:
 ○hercules, cga, cga_mono, mcga, mda, pcjr, tandy, ega, vga, vgaonly,
 ○pc98, vesa_nolfb, vesa_oldvbe, svga_paradise, svga_s3 (standaard).
-○Het machinetype beïnvloed beschikbare videokaart als ook geluidskaarten.
+○Het machinetype bepaalt de videokaart en de beschikbare geluidskaarten.
 
 .
 :PROGRAM_INTRO_USAGE_3
@@ -799,8 +812,8 @@ dosbox-x [naam] [-exit] [-version] [-fastlaunch] [-fullscreen]
 ○uitvoerbaar bestand op een gekoppelde schijf.
 
 ←[33;1m  -set←[0m <sectie eigenschap=waarde>
-○Zet de configuratieoptie (configuratiebestand wordt genegeerd).Meerdere
-○opties zijn mogelijk. Elke optie zal moeten beginnen met -set
+○Zet de configuratieoptie (gaat boven het configuratiebestand).
+○Meerdere opties zijn mogelijk. Elke optie zal moeten beginnen met -set.
 
 .
 :PROGRAM_INTRO_INFO
@@ -808,7 +821,7 @@ dosbox-x [naam] [-exit] [-version] [-fastlaunch] [-fullscreen]
 
 Voor informatie over basiskoppelen typt u ←[34;1mintro mount←[0m
 Voor informatie over cd-rom-ondersteuning typt u ←[34;1mintro cdrom←[0m
-Voor informatie over gebruik typt u ←[34;1mintro gebruik←[0m
+Voor informatie over gebruik typt u ←[34;1mintro usage←[0m
 
 Ga voor de nieuwste versie van DOSBox-X naar de startpagina:←[34;1m
 
@@ -830,7 +843,7 @@ moet eerst de map met de bestanden gekoppeld worden.
 ←[32mmount c c:\dosgames\←[37m zal een C-schijf maken met c:\dosgames als inhoud. 
 .
 :PROGRAM_INTRO_MOUNT_EXEN_WINDOWS
-c:\dosgames\←[37m is een voorbeeld. Vervang het door uw eigen gamesmap.←[37m 
+c:\dosgames\←[37m is een voorbeeld. Vervang het door uw eigen gamesmap.     ←[37m 
 .
 :PROGRAM_INTRO_MOUNT_EXST_OTHER
 ←[32mmount c ~/dosgames←[37m zal een C-schijf maken met ~/dosgames als inhoud. 
@@ -840,8 +853,8 @@ c:\dosgames\←[37m is een voorbeeld. Vervang het door uw eigen gamesmap.←[37m
 .
 :PROGRAM_INTRO_MOUNT_END
 Wanneer de koppeling is uitgevoerd, typt u ←[34;1mc:←[0m om naar uw nieuw gekoppelde C:
-schijf te gaan. Typt daar ←[34;1mdir←[0m om de inhoud ervan weertegeven. ←[34;1mcd←[0m stelt u in
-staat om een map in te gaan (herkenbaar door de ←[33;1m[]←[0m in een maplijst).
+schijf te gaan. Typ daar ←[34;1mdir←[0m om de inhoud ervan weer te geven. ←[34;1mcd←[0m stelt u in
+staat een map in te gaan (herkenbaar door de ←[33;1m[]←[0m in een maplijst).
 U kunt programma's/bestanden uitvoeren die eindigen op ←[31m.exe .bat←[0m en ←[31m.com←[0m.
 
 .
@@ -867,7 +880,7 @@ Voor ←[1mWindows 9x←[0m met een ASPI-laag geïnstalleerd:
 ←[34;1mmount d ←[0;31mD:\←[34;1m -t cdrom -usecd ←[33m0 ←[34m-aspi←[0m
 
 Vervang ←[0;31mD:\←[0m door de locatie van uw CD-ROM.
-Vervang de ←[33;1m0←[0m in ←[34;1m-usecd ←[33m0←[0m] door het nummer van uw CD-ROM als u typt:
+Vervang de ←[33;1m0←[0m in ←[34;1m-usecd ←[33m0←[0m door het nummer van uw CD-ROM als u typt:
 ←[34;1mmount -cd←[0m
 
 .
@@ -884,28 +897,29 @@ Imagebestand is alleen-lezen! Start op in schrijfbeveiligde modus.
 
 .
 :PROGRAM_BOOT_PRINT_ERROR
-Dit commando start DOSBox-X op vanaf een diskette of vanaf een harde schijf.
+Start DOSBox-X op vanaf een diskette-, PCjr-cartridge- of harde schijf-image.
 
-Met dit commando kunnen meerdere swappable floppy disks opgegeven worden via
-het menu-commando, en drive: geeft de schijf aan om vanaf te starten.
-Als er geen letter is opgegeven, start dit standaard op vanaf de A-schijf.
-Zonder parameter, zal het proberen op te starten vanaf de huidige schijf.
-De enige opstartbare letters zijn A, C en D. Voor opstarten vanaf een harde
-schijf (C of D), zorg dat de image al is gekoppeld via de ←[34;1mIMGMOUNT←[0m opdracht.
+←[34;1mBOOT [stationsletter:|schijfnummer] [-convertfat|-convertfatro|-noconvertfat]←[0m
+←[34;1mBOOT floppyimg1.img [floppyimg2.img ...] [-E <opdracht>]←[0m
+←[34;1mBOOT harddrive.img←[0m
 
-De syntaxis van deze opdracht is een van de volgende:
+  stationsletter   A: voor diskette, C: of D: voor harde schijf.
+  schijfnummer     0 voor diskette, 2 of 3 voor harde schijf.
+  (De schijf moet al gekoppeld zijn met de opdracht ←[34;1mIMGMOUNT←[0m.)
+  floppyimg.img    Een of meer diskette- of PCjr-images om van op te starten.
+                   Meerdere images vormen een wissellijst voor station A:.
+  harddrive.img    Eén harde schijf-image om vanaf station C: op te starten.
+  Een dubbele punt (:) voor de naam maakt de image schrijfbeveiligd.
 
-←[34;1mBOOT [stationsletter:] [-convertfat|-convertfatro|-noconvertfat]←[0m
-
-←[34;1mBOOT diskimg1.img [diskimg2.img ...] [-L stationsletter]←[0m
-
-Nota: een imagebestand dat start met : wordt opgestart in schrijfbeveiligde
-modus als de optie "leading colon write protect image" is ingeschakeld.
+  [-E <opdracht>]  Opdrachtreeks voor PCjr-cartridge-images.
+  [-L stationsletter] Wordt genegeerd; alleen aanwezig voor compatibiliteit.
+  [-auto-floppy][-auto-cdrom] Koppel een lege diskette-/CD-image indien nodig.
 
 Voorbeelden:
 
-←[32;1mBOOT A:←[0m       - opstarten vanaf A: indien gekoppeld en startbaar.
-←[32;1mBOOT :DOS.IMG←[0m - opstarten van DOS.IMG in schrijfbeveiligde modus.
+←[32;1mBOOT A:←[0m       Opstarten vanaf A: indien gekoppeld en opstartbaar.
+←[32;1mBOOT disk1.img disk2.img←[0m Opstarten met een wissellijst op station A:.
+←[32;1mBOOT :DOS.IMG←[0m Opstarten vanaf DOS.IMG in schrijfbeveiligde modus.
 
 .
 :PROGRAM_BOOT_UNABLE
@@ -989,7 +1003,7 @@ Het bovenliggende item van het opgegeven VHD-bestand is niet gevonden.
 
 .
 :VHD_PARENT_INVALID_DATA
-het bovenliggende item van het VHD-bestand is beschadigd.
+Het bovenliggende item van het VHD-bestand is beschadigd.
 
 .
 :VHD_PARENT_UNSUPPORTED_TYPE
@@ -1009,7 +1023,8 @@ Moet een stationsletter opgeven om het imagebestand te koppelen.
 
 .
 :PROGRAM_IMGMOUNT_SPECIFY2
-Moet het stationsnummer (0 tot %d) specificeren om de image (0,1=fda,fdb;2,3=hda,hdb) koppelen.
+Geef het schijfnummer (0 tot %d) op om de image aan te koppelen
+(0,1=fda,fdb;2,3=hda,hdb).
 
 .
 :PROGRAM_IMGMOUNT_INVALID_IMAGE
@@ -1047,7 +1062,7 @@ Imagebestand niet gevonden: IMGMAKE.IMG.
 
 .
 :PROGRAM_IMGMOUNT_MOUNT
-Gebruik voor het aankoppelen van mappen ←[34;1mMOUNT←[0m, niet [34;1mIMGMOUNT←[0m].
+Gebruik voor het aankoppelen van mappen ←[34;1mMOUNT←[0m, niet ←[34;1mIMGMOUNT←[0m.
 
 .
 :PROGRAM_IMGMOUNT_ALREADY_MOUNTED
@@ -1067,7 +1082,7 @@ Kan geen PhysFS-schijf maken.
 
 .
 :PROGRAM_IMGMOUNT_MOUNT_NUMBER
-Drive nummer %d gekoppeld als %s
+Schijfnummer %d gekoppeld als %s
 
 .
 :PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE
@@ -1075,31 +1090,31 @@ De image moet op een host-, lokale of netwerkschijf staan.
 
 .
 :PROGRAM_IMGMOUNT_MULTIPLE_NON_CUEISO_FILES
-Meerdere bestanden wordt alleen ondersteund voor cue/iso-imagebestanden.
+Meerdere bestanden worden alleen ondersteund voor cue/iso-imagebestanden.
 
 .
 :PROGRAM_IMGMOUNT_HELP
 Koppelt floppy, harde schijf en optische schijf-images.
 ←[32;1mIMGMOUNT←[0m ←[37;1mschijf←[0m ←[36;1mbestand←[0m [-ro] [-t floppy] [-fs fat] [-size ss,s,h,c]
-←[32;1mIMGMOUNT←[0m ←[37;1mschijf←[0m ←[36;1mbestand←[0m [-ro] [-t hdd] [-fs fat] [-size ss,s,h,c] [-ide controller]
+←[32;1mIMGMOUNT←[0m ←[37;1mschijf←[0m ←[36;1mbestand←[0m [-ro] [-t hdd] [-fs fat] [-size ss,s,h,c] [-ide ctrl]
 ←[32;1mIMGMOUNT←[0m ←[37;1mschijfNum←[0m ←[36;1mbestand←[0m [-ro] [-fs none] [-size ss,s,h,c] [-reservecyl #]
 ←[32;1mIMGMOUNT←[0m ←[37;1mschijf←[0m ←[36;1mbestand←[0m [-t iso] [-fs iso]
 ←[32;1mIMGMOUNT←[0m ←[37;1mschijf←[0m [-t floppy] -bootcd cdDrive (of -el-torito cdDrive)
-←[32;1mIMGMOUNT←[0m ←[37;1mschijf←[0m -t ram -size groote
+←[32;1mIMGMOUNT←[0m ←[37;1mschijf←[0m -t ram -size grootte
 ←[32;1mIMGMOUNT←[0m -u ←[37;1mschijf|schijfNum←[0m (of ←[32;1mIMGMOUNT←[0m ←[37;1mschijf|schijfNum←[0m ←[36;1mbestand←[0m [opties] -u)
- ←[37;1mdrive←[0m               Schijfletter om image te koppelen.
- ←[37;1mdriveNum←[0m            Schijfnummer, waar 0-1 zijn FDDs, 2-5 zijn HDDs.
- ←[36;1mfile←[0m                Imagebestand(en), of ←[33;1mIMGMAKE.IMG←[0m als niet gespecificeerd.
+ ←[37;1mschijf←[0m              Schijfletter om image te koppelen.
+ ←[37;1mschijfNum←[0m           Schijfnummer, waar 0-1 zijn FDDs, 2-5 zijn HDDs.
+ ←[36;1mbestand←[0m             Imagebestand(en), of ←[33;1mIMGMAKE.IMG←[0m als niet gespecificeerd.
  -t iso              Imagetype optische schijf ISO of CUE/BIN-image.
  -t hdd|floppy|ram   Imagetype harde schijf (incl. VHD/HDI)|floppy|RAM-schijf.
  -fs iso             Bestandssysteem ISO 9660 (automatisch voor .iso/.cue).
  -fs fat             Bestandssysteem FAT - FAT12, FAT16 en FAT32 ondersteund.
  -fs none            Geen autodetectie (standaard voor schijfnummers).
  -reservecyl #       Meld # aantal cilinders minder dan werkelijk in BIOS.
- -ide controller     IDE-controller (1m, 1s, 2m, 2s) om schijf te koppelen.
+ -ide ctrl           IDE-controller (1m, 1s, 2m, 2s) om schijf te koppelen.
  -size size|ss,s,h,c Grootte in KB, of sectorgrootte en CHS-geometrie.
- -bootcd cdDrive     CD-station die een opstartbare diskette bevat.
- -o partidx=#        Partitienummer van de harde schijf op te koppelen.
+ -bootcd cdDrive     CD-station dat een opstartbare diskette bevat.
+ -o partidx=#        Partitienummer van de harde schijf om te koppelen.
  -ro                 Koppel image alleen-lezen (of gebruik voorvoegsel ':').
  -u                  Ontkoppel de schijf of het schijfnummer.
  ←[32;1m-examples           Laat enkele gebruiksvoorbeelden zien.←[0m
@@ -1127,41 +1142,41 @@ Enkele gebruiksvoorbeelden van IMGMOUNT:
 
 .
 :PROGRAM_IMGMAKE_SYNTAX
-Creëert diskette- of harde schijf-images.
+Maakt diskette- of harde schijf-images.
 Gebruik: ←[34;1mIMGMAKE [bestand] [-t type] [[-size grootte] | [-chs geometrie]]←[0m
   ←[34;1m[-spc] [-nofs] [-bat] [-fat] [-fatcopies] [-rootdir] [-force]←[0m
-  bestand: Image bestand om te maken (of ←[33;1mIMGMAKE.IMG←[0m indien blank) - ←[31;1mHost pad←[0m
-  -t: Type van image.
-    ←[33;1mDiskette sjablonen←[0m (namen worden omgezet in diskettes in KB of fd=fd_1440):
+  bestand: Te maken imagebestand (standaard ←[33;1mIMGMAKE.IMG←[0m) - ←[31;1mpad op de host←[0m
+  -t: Type image.
+    ←[33;1mDiskettesjablonen←[0m (namen geven de diskettegrootte in KB, of fd=fd_1440):
      fd_160 fd_180 fd_200 fd_320 fd_360 fd_400 fd_720 fd_1200 fd_1440 fd_2880
-    ←[33;1mHarde schijf sjablonen:←[0m
-     hd_250: 250MB image, hd_520: 520MB image, hd_1gig: 1GB image
-     hd_2gig: 2GB image, hd_4gig: 4GB image, hd_8gig: 8GB image
-     hd_st251: 40MB image, hd_st225: 20MB image (geometrie van oude schijven)
-    ←[33;1mHDD images op maat:←[0m hd (vereist -size of -chs)
-  -size: Grootte van een HDD image op maat in MB.
-  -chs: Schijf geometrie in cilinders(1-1023),koppen(1-255),sectoren(1-63).
-  -nofs: Voeg deze parameter toe om een leeg image te maken.
-  -force: Forceer om een bestaand imagebestand te overschrijven.
-  -bat: Maak een .bat-bestand met de IMGMOUNT opdracht voor deze image.
-  -fat: FAT-bestandssysteemtype (12, 16 of 32).
-  -spc: Sectoren per cluster. Moet een macht van 2 zijn.
-  -fatcopies: Overschrijf het aantal FAT-tabelkopieën.
-  -rootdir: Grootte van de hoofdmap in items. Genegeerd voor FAT32.
+    ←[33;1mHarde schijf-sjablonen:←[0m
+     hd_250: 250MB, hd_520: 520MB, hd_1gig: 1GB, hd_2gig: 2GB, hd_4gig: 4GB,
+     hd_8gig: 8GB, hd_st251: 40MB, hd_st225: 20MB (geometrie van oude schijven)
+    ←[33;1mHarde schijven op maat:←[0m hd vhd (vereist -size of -chs)
+  -size: Grootte van een harde schijf op maat in MB (vhd: maximaal 2088960).
+  -chs: Schijfgeometrie in cilinders(1-1023),koppen(1-255),sectoren(1-63).
+  -nofs: Voeg deze parameter toe om een lege image te maken.
+  -force: Overschrijf bestaand imagebestand. -chs / -lba: Kies C/H/S of LBA.
+  -bat: Maak een .bat-bestand met de IMGMOUNT-opdracht voor deze image.
+  -fat: Type (12, 16 of 32). -fatcopies: Aantal kopieën van de FAT-tabel.
+  -spc: Sectoren per cluster (macht van 2). -label: Schijflabel.
+  -rootdir: Aantal items in de hoofdmap. -partofs: Begin van de hd-partitie.
+  -align: Uitlijning bestandssysteem, in sectoren of in KB met achtervoegsel K.
   ←[32;1m-examples: Laat enkele gebruiksvoorbeelden zien.←[0m
 
 .
 :PROGRAM_IMGMAKE_EXAMPLE
 Enkele gebruiksvoorbeelden van IMGMAKE:
 
-  ←[32;1mIMGMAKE -t fd←[0m               - maak een 1.44MB floppy image ←[33;1mIMGMAKE.IMG←[0m
-  ←[32;1mIMGMAKE -t fd_1440 -force←[0m   - forceer het maken van een FDD image ←[33;1mIMGMAKE.IMG←[0m
-  ←[32;1mIMGMAKE dos.img -t fd_2880←[0m  - maak een 2.88MB FDD image genaamd dos.img
-  ←[32;1mIMGMAKE c:\disk.img -t hd -size 50←[0m      - maak een 50MB HDD image c:\disk.img
-  ←[32;1mIMGMAKE c:\disk.img -t hd_520 -nofs←[0m     - maak een 520MB blank HDD image
-  ←[32;1mIMGMAKE c:\disk.img -t hd_2gig -fat 32←[0m  - maak een 2GB FAT32 HDD image
-  ←[32;1mIMGMAKE c:\disk.img -t hd -chs 130,2,17←[0m - maak een HDD image met CHS
-  ←[32;1mIMGMAKE c:\disk.img -source a←[0m           - lees image van fysieke schijf A:
+  ←[32;1mIMGMAKE -t fd←[0m                    - maak een 1.44MB diskette-image ←[33;1mIMGMAKE.IMG←[0m
+  ←[32;1mIMGMAKE -t fd_1440 -force←[0m        - overschrijf zo nodig ←[33;1mIMGMAKE.IMG←[0m
+  ←[32;1mIMGMAKE dos.img -t fd_2880←[0m       - maak een 2.88MB diskette-image dos.img
+  ←[32;1mIMGMAKE new.vhd -t vhd -size 520←[0m - maak een dynamische VHD van 520MB
+  ←[32;1mIMGMAKE c:\disk.img -t hd -size 50←[0m      - maak een 50MB HDD-image c:\disk.img
+  ←[32;1mIMGMAKE c:\disk.img -t hd_520 -nofs←[0m     - maak een lege HDD-image van 520MB
+  ←[32;1mIMGMAKE c:\disk.img -t hd_2gig -fat 32←[0m  - maak een 2GB FAT32 HDD-image
+  ←[32;1mIMGMAKE c:\disk.img -t hd -chs 130,2,17←[0m - maak een HDD-image met deze CHS
+  ←[32;1mIMGMAKE c:\disk.img -source a←[0m           - lees fysieke schijf A: (Windows)
 
 .
 :PROGRAM_IMGMAKE_FLREAD
@@ -1170,7 +1185,7 @@ Schijf geometrie: %d Cilinders, %d Koppen, %d Sectoren, %d Kilobytes
 
 .
 :PROGRAM_IMGMAKE_FLREAD2
-%s =goed, %s =goed na opnieuw, ! =CRC fout, x =sector niet gevonden, ? =onbekend
+%s =goed, %s =goed na herhaling, ! =CRC-fout, x =sector ontbreekt, ? =onbekend
 
 
 .
@@ -1187,7 +1202,7 @@ Onvoldoende ruimte beschikbaar voor het imagebestand. %llu bytes nodig.
 
 .
 :PROGRAM_IMGMAKE_PRINT_CHS
-Imagebestand "%s" maken met %u-cilinders, %u-koppen en %u-sectoren
+Imagebestand "%s" maken met %u cilinders, %u koppen en %u sectoren
 
 .
 :PROGRAM_IMGMAKE_CANT_READ_FLOPPY
@@ -1252,14 +1267,14 @@ jn
 :PROGRAM_LABEL_HELP
 Zet, verander of wis het volume label van de schijf.
 
-LABEL [drive:][label]
+LABEL [schijf:][label]
 
   [schijf:]○Specificeer de schijf letter
   [label]○Specificeer het volume label
 
 .
 :PROGRAM_LABEL_DELETE
-Wis het volume label (Y/N)? 
+Wis het volume label (J/N)? 
 .
 :PROGRAM_LABEL_TOOLONG
 Label is te lang (meer dan 11 karakters).
@@ -1294,7 +1309,7 @@ Moet een poortnummer tussen 1 en 9 specificeren.
 
 .
 :PROGRAM_VHDMAKE_WRITERR
-Kon niet schrijven naar nieuwe VHD-bestand "%s", afgebroken.
+Kon niet schrijven naar nieuw VHD-bestand "%s", afgebroken.
 
 .
 :PROGRAM_VHDMAKE_REMOVEERR
@@ -1302,11 +1317,11 @@ Kon bestand "%s" niet wissen
 
 .
 :PROGRAM_VHDMAKE_RENAME
-U moet de nieuw gemaakte VHD-bestand handmatig hernoemen.
+U moet het nieuw gemaakte VHD-bestand handmatig hernoemen.
 
 .
 :PROGRAM_VHDMAKE_SUCCESS
-Nieuwe VHD-bestand succesvol aangemaakt. U kunt deze koppelen met ←[34;1mIMGMOUNT←[0m].
+Nieuw VHD-bestand succesvol aangemaakt. U kunt het koppelen met ←[34;1mIMGMOUNT←[0m.
 
 .
 :PROGRAM_VHDMAKE_ERROPEN
@@ -1318,11 +1333,11 @@ Verkeerde VHD-grootte opgegeven, afgebroken!
 
 .
 :PROGRAM_VHDMAKE_FNEEDED
-Een bestaand VHD-abestand kan niet overschreven worden zonder de optie -f!
+Een bestaand VHD-bestand kan niet overschreven worden zonder de optie -f!
 
 .
 :PROGRAM_VHDMAKE_BADPARENT
-De bovenliggende VHD-bestand "%s" kan niet worden geopend voor
+Het bovenliggende VHD-bestand "%s" kan niet worden geopend voor
 koppeling, afgebroken!
 
 .
@@ -1370,25 +1385,25 @@ differentiërende imagebestand!
 :PROGRAM_VHDMAKE_HELP
 Maakt dynamische of differentiërende VHD-bestanden, converteert ruwe images
 naar Fixed VHD, toont informatie over VHD-bestanden en voegt ze samen.
-←[32;1mVHDMAKE←[0m [-f] nieuw.vhd groote[BKMGT]
+←[32;1mVHDMAKE←[0m [-f] nieuw.vhd grootte[BKMGT]
 ←[32;1mVHDMAKE←[0m ←[34;1m-convert←[0m ruw.hdd nieuw.vhd
 ←[32;1mVHDMAKE←[0m [-f] ←[34;1m-link←[0m parent.vhd nieuw.vhd
 ←[32;1mVHDMAKE←[0m ←[34;1m-merge←[0m delta.vhd
 ←[32;1mVHDMAKE←[0m ←[34;1m-info←[0m a.vhd
  -c | -convert  een ruw hd-bestand converteren naar Fixed VHD en hernoemen
- -l | -link     Maak een nieuwe differentiërende VHD bestand en koppel deze aan
+ -l | -link     Maak een nieuw differentiërend VHD bestand en koppel dit aan
                 een reeds bestaande bovenliggende parent.vhd bestand
  -f | -force    overschrijven van een bestaand bestand forceren
  -i | -info     toon informatie over een VHD bestand
- -m | -merge    voeg een differentiërende VHD bestand samen met zijn
+ -m | -merge    voeg een differentiërend VHD bestand samen met zijn
                 bovenliggende bestand
- nieuw.vhd      name van een nieuw Dynamisch VHD bestand om aan te maken
- groote         schijfgrootte (eventueel met grootte-eenheid, bytes is
+ nieuw.vhd      naam van een nieuw dynamisch VHD bestand om aan te maken
+ grootte        schijfgrootte (eventueel met grootte-eenheid, bytes is
                 impliciet)
-Bij het converteren van een ruw schijfkopie naar een Fixed VHD moet deze worden
+Bij het converteren van een ruwe schijfkopie naar Fixed VHD moet deze zijn
 gepartitioneerd met het MBR-schema en geformatteerd met het FAT-formaat.
 Dynamische VHD bestanden mogen in grootte variëren van 3 MB tot 2040 GB.
-Een nieuw dynamische VHD is niet gepartitioneerd of geformatteerd. Om de VHD
+Een nieuwe dynamische VHD is niet gepartitioneerd of geformatteerd. Om de VHD
 direct te koppelen aan een stationsletter met ←[34;1mIMGMOUNT←[0m, kunt u overwegen om
 ←[34;1mIMGMAKE←[0m te gebruiken.
 Een samengevoegde snapshot-VHD wordt automatisch verwijderd als de samenvoeging
@@ -1408,7 +1423,7 @@ Overzicht map pad voor volume %s
  Volume in schijf %c 
 .
 :SHELL_CMD_VOL_SERIAL
- Volume Serienummer is
+ Volumeserienummer is 
 .
 :SHELL_CMD_VOL_SERIAL_NOLABEL
 heeft geen label
@@ -1497,7 +1512,7 @@ De opgegeven datum is niet correct.
 Huidige datum: 
 .
 :SHELL_CMD_DATE_SETHLP
-Typ 'datum %s' om te wijzigen.
+Typ 'date %s' om te wijzigen.
 
 .
 :SHELL_CMD_DATE_HELP_LONG
@@ -1521,7 +1536,7 @@ De opgegeven tijd is niet correct.
 Huidige tijd: 
 .
 :SHELL_CMD_TIME_SETHLP
-Typ 'tijd %s' om te wijzigen.
+Typ 'time %s' om te wijzigen.
 
 .
 :SHELL_CMD_TIME_HELP_LONG
@@ -1544,10 +1559,10 @@ Ongeldig pad, geen map of map niet leeg - %s
 
 .
 :SHELL_CMD_RMDIR_FULLTREE_CONFIRM
-Wis map "%s" en alle sub-mappen? (Y/N)?
+Wis map "%s" en alle sub-mappen? (J/N)?
 .
 :SHELL_CMD_RMDIR_SINGLE_CONFIRM
-Wis bestand "%s" (Y/N)?
+Wis bestand "%s" (J/N)?
 .
 :SHELL_CMD_RENAME_ERROR
 Kan naam niet wijzigen - %s
@@ -1566,11 +1581,11 @@ Kan niet verwijderen - %s
 
 .
 :SHELL_CMD_DEL_CONFIRM
-Wis %s (Y/N)?
+Wis %s (J/N)?
 .
 :SHELL_CMD_DEL_SURE
 Alle bestanden in de map worden verwijderd!
-Weet je het zeker [Y/N]?
+Weet je het zeker [J/N]?
 .
 :SHELL_SYNTAXERROR
 Syntaxfout
@@ -1589,7 +1604,7 @@ IF EXIST: Ontbrekende bestandsnaam.
 
 .
 :SHELL_CMD_IF_ERRORLEVEL_MISSING_NUMBER
-IF ERRORLEVEL: Missende nummer.
+IF ERRORLEVEL: Ontbrekend nummer.
 
 .
 :SHELL_CMD_IF_ERRORLEVEL_INVALID_NUMBER
@@ -1622,11 +1637,11 @@ Bestand %s bestaat al.
 
 .
 :SHELL_CMD_DIR_BYTES_USED
-%5d Bestand(en) %15s Bytes
+%5d Bestand(en) %17s Bytes
 
 .
 :SHELL_CMD_DIR_BYTES_FREE
-%5d Map(en)  %17s Bytes beschikbaar
+%5d Map(en)     %17s Bytes beschikbaar
 
 .
 :SHELL_CMD_DIR_FILES_LISTED
@@ -1639,22 +1654,22 @@ Typ ←[1;33mintro←[0m of ←[1;33mintro mount←[0m voor meer informatie.
 
 .
 :SHELL_EXECUTE_DRIVE_ACCESS_CDROM
-Wilt u DOSBox-X toegang geven tot uw echte CD-ROM-station %c [Y/N]?
+Wilt u DOSBox-X toegang geven tot uw echte CD-ROM-station %c [J/N]?
 .
 :SHELL_EXECUTE_DRIVE_ACCESS_FLOPPY
-Wilt u DOSBox-X toegang geven tot uw echte diskettestation %c [Y/N]?
+Wilt u DOSBox-X toegang geven tot uw echte diskettestation %c [J/N]?
 .
 :SHELL_EXECUTE_DRIVE_ACCESS_REMOVABLE
-Wilt u DOSBox-X toegang geven tot uw echte verwisselbare schijf %c [Y/N]?
+Wilt u DOSBox-X toegang geven tot uw echte verwisselbare schijf %c [J/N]?
 .
 :SHELL_EXECUTE_DRIVE_ACCESS_NETWORK
-Wilt u DOSBox-X toegang geven tot uw echte netwerkschijf %c [Y/N]?
+Wilt u DOSBox-X toegang geven tot uw echte netwerkschijf %c [J/N]?
 .
 :SHELL_EXECUTE_DRIVE_ACCESS_FIXED
-Wilt u DOSBox-X toegang geven tot uw echte harde schijf %c [Y/N]?
+Wilt u DOSBox-X toegang geven tot uw echte harde schijf %c [J/N]?
 .
 :SHELL_EXECUTE_ILLEGAL_COMMAND
-Slechte opdracht of bestandsnaam - "%s"
+Opdracht of bestandsnaam onjuist - "%s"
 
 .
 :SHELL_CMD_PAUSE
@@ -1666,7 +1681,7 @@ Wacht op een toetsaanslag om door te gaan.
 
 .
 :SHELL_CMD_PAUSE_HELP_LONG
-PAUZE
+PAUSE
 
 .
 :SHELL_CMD_COPY_FAILURE
@@ -1678,7 +1693,7 @@ Kopiëren mislukt - %s
 
 .
 :SHELL_CMD_COPY_CONFIRM
-Overschrijf %s (Ja(Y)/Nee/Alles)?
+Overschrijf %s (Ja/Nee/Alles)?
 .
 :SHELL_CMD_COPY_NOSPACE
 Onvoldoende schijfruimte - %s
@@ -1741,7 +1756,7 @@ U kunt ook diverse taken uitvoeren via de ←[33mvervolgkeuzemenu's←[37m.
 ←[32mVoorbeeld←[37m: Selecteer ←[33mTrueType font←[37m of ←[33mOpenGL perfect←[37m output optie.
 .
 :SHELL_STARTUP_TEXT2_PC98
-Start de ←[33mConfiguration Tool←[37m met ←[31mhost+C←[37m. Hosttoets is ←[32mF11←[37m.         
+Start de ←[33mConfiguration Tool←[37m met ←[31mhost+C←[37m. Hosttoets is ←[32mF11←[37m of ←[32mF12←[37m.  
 Start de ←[33mMapper Editor←[37m voor toetstoewijzingen met ←[31mhost+M←[37m.         
 Wissel tussen venstermodus en volledig scherm met ←[31mhost+F←[37m.         
 Om de CPU snelheid te wijzigen, gebruik ←[31mhost+Plus←[37m of ←[31mhost+Minus←[37m.  
@@ -1765,15 +1780,15 @@ Diverse taken kunnen ook uitgevoerd worden via de ←[33mvervolgkeuzemenu's←[3
 ←[32mVoorbeeld←[37m: Probeer de optie ←[33mTrueType font←[37m of ←[33mOpenGL pixel-perfekt←[37m output.   
 .
 :SHELL_STARTUP_HEAD2
-←[36mHandige standaard sneltoetsen:                                              ←[37m
+←[36mHandige sneltoetsen (host = F11 op Windows, F12 op andere systemen):        ←[37m
 .
 :SHELL_STARTUP_TEXT2
-- schakel tussen venstermodus en volledig scherm met de combinatie ←[31mF11 ←[37m+ ←[31mF←[37m ←[37m 
-- start ←[33mConfiguratie Tool←[37m met ←[31mF11 ←[37m+ ←[31mC←[37m←[37m en ←[33mMapper Editor←[37m met ←[31mF11 ←[37m+ ←[31mM←[37m  ←[37m        
-- verhoog of verlaag de emulatiesnelheid met ←[31mF11 ←[37m+ ←[31mPlus←[37m←[37m of ←[31mF11 ←[37m+ ←[31mMinus←[37m   ←[37m   
+- schakel tussen venstermodus en volledig scherm met ←[31mhost+F←[37m                 
+- start de ←[33mConfiguratietool←[37m met ←[31mhost+C←[37m en de ←[33mMapper-editor←[37m met ←[31mhost+M←[37m       
+- verhoog of verlaag de emulatiesnelheid met ←[31mhost+Plus←[37m of ←[31mhost+Minus←[37m        
 .
 :SHELL_STARTUP_DOSV
-←[32mDOS/V-modus←[37m is nu actief. Probeer ook ←[32mTTF CJK-modus←[37m voor een algemene DOS-emulatie.
+←[32mDOS/V-modus←[37m is actief. Probeer ook ←[32mTTF CJK-modus←[37m voor algemene DOS-emulatie.
 .
 :SHELL_STARTUP_CGA
 Composiet CGA-modus is ondersteund. Druk ←[31mCtrl+F8←[37m om het AAN/UIT te zetten.  
@@ -1784,8 +1799,8 @@ Gebruik ←[31mCtrl+F7←[37m om tussen groen, oranje en wit monochrome te kieze
 en ←[31mCtrl+F8←[37m om de instellingen voor contrast/helderheid te wijzigen.         
 .
 :SHELL_STARTUP_HERC
-Gebruik ←[31mCtrl+F7←[37m om tussen groen, oranje en wit monochrome te kiezen, en druk
-op ←[31mCtrl+F8←[37m om horizontale menging te schakelen(alleen in grafische modus).  
+Gebruik ←[31mCtrl+F7←[37m om tussen wit, oranje en groen monochrome te kiezen, en druk
+op ←[31mCtrl+F8←[37m om horizontale menging te schakelen (alleen in grafische modus). 
 .
 :SHELL_STARTUP_HEAD3
 ←[36mDOSBox-X project op het web:                                                ←[37m
@@ -1840,7 +1855,7 @@ Toont een lijst met bestanden en submappen in een map.
 DIR [schijf:][pad][bestand] [/[W|B]] [/S] [/P] [/A[D|H|S|R|A]] [/O[N|E|G|S|D]]
 
   [schijf:][pad][bestandsnaam]
-              Specificeer schijf, map, en/of bestanden on te tonen.
+              Specificeer schijf, map, en/of bestanden om te tonen.
   /W          Toon in uitgebreid lijst formaat.
   /B          Toon in minimaal formaat (geen kopinformatie of samenvatting).
   /S          Toont bestanden in de opgegeven map en alle submappen.
@@ -1850,7 +1865,7 @@ DIR [schijf:][pad][bestand] [/[W|B]] [/S] [/P] [/A[D|H|S|R|A]] [/O[N|E|G|S|D]]
                H  Verborgen bestanden        A  Klaar voor archivering
                S  Systeem bestanden          -  Negatie
   /O          Lijst op bestanden in gesorteerde volgorde.
-  sortering    N  Op name (alfabetisch)      S  Op grootte (kleinste eerst)
+  sortering    N  Op naam (alfabetisch)      S  Op grootte (kleinste eerst)
                E  Op extensie (alfabetisch)  D  Op datum&tijd (vroegste eerst)
                G  Groep mappen eerst         -  Voorvoegsel voor volgorde keren
 
@@ -1870,7 +1885,7 @@ Typ ECHO zonder parameters om de huidige echo-instelling weer te geven.
 
 .
 :SHELL_CMD_EXIT_HELP
-Beëindigd de commando-shell.
+Beëindigt de commando-shell.
 
 .
 :SHELL_CMD_EXIT_HELP_LONG
@@ -1953,9 +1968,9 @@ IF [NOT] EXIST bestandsnaam commando
   NOT               Commando wordt alleen uitgevoerd als de conditie
                     ONJUIST is.
 
-  ERRORLEVEL nummer Commando wordt niet uitgevoerd, als de foutcode van het
-                    laatste commando gelijk of hoger is dan het opgegeven
-                    nummer.
+  ERRORLEVEL nummer Commando wordt alleen uitgevoerd als de afsluitcode
+                    van het laatste programma gelijk is aan of hoger is dan
+                    het opgegeven nummer.
 
   waarde1==waarde2  Commando wordt alleen uitgevoerd als de beide waardes
                     overeenkomen.
@@ -1999,7 +2014,7 @@ SHIFT
 
 .
 :SHELL_CMD_FOR_HELP
-Voert een opgegeven opdracht uit voor elk bestand in een set bestanden.
+Voert een opdracht uit voor elk bestand in een set bestanden.
 
 .
 :SHELL_CMD_FOR_HELP_LONG
@@ -2015,7 +2030,7 @@ Om in een batchprogramma te gebruiken, gebruik %%%%variabele ipv %%variabele.
 
 .
 :SHELL_CMD_LFNFOR_HELP
-Schakelt lange bestandsnamen in of uit bij het verwerken van FOR-jokertekens.
+Schakelt lange bestandsnamen in of uit voor FOR-jokertekens.
 
 .
 :SHELL_CMD_LFNFOR_HELP_LONG
@@ -2090,8 +2105,8 @@ COPY [/Y | /-Y] bron [+bron [+ ...]] [bestemming]
 De optie /Y kan vooraf zijn ingesteld in de COPYCMD-omgevingsvariabele.
 Dit kan worden overschreven met /-Y op de opdrachtregel.
 
-Om bestanden te verketenen, geef één bestand als bestemming, maar meerdere
-bestanden als bron (met jokertekens of bestands1+bestand2+bestand3-formaat).
+Om bestanden te samen te voegen, geef één bestand als bestemming, maar meerdere
+bestanden als bron (met jokertekens of bestand1+bestand2+bestand3-formaat).
 
 .
 :SHELL_CMD_CALL_HELP
@@ -2114,14 +2129,14 @@ SUBST [schijf1: [schijf2:]map]
 SUBST schijf1: /D
 
   schijf1:       Specificeert een schijf waaraan u een pad wilt toewijzen.
-  [schijf2:]path Specificeert de bron schijf of pad.
+  [schijf2:]map  Specificeert de bron schijf of pad.
   /D             Verwijdert een toegewezen schijf.
 
 Typ SUBST zonder parameters voor een lijst met gekoppelde lokale schijven.
 
 .
 :SHELL_CMD_LOADHIGH_HELP
-Laadt een programma in het bovenste geheugen (vereist XMS- en UMB-geheugen).
+Laadt een programma in het hoge geheugen (vereist XMS en UMB).
 
 .
 :SHELL_CMD_LOADHIGH_HELP_LONG
@@ -2134,15 +2149,15 @@ Wacht op een toetsdruk om een van meerdere keuzes te kiezen.
 
 .
 :SHELL_CMD_CHOICE_HELP_LONG
-CHOICE [/C:keuzes] [/N] [/S] /T[:]c,nn tekst
+CHOICE [/C[:]keuzes] [/N] [/S] [/T[:]c,nn] [tekst]
 
-  /C[:]keuzes  Specificeert toegestane keuzes. Standaard: yn.
+  /C[:]keuzes  Specificeert toegestane toetsen. Standaard: jn.
   /N           Geef de keuzes aan het einde van de prompt niet weer.
-  /S           Behandel keuze toetsen als hoofdletterongevoelig.
-  /T[:]c,nn    Standaardkeuze op c na nn seconden.
+  /S           Behandel keuzetoetsen als hoofdlettergevoelig.
+  /T[:]c,nn    Standaardkeuze op c na <nn> seconden.
   tekst        De tekst die als prompt moet worden weergegeven.
 
-ERRORLEVEL zal de offset zijn van de positie van de keuze die gemaakt is.
+ERRORLEVEL wordt ingesteld op de positie van de gekozen toets in de keuzes.
 
 .
 :SHELL_CMD_ATTRIB_HELP
@@ -2176,8 +2191,8 @@ Typ PATH zonder parameters om het huidige pad weer te geven.
 
 .
 :SHELL_CMD_PUSHD_HELP
-Slaat de huidige map op voor gebruik door het POPD-commando en verandert
-vervolgens naar de opgegeven map.
+Slaat de huidige map op voor gebruik door het POPD-commando en
+verandert vervolgens naar de opgegeven map.
 
 .
 :SHELL_CMD_PUSHD_HELP_LONG
@@ -2215,11 +2230,11 @@ VER [/R]
 VER [SET] nummer of VER SET [major minor]
 
   /R                 Geef de Git-commit-versie en bouwdatum van DOSBox-X weer.
+  /V                 Geef de gerapporteerde DOS-versie van DOSBox-X weer.
   [SET] nummer       Gebruik het nummer als de gerapporteerde DOS-versie.
   SET [major minor]  Zet de DOS-versie in hoofd- en ondergeschikt formaat.
 
-  ←[0mBijv. ←[37;1mVER 6.0←[0m of ←[37;1mVER 7.1←[0m Zet de DOS versie op 6.0 of 7.1.
-  Aan de andere kant stelt ←[37;1mVER SET 7 1←[0m de DOS-versie in op 7.01 in plaats van op 7.1.
+  ←[0mBijv. ←[37;1mVER 6.0←[0m of ←[37;1mVER 7.1←[0m zet de DOS-versie op 6.0 of 7.1.
   Anderzijds stelt ←[37;1mVER SET 7 1←[0m de DOS-versie in op 7.01 in plaats van 7.1.
 
 Typ VER zonder parameters om de DOSBox-X en gerapporteerde DOS-versie te tonen.
@@ -2234,7 +2249,7 @@ De opgegeven DOS-versie is niet correct.
 
 .
 :SHELL_CMD_VOL_HELP
-Geeft het schijfvolumelabel en het serienummer weer, indien aanwezig.
+Toont het volumelabel en serienummer van de schijf, indien aanwezig.
 
 .
 :SHELL_CMD_VOL_HELP_LONG
@@ -2337,7 +2352,7 @@ Landspecifieke informatie, zoals datum- en tijdnotaties, wordt beïnvloed.
 
 .
 :SHELL_CMD_CTTY_HELP
-Wijzigt het terminalapparaat dat wordt gebruikt om het systeem te besturen.
+Wijzigt het terminalapparaat waarmee het systeem wordt bestuurd.
 
 .
 :SHELL_CMD_CTTY_HELP_LONG
@@ -2368,11 +2383,12 @@ Voert programma uit met video- of audio-opname.
 
 .
 :SHELL_CMD_DXCAPTURE_HELP_LONG
-DX-CAPTURE [/V|/-V] [/A|/-A] [/M|/-M] [O|/-O] [commando] [opties]
+DX-CAPTURE [/V|/-V] [/A|/-A] [/M|/-M] [/O|/-O] [/D|/-D] [commando] [opties]
 
-Het zal video- of audio-opname starten, het programma uitvoeren en vervolgens
-automatisch stoppen met vastleggen wanneer het programma wordt afgesloten.
-/V voor video, /A voor audio, /M voor multi-track audio en /O voor OPL FM (DROv2 formaat)
+Start een video- of audio-opname, voert het programma uit en stopt de opname
+automatisch wanneer het programma wordt afgesloten.
+ /V voor video, /A voor audio, /M voor multi-track audio, /O voor OPL FM
+ (DROv2-formaat) en /-D om de vertraging na afsluiten uit te schakelen.
 
 .
 :SHELL_CMD_DEBUGBOX_HELP
@@ -2406,13 +2422,13 @@ Herstart gastsysteem
 Mapper-bestand laden...
 .
 :MENU:mapper_quickrun
-Snelstartprogramma...
+Programma snel starten...
 .
 :MENU:mapper_shutdown
 Afsluiten van DOSBox-X
 .
 :MENU:mapper_capkeyboard
-Capture keyboard
+Toetsenbord vastleggen
 .
 :MENU:mapper_capmouse
 Muis vastleggen
@@ -2448,7 +2464,7 @@ Configuratie tool
 Mapper-editor
 .
 :MENU:mapper_fullscr
-Volledig scherm activeren
+Volledig scherm aan/uit
 .
 :MENU:mapper_resetsize
 Venstergrootte resetten
@@ -2496,7 +2512,7 @@ CPU
 CPU-kern
 .
 :MENU:CpuTypeMenu
-CPU-type:
+CPU-type
 .
 :MENU:CpuSpeedMenu
 CPU-snelheid emuleren
@@ -2751,13 +2767,16 @@ Transparantie instellen...
 Vernieuwingsfrequentie aanpassen...
 .
 :MENU:VideoOutputMenu
-Uitgang
+Uitvoer
 .
 :MENU:output_surface
-Surface
+Software (Surface)
 .
 :MENU:output_direct3d
 Direct3D
+.
+:MENU:output_direct3d11
+Direct3D11 (experimenteel)
 .
 :MENU:output_opengl
 OpenGL
@@ -2776,6 +2795,9 @@ Game Link
 .
 :MENU:doublescan
 Dubbelscan
+.
+:MENU:modeswitch
+Modusomschakeling
 .
 :MENU:VideoVsyncMenu
 V-Sync
@@ -2973,7 +2995,7 @@ Geluid
 Stereo omwisselen
 .
 :MENU:mixer_mute
-Stom
+Dempen
 .
 :MENU:mixer_info
 Geluidsmixervolumes weergeven
@@ -3098,6 +3120,9 @@ AVI + ZMBV
 :MENU:capture_fmt_mpegts_h264
 MPEG-TS + H.264
 .
+:MENU:capture_fmt_mpegts_h265
+MPEG-TS + H.265
+.
 :MENU:saveoptionmenu
 Opslaan/laden opties
 .
@@ -3197,6 +3222,774 @@ Opstarten vanaf schijfimage
 :MENU:drive_saveimg
 Opslaan op schijfimage
 .
+:MENU:IDEDrive1m
+IDE 1m
+.
+:MENU:IDEDrive1m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive1m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive1m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive1m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive1m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive1m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive1m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive1m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive1m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive1m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive1m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive1m_info
+Schijf informatie
+.
+:MENU:IDEDrive1m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive1m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive1m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive1s
+IDE 1s
+.
+:MENU:IDEDrive1s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive1s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive1s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive1s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive1s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive1s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive1s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive1s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive1s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive1s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive1s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive1s_info
+Schijf informatie
+.
+:MENU:IDEDrive1s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive1s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive1s_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive2m
+IDE 2m
+.
+:MENU:IDEDrive2m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive2m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive2m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive2m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive2m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive2m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive2m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive2m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive2m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive2m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive2m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive2m_info
+Schijf informatie
+.
+:MENU:IDEDrive2m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive2m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive2m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive2s
+IDE 2s
+.
+:MENU:IDEDrive2s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive2s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive2s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive2s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive2s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive2s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive2s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive2s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive2s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive2s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive2s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive2s_info
+Schijf informatie
+.
+:MENU:IDEDrive2s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive2s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive2s_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive3m
+IDE 3m
+.
+:MENU:IDEDrive3m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive3m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive3m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive3m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive3m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive3m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive3m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive3m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive3m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive3m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive3m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive3m_info
+Schijf informatie
+.
+:MENU:IDEDrive3m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive3m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive3m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive3s
+IDE 3s
+.
+:MENU:IDEDrive3s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive3s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive3s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive3s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive3s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive3s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive3s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive3s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive3s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive3s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive3s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive3s_info
+Schijf informatie
+.
+:MENU:IDEDrive3s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive3s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive3s_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive4m
+IDE 4m
+.
+:MENU:IDEDrive4m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive4m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive4m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive4m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive4m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive4m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive4m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive4m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive4m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive4m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive4m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive4m_info
+Schijf informatie
+.
+:MENU:IDEDrive4m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive4m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive4m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive4s
+IDE 4s
+.
+:MENU:IDEDrive4s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive4s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive4s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive4s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive4s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive4s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive4s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive4s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive4s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive4s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive4s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive4s_info
+Schijf informatie
+.
+:MENU:IDEDrive4s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive4s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive4s_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive5m
+IDE 5m
+.
+:MENU:IDEDrive5m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive5m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive5m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive5m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive5m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive5m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive5m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive5m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive5m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive5m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive5m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive5m_info
+Schijf informatie
+.
+:MENU:IDEDrive5m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive5m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive5m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive5s
+IDE 5s
+.
+:MENU:IDEDrive5s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive5s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive5s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive5s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive5s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive5s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive5s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive5s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive5s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive5s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive5s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive5s_info
+Schijf informatie
+.
+:MENU:IDEDrive5s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive5s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive5s_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive6m
+IDE 6m
+.
+:MENU:IDEDrive6m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive6m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive6m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive6m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive6m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive6m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive6m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive6m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive6m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive6m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive6m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive6m_info
+Schijf informatie
+.
+:MENU:IDEDrive6m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive6m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive6m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive6s
+IDE 6s
+.
+:MENU:IDEDrive6s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive6s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive6s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive6s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive6s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive6s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive6s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive6s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive6s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive6s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive6s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive6s_info
+Schijf informatie
+.
+:MENU:IDEDrive6s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive6s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive6s_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive7m
+IDE 7m
+.
+:MENU:IDEDrive7m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive7m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive7m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive7m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive7m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive7m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive7m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive7m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive7m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive7m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive7m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive7m_info
+Schijf informatie
+.
+:MENU:IDEDrive7m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive7m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive7m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive7s
+IDE 7s
+.
+:MENU:IDEDrive7s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive7s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive7s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive7s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive7s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive7s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive7s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive7s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive7s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive7s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive7s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive7s_info
+Schijf informatie
+.
+:MENU:IDEDrive7s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive7s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive7s_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive8m
+IDE 8m
+.
+:MENU:IDEDrive8m_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive8m_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive8m_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive8m_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive8m_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive8m_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive8m_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive8m_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive8m_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive8m_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive8m_swap
+Verwissel diskette
+.
+:MENU:IDEDrive8m_info
+Schijf informatie
+.
+:MENU:IDEDrive8m_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive8m_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive8m_saveimg
+Opslaan op schijfimage
+.
+:MENU:IDEDrive8s
+IDE 8s
+.
+:MENU:IDEDrive8s_mounthd
+Map koppelen als harde schijf
+.
+:MENU:IDEDrive8s_mountcd
+Map koppelen als cd-station
+.
+:MENU:IDEDrive8s_mountfd
+Map koppelen als diskettestation
+.
+:MENU:IDEDrive8s_mountfro
+Optie: koppel map alleen-lezen
+.
+:MENU:IDEDrive8s_mountarc
+Koppel een archiefbestand (ZIP/7Z)
+.
+:MENU:IDEDrive8s_mountimg
+Koppel een schijf- of cd-imagebestand
+.
+:MENU:IDEDrive8s_mountimgs
+Koppel meerdere schijf-/cd-images
+.
+:MENU:IDEDrive8s_mountiro
+Optie: koppel images alleen-lezen
+.
+:MENU:IDEDrive8s_unmount
+Schijf ontkoppelen
+.
+:MENU:IDEDrive8s_rescan
+Schijf opnieuw scannen
+.
+:MENU:IDEDrive8s_swap
+Verwissel diskette
+.
+:MENU:IDEDrive8s_info
+Schijf informatie
+.
+:MENU:IDEDrive8s_boot
+Opstarten vanaf schijf
+.
+:MENU:IDEDrive8s_bootimg
+Opstarten vanaf schijfimage
+.
+:MENU:IDEDrive8s_saveimg
+Opslaan op schijfimage
+.
 :MENU:HelpMenu
 Help
 .
@@ -3231,7 +4024,7 @@ Wis logboekconsole
 Logboekuitvoer uitschakelen
 .
 :MENU:wait_on_error
-Console wacht op fout
+Console wacht bij fout
 .
 :MENU:show_codetext
 Toon codeoverzicht
@@ -3279,7 +4072,7 @@ Log INT 21h-oproepen
 Log bestand I/O
 .
 :MENU:mapper_speedlock
-Snelheidsvergrendeling Aan/Uit
+Turbo (snel vooruitspoelen): burst-modus
 .
 :MENU:mapper_speedlock2
 Turbo (snel vooruitspoelen)
@@ -3306,10 +4099,10 @@ Staat laden
 Toon staat informatie
 .
 :MENU:mapper_prevslot
-Selecteer vorige vak
+Selecteer vorig vak
 .
 :MENU:mapper_nextslot
-Selecteer volgende vak
+Selecteer volgend vak
 .
 :MENU:mapper_decfskip
 Frameskip verlagen
@@ -3348,10 +4141,10 @@ Schermafdruk maken
 Neem onbewerkte schermafdruk
 .
 :MENU:mapper_cycledown
-Cycli verhogen
+Cycli verlagen
 .
 :MENU:mapper_cycleup
-Cycli verlagen
+Cycli verhogen
 .
 :MENU:mapper_normal
 Normale kern
@@ -3434,6 +4227,9 @@ Opnamevolume verhogen
 :MENU:mapper_recvoldown
 Opnamevolume verlagen
 .
+:MENU:mapper_muteawe
+AWE dempen
+.
 :MENU:mapper_sendkey_mapper
 Speciale toets zenden
 .
@@ -3446,8 +4242,14 @@ Retrace poll debug-regel
 :MENU:mapper_swapimg
 Diskette verwisselen
 .
+:MENU:mapper_swapimgrev
+Diskette verwisselen (vorige)
+.
 :MENU:mapper_swapcd
 Cd-station verwisselen
+.
+:MENU:mapper_swapcdrev
+Cd-station verwisselen (vorige)
 .
 :MENU:mapper_debugger
 Start DOSBox-X Debugger
@@ -3459,7 +4261,7 @@ Scan alle schijven opnieuw
 Mapper-gedefinieerd
 .
 :MENU:showdetails
-Toon FPS en RT snelheid in titlebalk
+Toon FPS en RT snelheid in titelbalk
 .
 :MENU:restartinst
 Herstart DOSBox-X instantie
@@ -3492,7 +4294,7 @@ Activeer DOS-klembordapparaat toegang
 Activeer DOS-klembord-API voor toepassingen
 .
 :MENU:clipboard_biospaste
-BIOS-functie gebruiken voor plakken op het klembord
+BIOS-functie gebruiken voor plakken vanaf het klembord
 .
 :MENU:sendkey_winlogo
 Logotoets verzenden
@@ -3502,6 +4304,9 @@ Menutoets verzenden
 .
 :MENU:sendkey_alttab
 Verzend Alt+Tab
+.
+:MENU:sendkey_altsysrq
+Verzend Alt+SysRq/PrtScr
 .
 :MENU:sendkey_ctrlesc
 Verzend Ctrl+Esc
@@ -3552,13 +4357,13 @@ Converteren naar links/rechts pijlen
 Converteren naar PgUp/PgDn toetsen
 .
 :MENU:wheel_ctrlupdown
-Converteren naar Ctrl+omhoog/omlaag toetsen
+Converteren naar Ctrl+omhoog/omlaag pijlen
 .
 :MENU:wheel_ctrlleftright
-Converteren naar Ctrl+links/rechts toetsen
+Converteren naar Ctrl+links/rechts pijlen
 .
 :MENU:wheel_ctrlpageupdown
-Converteren naar Ctrl+PgUp/PgDn pijlen
+Converteren naar Ctrl+PgUp/PgDn toetsen
 .
 :MENU:wheel_ctrlwz
 Converteren naar Ctrl+W/Z toetsen
@@ -3582,7 +4387,7 @@ Host datum/tijd synchroniseren
 Configuratie-opties als opdrachten
 .
 :MENU:quick_reboot
-Activeer snel opstarten
+Activeer snel herstarten
 .
 :MENU:make_diskimage
 Lege schijfimage maken...
@@ -3630,7 +4435,7 @@ TTF-grootte vergroten
 Laad mapper bestand
 .
 :MAPPER:nextslot
-Volgende opslaan vak
+Volgend opslagvak
 .
 :MAPPER:normal
 CPU: normale kern
@@ -3645,13 +4450,13 @@ Stop klembord plakken
 Pauze met interrupt
 .
 :MAPPER:prevslot
-Vorige opslaan vak
+Vorig opslagvak
 .
 :MAPPER:printtext
 Tekstscherm afdrukken
 .
 :MAPPER:quickrun
-Snelstartprogramma
+Programma snel starten
 .
 :MAPPER:reboot
 Herstart DOS-systeem
@@ -3673,6 +4478,12 @@ Toon staat info
 .
 :MAPPER:simple
 CPU: simpele kern
+.
+:MAPPER:speedlock
+Turbo (vooruitspoelen): burst
+.
+:MAPPER:speedlock2
+Turbo (vooruitspoelen): aan/uit
 .
 :MAPPER:togmenu
 Menubalk aan/uit
@@ -3699,6 +4510,7 @@ Bestand %s gemarkeerd voor opslaan
 .
 :PROGRAM_FLAGSAVE_LIST
 Bestanden gemarkeerd om op te slaan:
+
 .
 :PROGRAM_FLAGSAVE_HLP
 Markeert bestanden die moeten worden opgeslagen voor de "save-state" functie.
@@ -3730,30 +4542,39 @@ INT2FDBG [option]
 Haakt INT 2Fh bovenaan de oproepketen voor debug informatie.
 
 Typ INT2FDBG zonder parameter om de huidige haak status weer te geven.
+
 .
 :PROGRAM_SET80x25
-Wijzigingen naar 80x25 tekstmodus.
+Schakelt over naar 80x25 tekstmodus.
+
 .
 :PROGRAM_SET80x43
-Wijzigingen naar 80x43 tekstmodus.
+Schakelt over naar 80x43 tekstmodus.
+
 .
 :PROGRAM_SET80x50
-Wijzigingen naar 80x50 tekstmodus.
+Schakelt over naar 80x50 tekstmodus.
+
 .
 :PROGRAM_SET80x60
-Wijzigingen naar 80x60 tekstmodus.
+Schakelt over naar 80x60 tekstmodus.
+
 .
 :PROGRAM_SET132x25
-Wijzigingen naar 132x25 tekstmodus.
+Schakelt over naar 132x25 tekstmodus.
+
 .
 :PROGRAM_SET132x43
-Wijzigingen naar 132x43 tekstmodus.
+Schakelt over naar 132x43 tekstmodus.
+
 .
 :PROGRAM_SET132x50
-Wijzigingen naar 132x50 tekstmodus.
+Schakelt over naar 132x50 tekstmodus.
+
 .
 :PROGRAM_SET132x60
-Wijzigingen naar 132x60 tekstmodus.
+Schakelt over naar 132x60 tekstmodus.
+
 .
 :PROGRAM_RESCAN_HELP
 Scant voor wijzigingen op gekoppelde schijven op de host door caches te wissen.
@@ -3775,36 +4596,44 @@ CFGTOOL
 
 Opmerking: u kunt de opdracht CONFIG ook gebruiken voor
            opdrachtregelconfiguraties.
+
 .
 :PROGRAM_IMGSWAP_HELP
 Verwisselt floppy-, harde schijf- en optische schijfimages.
 
 ←[32;1mIMGSWAP←[0m ←[37;1mschijf←[0m ←[36;1m[positie]←[0m
- ←[37;1mschijf←[0m              Stationsletter om de afbeelding te wisselen.
- ←[36;1m[positie]←[0m          Schijfpositie waarnaar gewisseld moet worden..
+ ←[37;1mschijf←[0m              Stationsletter om de image te wisselen.
+ ←[36;1m[positie]←[0m          Schijfpositie waarnaar gewisseld moet worden.
+
 .
 :PROGRAM_INTRO_HELP
 Een introductie op volledig scherm tot DOSBox-X.
 
 INTRO [/RUN] [CDROM|MOUNT|USAGE|WELCOME]
+
 .
 :PROGRAM_IMGMOUNT_NOT_ASSIGNED
 Er is geen image toegewezen aan de BIOS-schijfindex.
 .
 :PROGRAM_IMGMOUNT_INVALID_NUMBER
 Ongeldig koppelnummer.
+
 .
 :PROGRAM_IMGMOUNT_INVALID_FSTYPE
 Ongeldig fstype.
+
 .
 :PROGRAM_IMGMOUNT_INVALID_SIZE
 Ongeldige grootteparameter.
+
 .
 :PROGRAM_IMGMOUNT_NOT_MOUNTED_NUMBER
 Stationnummer %d is niet gekoppeld.
+
 .
 :PROGRAM_IMGMOUNT_UMOUNT_USAGE
 Onjuist gebruik van IMGMOUNT-ontkoppeling.
+
 .
 :PROGRAM_IMGMOUNT_INVALID_LETTER
 Ongeldige stationsletter.
@@ -3815,115 +4644,150 @@ harde schijftoewijzing. Kies een andere stationsletter om op te koppelen.
 .
 :PROGRAM_ELTORITO_LETTER
 Voor El Torito-emulatie is een juiste CD-ROM-stationsletter vereist.
+
 .
 :PROGRAM_ELTORITO_DRIVE_EXISTS
 Het opgegeven El Torito CD-ROM-station bestaat al als een niet-CD-ROM-apparaat
+
 .
 :PROGRAM_ELTORITO_NOT_CDDRIVE
 Het genoemde El Torito CD-ROM-station is in werkelijkheid geen CD-ROM-station.
+
 .
 :PROGRAM_ELTORITO_REQUIRE_FLOPPY
 El Torito-emulatie moet op dit moment worden gebruikt met -t floppy.
+
 .
 :PROGRAM_ELTORITO_NO_BOOT_RECORD
 El Torito CD-ROM boot record niet gevonden.
+
 .
 :PROGRAM_ELTORITO_ENTRY_UNREADABLE
 El Torito-sectie niet leesbaar.
+
 .
 :PROGRAM_ELTORITO_NO_BOOTABLE_FLOPPY
 Geen opstartbare El Torito-floppy gevonden.
+
 .
 :PROGRAM_ELTORITO_BOOTABLE_SECTION
 Kan opstartbare sectie niet vinden
+
 .
 :PROGRAM_ELTORITO_BOOTSECTOR
 El Torito opstartsector onleesbaar
+
 .
 :PROGRAM_IMGMAKE_ALIGNMENT
 Ongeldige uitlijning
+
 .
 :PROGRAM_IMGMAKE_PARTOFS
 Ongeldige -partofs
+
 .
 :PROGRAM_IMGMAKE_FAT
 Ongeldige -fat optie. Moet zijn 12, 16, of 32
+
 .
 :PROGRAM_IMGMAKE_FATCOPIES
 Ongeldige -fatcopies optie
+
 .
 :PROGRAM_IMGMAKE_SPC
 Ongeldige -spc optie, buiten bereik
+
 .
 :PROGRAM_IMGMAKE_SPC2
 Ongeldige -spc optie, moet een macht van 2 zijn
+
 .
 :PROGRAM_IMGMAKE_ROOTDIR
 Ongeldige -rootdir optie
+
 .
-PROGRAM_IMGMAKE_BOOTSECT
+:PROGRAM_IMGMAKE_BOOTSECT
 Ongeldige bootsectorpositie
+
 .
-PROGRAM_IMGMAKE_VOLUME_ALIGN
+:PROGRAM_IMGMAKE_VOLUME_ALIGN
 Controle mislukt: volumegrootte niet uitgelijnd
+
 .
 :PROGRAM_IMGMAKE_FAT_ALIGN
 Controle mislukt: FAT-tabellen niet uitgelijnd
+
 .
 :PROGRAM_IMGMAKE_SECTPERFAT
-Fout: Gegenereerd FAT bestandssysteem heeft meer dan 256 sectoren en is niet FAT32
+Fout: Bestandssysteem heeft meer dan 256 sectoren per FAT en is geen FAT32
+
 .
 :PROGRAM_IMGMAKE_VOLSIZE
 Controle mislukt: volumegrootte niet uitgelijnd
+
 .
 :PROGRAM_IMGMAKE_CLUSTERS
 Fout: gegenereerd bestandssysteem heeft te weinig clusters gezien de parameters
+
 .
 :PROGRAM_IMGMAKE_CLUSTERCOUNT
 Waarschuwing: Het aantal clusters is te hoog gezien de volumegrootte.
               Er wordt een kleiner aantal sectoren gerapporteerd.
+
 .
 :PROGRAM_IMGMAKE_CLUSTER_ALIGN
 Controle mislukt: eerste cluster niet uitgelijnd
+
 .
 :PROGRAM_IMGMAKE_CLUSTER_SIZE
-WAARSCHUWING: Clustergroottes >= 64 KB zijn niet compatibel met MS-DOS en SCANDISK
+WAARSCHUWING: Clusters >= 64 KB zijn niet compatibel met MS-DOS en SCANDISK
+
 .
 :PROGRAM_BOOT_UNSUPPORTED
 Niet-ondersteunde opstartmodus
 .
 :PROGRAM_MOUNT_OVERLAY_REPLACE
 Bestaande overlay is vervangen door nieuwe overlay.
+
 .
 :PROGRAM_LOADFIX_EMS_FREE
 EMS-handle %u: kan niet worden vrijgemaakt
+
 .
 :PROGRAM_LOADFIX_XMS_FREE
 XMS-handle %u: kan niet worden vrijgemaakt
+
 .
 :PROGRAM_LOADFIX_EMS_ALLOC
 EMS-blok toegewezen (%uKB)
+
 .
 :PROGRAM_LOADFIX_EMS_ALLOCERROR
 Kan EMS-blok niet toewijzen
+
 .
-PROGRAM_LOADFIX_NOEMS
+:PROGRAM_LOADFIX_NOEMS
 EMS niet actief
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOC
 XMS-blok toegewezen (%uKB)
+
 .
 :PROGRAM_LOADFIX_XMS_ALLOCERROR
 Kan XMS-blok niet toewijzen
+
 .
 :PROGRAM_LOADFIX_NOXMS
 XMS niet actief
+
 .
 :PROGRAM_LOADFIX_NOALLOC
 De laagste MCB is boven de 64 KB, er is niets toegewezen
+
 .
 :PROGRAM_BOOT_SWAP_ALREADY
-Meerdere schijfkopieën opgegeven en er is al een andere schijf verbonden met de wissellijst
+Meerdere images opgegeven, maar een andere schijf gebruikt de wissellijst al
 .
 :PROGRAM_BOOT_NOT_SPECIFIED
 Geen schijfkopieën opgegeven
@@ -3938,12 +4802,12 @@ Bytes/sector te groot
 Fout bij het lezen van de schijf
 .
 :PROGRAM_START_HELP_WIN
-Start een apart Window om een specifiek programma of commando uit te voeren.
+Start een apart venster om een specifiek programma of commando uit te voeren.
 
 START [+|-|_] commando [argumenten]
 
   [+|-|_]: Om het programma te maximaliseren/minimaliseren/verbergen.
-  TDe opties /MAX, /MIN, /HID worden ook geaccepteerd.
+  De opties /MAX, /MIN, /HID worden ook geaccepteerd.
   commando: De opdracht, het programma of het bestand dat gestart moet worden.
   argumenten: Argumenten die aan de applicatie moeten worden doorgegeven.
   
@@ -3954,6 +4818,7 @@ voeren en te wachten op een toetsaanslag voordat wordt afgesloten
 
 Let op: het pad dat in deze opdracht wordt opgegeven, is het pad op het
         hostsysteem.
+
 .
 :PROGRAM_START_HELP
 Start een apart venster om een specifiek programma of commando uit te voeren.
@@ -3961,109 +4826,137 @@ Start een apart venster om een specifiek programma of commando uit te voeren.
 START /OPEN bestand
 START commando [argumenten]
 
-  /OPEN: Om een ​​bestand of URL te openen met het bijbehorende programma.
+  /OPEN: Om een bestand of URL te openen met het bijbehorende programma.
   bestand: Het bestand of URL om te openen met het bijbehorende programma.
-  command: De opdracht of het programma dat gestart of uitgevoerd moet worden.
-  arguments: Argumenten die aan de applicatie moeten worden doorgegeven.
+  commando: De opdracht of het programma dat gestart of uitgevoerd moet worden.
+  argumenten: Argumenten die aan de applicatie moeten worden doorgegeven.
   
 Let op: het pad dat in deze opdracht wordt opgegeven, is het pad op het
         hostsysteem.
+
 .
 :PROGRAM_START_COMPLETED
 De uitvoering van de opdracht is voltooid.
 .
 :PROGRAM_START_COMMAND
 Starten %s...
+
 .
 :PROGRAM_START_CTRLC
 (Druk op Ctrl+C om onmiddellijk af te sluiten)
+
 .
 :PROGRAM_START_HOST_ERROR
 Fout: START kan de applicatie niet starten op het hostsysteem.
+
 .
 :PROGRAM_START_LAUNCH_ERROR
 Fout: START kon de applicatie niet starten.
+
 .
 :PROGRAM_IMGMOUNT_ELTORITO_NO_FILE
-Geef geen bestanden op bij het koppelen van floppy drives vanaf opstartbare El Torito CD's
+Geef geen bestanden op bij het koppelen van een diskettestation vanaf een
+opstartbare El Torito-cd
+
 .
 :PROGRAM_IMGMOUNT_RAMDRIVE_NO_FILE
 Geef geen bestanden op bij het koppelen van RAM-schijven
+
 .
 :PROGRAM_IMGMOUNT_INVALID_SECTORSIZE
-De sectorgrootte moet groter zijn dan 512 bytes en de image-clustergrootte van %lu bytes gelijkmatig verdelen.
+De sectorgrootte moet groter zijn dan 512 bytes en de clustergrootte van de
+image (%lu bytes) moet er een veelvoud van zijn.
+
 .
 :PROGRAM_IMGMOUNT_OPEN_ERROR
 Kan '%s' niet openen
+
 .
 :PROGRAM_IMGMOUNT_QCOW2_INVALID
 qcow2 bestand '%s' wordt niet ondersteund
+
 .
 :PROGRAM_IMGMOUNT_GEOMETRY_ERROR
 Kan geometrie niet detecteren
+
 .
 :PROGRAM_IMGMOUNT_DOS_VERSION
-koppelen van dit imagebestand vereist een gerapporteerde DOS-versie van
+Koppelen van dit imagebestand vereist een gerapporteerde DOS-versie van
 %u.%u of hoger.
 %s
 .
 :PROGRAM_IMGMOUNT_INVALID_FLOPPYSIZE
 Floppygrootte niet herkend
+
 .
 :PROGRAM_IMGMOUNT_MULTIPLE_USED
-Meerdere imagebestanden opgegeven en een andere schijf gebruikt al meerdere bestanden
+Meerdere images opgegeven, maar een andere schijf gebruikt al meerdere images
+
 .
 :PROGRAM_IMGMOUNT_MULTIPLE_NOTSUPPORTED
 Meerdere schijfkopieën worden niet ondersteund voor dat station
+
 .
 :PROGRAM_IMGMOUNT_HD_FDPOSITION
 De harde schijf kan niet in de floppy-positie worden geplaatst.
+
 .
 :PROGRAM_IMGMOUNT_FD_HDPOSITION
 De floppy kan niet in de harde schijf-positie worden geplaatst.
+
 .
 :PROGRAM_ELTORITO_ISOMOUNT
 El Torito opstartbare CD: -fs iso koppeling niet ondersteund
+
 .
 :PROGRAM_MODE_STATUS
 Status voor apparaat CON:
 -------------------------
 Kolommen=%d
 Lijnen=%d
+
 .
 :PROGRAM_MODE_NOTSUPPORTED
 
 Codepaginabewerking wordt niet ondersteund op dit apparaat
+
 .
 :PROGRAM_MODE_RATE_DELAY
 Snelheid en vertraging moeten samen worden gespecificeerd
+
 .
 :PROGRAM_UTF8_HELP
-Converteert UTF-8-tekst zodat deze in de huidige codepagina kan worden weergegeven.
+Converteert UTF-8-tekst voor weergave in de huidige codepagina.
 
 UTF8 < [schijf:][pad]bestand
 opdrachtnaam | UTF8
+
 .
 :PROGRAM_UTF8_NO_TEXT
 Geen invoertekst gevonden.
+
 .
 :PROGRAM_UTF8_INVALIDCP
 Ongeldige codepagina voor tekstconversie.
+
 .
 :PROGRAM_UTF8_NOT_UTF8
 De invoertekst is UTF-16.
+
 .
 :PROGRAM_UTF8_CONVERSION_ERROR
 Er is een fout opgetreden tijdens de tekstconversie.
+
 .
 :PROGRAM_UTF16_HELP
-Converteert UTF-16-tekst zodat deze in de huidige codepagina kan worden weergegeven.
+Converteert UTF-16-tekst voor weergave in de huidige codepagina.
 
 UTF16 [/BE|/LE] < [schijf:][pad]bestand
 opdrachtnaam | UTF16 [/BE|/LE]
 
   /BE  Gebruik UTF-16 Big Endian
   /LE  Gebruik UTF-16 Little Endian
+
 .
 :PROGRAM_VTEXT_HELP
 Wijzigt de V-tekstmodus voor DOS/V-emulatie.
@@ -4074,6 +4967,7 @@ VTEXT [modus]
           V-text 1, en V-text 2 respectievelijk.
 
 Typ VTEXT zonder parameter om de huidige modus weer te geven.
+
 .
 :PROGRAM_NMITEST_HELP
 Genereert een niet-maskeerbare interrupt (NMI).
@@ -4081,17 +4975,20 @@ Genereert een niet-maskeerbare interrupt (NMI).
 NMITEST
 
 Let op: dit is een debugtool om te testen of de interrupt-handler correct werkt
+
 .
 :PROGRAM_NMITEST_GENERATE_NMI
 Genereer een niet-maskeerbare interrupt (NMI)...
+
 .
 :PROGRAM_CAPMOUSE_HELP
 Legt de muis vast in DOSBox-X of laat deze los.
 
 CAPMOUSE [/C|/R]
 
-  /C Vang de mouse
+  /C Leg de muis vast
   /R Laat de muis los
+
 .
 :PROGRAM_CAPMOUSE_MOUSE
 Muis 
@@ -4123,15 +5020,19 @@ Voorbeelden:
   ←[32;1mAUTOTYPE -w 1 -p 0.3 up enter , right enter←[0m
   ←[32;1mAUTOTYPE -p 0.2 f1 kp_8 , , enter←[0m
   ←[32;1mAUTOTYPE -w 1.3 esc enter , p l a y e r enter←[0m
+
 .
 :PROGRAM_AUTOTYPE_NO_BINDINGS
-AUTOTYPE: De mapper heeft geen toetscombinaties
+AUTOTYPE: De mapper heeft geen toetstoewijzingen
+
 .
 :PROGRAM_AUTOTYPE_CLAMP_VALUE
-AUTOTYPE: begrenzing van de %s-waarde van %.2f tot %.2f
+AUTOTYPE: %s-waarde van %.2f begrensd tot %.2f
+
 .
 :PROGRAM_AUTOTYPE_INVALID_VALUE
 AUTOTYPE: %s-waarde '%s' is geen geldig drijvendekommagetal
+
 .
 :PROGRAM_ADDKEY_HELP
 Genereert kunstmatige toetsaanslagen.
@@ -4145,6 +5046,7 @@ ADDKEY p1000 d i r enter
 
 In plaats van deze opdracht kunt u ook de opdracht AUTOTYPE proberen om via een
 script invoer via het toetsenbord uit te voeren in een lopend DOS-programma.
+
 .
 :PROGRAM_SETCOLOR_HELP
 Bekijkt of wijzigt de kleurenschema-instellingen van de tekstmodus.
@@ -4167,6 +5069,7 @@ Weergave van de huidige MONO-modusstatus
 
 Gebruik de 'COLOR' opdracht om de huidige achtergrond- of voorgrondkleur te
 wijzigen.
+
 .
 :PROGRAM_SETCOLOR_STATUS
 Status MONO-modus: %s (videomodus %d)
@@ -4183,15 +5086,19 @@ onbeschikbaar
 .
 :PROGRAM_SETCOLOR_MONO_MODE7
 MONO-modusstatus => actief (videomodus 7)
+
 .
 :PROGRAM_SETCOLOR_MONO_MODE3
 MONO-modusstatus => inactief (videomodus 3)
+
 .
 :PROGRAM_SETCOLOR_MONO_FAIL
 Kan de MONO-modus niet wijzigen
+
 .
 :PROGRAM_SETCOLOR_MONO_SYNTAX
 Moet + of - zijn voor MONO: %s
+
 .
 :PROGRAM_SETCOLOR_COLOR
 Kleur %d: (%d,%d,%d) of #%02x%02x%02x
@@ -4199,24 +5106,30 @@ Kleur %d: (%d,%d,%d) of #%02x%02x%02x
 .
 :PROGRAM_SETCOLOR_INVALID_NUMBER
 Ongeldig kleurnummer - %s
+
 .
 :PROGRAM_SETCOLOR_INVALID_VALUE
 Ongeldige kleurwaarde - %s
+
 .
 :PROGRAM_SETCOLOR_NOT_SUPPORTED
 Wijzigen van het kleurenschema is niet ondersteund voor de huidige videomodus.
+
 .
 :PROGRAM_BOOT_UNKNOWN_BOOTHAX
 Onbekende boothax-modus
 .
 :PROGRAM_BOOT_SPECIFY_FILE
 Specificeer een BIOS-image bestand om op te starten
+
 .
 :PROGRAM_BOOT_BIOS_OPEN_ERROR
 BIOS-image kan niet worden geopend
+
 .
 :PROGRAM_BIOSTEST_SPECIFY_FILE
-Specificeer een BIOS-image bestand om op te laden.
+Specificeer een BIOS-image bestand om te laden.
+
 .
 :PROGRAM_BIOSTEST_OPEN_ERROR
 Kan een bestand niet openen
@@ -4227,7 +5140,7 @@ BIOS-bestand te groot
 :PROGRAM_DELTREE_HELP
 Verwijdert een map en alle submappen en bestanden daarin.
 
-Om een ​​of meer bestanden en mappen te verwijderen:
+Om een of meer bestanden en mappen te verwijderen:
 DELTREE [/Y] [schijf:]pad [[schijf:]pad[...]]
 
   /Y              Onderdrukt de vraag om te bevestigen dat u de submap wilt
@@ -4239,7 +5152,7 @@ Let op: Gebruik DELTREE met de nodige voorzichtigheid. Elk bestand en elke
 
 .
 :PROGRAM_TREE_HELP
-Toon de directorystructuur van een station of pad weer.
+Geeft de mapstructuur van een station of pad grafisch weer.
 
 TREE [schijf:][pad] [/F] [/A]
 
@@ -4398,6 +5311,7 @@ Het programma is voltooid. Wilt u station %s nu ontkoppelen?
 Schijf %c: vereist mogelijk codepagina %d om correct toegankelijk te zijn.
 
 Wilt u de huidige codepagina nu wijzigen naar %d?
+
 .
 :PROGRAM_CHANGING_CODEPAGE
 Codepagina wijzigen
@@ -4480,64 +5394,79 @@ Weet u zeker dat u het taalbestand voor dit systeemtype wilt gebruiken?
 Het opgegeven taalbestand gebruikt codepagina %d. Wilt u naar deze
 codepagina overschakelen?
 .
+:HELP_ABOUT_VERSION
+DOSBox-X ver.%s (%s %s %s-bit)%s
+.
+:HELP_ABOUT_UPDATED
+Bouwdatum/-tijd: %s
+.
+:HELP_ABOUT_COPYRIGHT
+Copyright %s-%s %s
+.
+:HELP_ABOUT_MAINTAINER
+Projectbeheerder: %s
+.
+:HELP_ABOUT_HOMEPAGE
+DOSBox-X-startpagina: %s
+.
 :SCALER_LOAD_WARN
-This scaler may not work properly or have undesired effect:
+Deze schaler werkt mogelijk niet goed of heeft een ongewenst effect:
 
 %s
 
-Do you want to force load the scaler?
+Wilt u de schaler toch laden?
 .
 :PIXEL_SHADER_WARN
-This pixel shader may be unneeded or have undesired effect:
+Deze pixel shader is mogelijk overbodig of heeft een ongewenst effect:
 
 %s
 
-Do you want to load the pixel shader anyway?
+Wilt u de pixel shader toch laden?
 
-(You may append 'forced' to the pixelshader setting to force load the pixel shader without this message)
+(Voeg 'forced' toe aan de instelling pixelshader om de pixel shader zonder deze melding te laden)
 .
 :PIXEL_SHADER_LOADED
-Loaded pixel shader - %s
+Pixel shader geladen - %s
 .
 :MAPPEREDITOR_NOT_AVAILABLE
-Mapper Editor is not currently available.
+De mapper-editor is momenteel niet beschikbaar.
 .
 :OPL_REC_COMPLETED
-Saved Raw OPL output to the file:
+Onbewerkte OPL-uitvoer opgeslagen in het bestand:
 
 %s
 .
 :OPL_CAPTURE_FAILED
-Cannot capture Raw OPL output because ESFM native mode is being used by the current application, which is not supported by the Raw OPL format.
+Kan de onbewerkte OPL-uitvoer niet opnemen omdat het huidige programma de native ESFM-modus gebruikt. Het Raw OPL-formaat ondersteunt deze modus niet.
 .
 :TTF_DBCS_ONLY
-This function is only available for the Chinese/Japanese/Korean code pages.
+Deze functie is alleen beschikbaar voor Chinese, Japanse en Koreaanse codepagina's.
 .
 :SAVE_FAILED
-Failed to save the current state.
+Het opslaan van de huidige staat is mislukt.
 .
 :SAVE_CORRUPTED
-Save state corrupted! Program may not work.
+Opgeslagen staat is beschadigd! Het programma werkt mogelijk niet.
 .
 :SAVE_SCREENSHOT
-Saved screenshot to the file:
+Schermafdruk opgeslagen in het bestand:
 
 %s
 .
-
 :SHELL_CMD_CHOICE_TIMEOUT_ERROR
-CHOICE: Incorrect timeout syntax. Expected form: Tc,nn or T:c,nn
-.
+CHOICE: Onjuiste syntaxis voor time-out. Verwachte vorm: Tc,nn of T:c,nn
 
+.
 :SHELL_CMD_CHOICE_SWITCH_ERROR
-CHOICE: Switch syntax is invalid. Expected form: /C[:]choices
-.
+CHOICE: Ongeldige syntaxis voor optie. Verwachte vorm: /C[:]keuzes
 
+.
 :SHELL_CMD_CHOICE_DEFAULT_ERROR
-CHOICE: Your default choice is not one of the valid choices.
-.
+CHOICE: De standaardkeuze is niet een van de geldige keuzes.
 
+.
 :SHELL_CMD_CHOICE_SYNTAX_ERROR
-Switch on command line is not valid. Expected form:
-    CHOICE [/C[:]choices] [/N] [/S] [/T[:]c,nn] [text]
+Ongeldige optie op de opdrachtregel. Verwachte vorm:
+    CHOICE [/C[:]keuzes] [/N] [/S] [/T[:]c,nn] [tekst]
+
 .

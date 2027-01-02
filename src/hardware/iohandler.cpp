@@ -32,6 +32,7 @@
 #include <math.h> /* floor */
 
 #include <vector>
+#include <unordered_map>
 
 extern bool pcibus_enable;
 
@@ -71,14 +72,14 @@ static Bitu IO_ReadDefault(Bitu port,Bitu iolen) {
 		LOG(LOG_IO,LOG_WARN)("Read from port %04X",(int)port);
 		io_readhandlers[0][port]=IO_ReadBlocked;
 		return 0xff;
-	case 2:
-		return
-			(io_readhandlers[0][port+0](port+0,1) << 0) |
-			(io_readhandlers[0][port+1](port+1,1) << 8);
-	case 4:
-		return
-			(io_readhandlers[1][port+0](port+0,2) << 0) |
-			(io_readhandlers[1][port+2](port+2,2) << 16);
+	/* the lower port first, as on the bus. In one expression the compiler may choose the order
+	 * (Visual Studio reads the higher port first) */
+	case 2: {
+		const Bitu lo = io_readhandlers[0][port+0](port+0,1);
+		return lo | (io_readhandlers[0][port+1](port+1,1) << 8); }
+	case 4: {
+		const Bitu lo = io_readhandlers[1][port+0](port+0,2);
+		return lo | (io_readhandlers[1][port+2](port+2,2) << 16); }
 	}
 	return ~0ul;
 }
@@ -303,44 +304,135 @@ void IO_WriteSlowPath(Bitu port,Bitu val,Bitu iolen) {
 #endif
 }
 
-void IO_RegisterReadHandler(Bitu port,IO_ReadHandler * handler,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_readhandlers[0][port]=handler;
-		if (mask&IO_MW) io_readhandlers[1][port]=handler;
-		if (mask&IO_MD) io_readhandlers[2][port]=handler;
-		port++;
+/* What is installed at the ports, besides the tables above, which have the handler that is called. Devices can be at the same
+ * ports, for example while a guest moves Plug & Play or PCI cards one after the other. The one that came last answers. When a
+ * device goes away, the ports go to the one that was there before it, and a device that came later keeps them. */
+template <class HANDLER> class IO_Owners {
+	struct Object {				/* IO_ReadHandleObject, IO_WriteHandleObject, in the order of Install() */
+		const void *who;
+		uint32_t port,range,mask;
+		HANDLER *handler;
+		uint64_t when;
+	};
+	struct Single {				/* IO_RegisterReadHandler(), IO_RegisterWriteHandler() */
+		HANDLER *handler;
+		uint64_t when;
+	};
+	std::vector<Object> objects;
+	std::unordered_map<uint32_t,Single> singles;	/* port | size << 16 */
+	uint64_t now = 0;
+	HANDLER *(&table)[3][IO_MAX];
+	HANDLER * const nobody;
+
+	/* gives the port to the last one of those that are left */
+	void restore(const uint32_t p,const unsigned int size,const std::vector<const Object*> &others) {
+		HANDLER *h = nobody;
+		uint64_t when = 0;
+
+		for (const Object *o : others) {
+			if (p >= o->port && p - o->port < o->range && (o->mask & (1u << size)) && o->when > when) {
+				h = o->handler;
+				when = o->when;
+			}
+		}
+		if (!singles.empty()) {
+			const auto i = singles.find(p | (size << 16u));
+			if (i != singles.end() && i->second.when > when) h = i->second.handler;
+		}
+		table[size][p] = h;
 	}
+	std::vector<const Object*> overlapping(const uint32_t port,const uint32_t range) const {
+		std::vector<const Object*> r;
+
+		for (const Object &o : objects) {
+			if (o.port < port + range && port < o.port + o.range) r.push_back(&o);
+		}
+		return r;
+	}
+public:
+	IO_Owners(HANDLER *(&t)[3][IO_MAX],HANDLER *n) : table(t), nobody(n) {
+		static_assert(IO_MB == 1 && IO_MW == 2 && IO_MD == 4,"the sizes are the bits of the mask");
+	}
+	void install(const void *who,const Bitu port,HANDLER *handler,const Bitu mask,const Bitu range) {
+		objects.push_back({who,(uint32_t)port,(uint32_t)range,(uint32_t)mask,handler,++now});
+		for (Bitu p=port;p < port+range;p++) {
+			for (unsigned int size=0;size < 3;size++) if (mask & (1u << size)) table[size][p] = handler;
+		}
+	}
+	void uninstall(const void *who) {
+		size_t n = objects.size();
+
+		while (n > 0 && objects[n-1].who != who) n--; /* the last ones go away first, mostly */
+		if (n == 0) return;
+		const Object o = objects[n-1];
+		objects.erase(objects.begin() + (std::ptrdiff_t)(n-1));
+
+		const std::vector<const Object*> others = overlapping(o.port,o.range);
+		for (uint32_t p=o.port;p < o.port+o.range;p++) {
+			for (unsigned int size=0;size < 3;size++) {
+				if ((o.mask & (1u << size)) && table[size][p] == o.handler) restore(p,size,others);
+			}
+		}
+	}
+	void add(Bitu port,HANDLER *handler,const Bitu mask,Bitu range) {
+		for (;range > 0;range--,port++) {
+			for (unsigned int size=0;size < 3;size++) {
+				if (mask & (1u << size)) {
+					singles[(uint32_t)port | (size << 16u)] = {handler,++now};
+					table[size][port] = handler;
+				}
+			}
+		}
+	}
+	/* also takes ports away from objects if nothing was registered there: some devices turn ports off like that */
+	void remove(const Bitu port,const Bitu mask,const Bitu range) {
+		const std::vector<const Object*> others = overlapping((uint32_t)port,(uint32_t)range);
+
+		for (Bitu p=port;p < port+range;p++) {
+			for (unsigned int size=0;size < 3;size++) {
+				if (!(mask & (1u << size))) continue;
+				const auto i = singles.find((uint32_t)p | (size << 16u));
+				if (i == singles.end()) {
+					table[size][p] = nobody;
+					continue;
+				}
+				HANDLER * const h = i->second.handler;
+				singles.erase(i);
+				if (table[size][p] == h) restore((uint32_t)p,size,others);
+			}
+		}
+	}
+};
+
+/* never deleted: static objects of other files uninstall their ports at the exit */
+static IO_Owners<IO_ReadHandler> &IO_ReadOwners(void) {
+	static IO_Owners<IO_ReadHandler> *o = new IO_Owners<IO_ReadHandler>(io_readhandlers,IO_ReadSlowPath);
+	return *o;
+}
+
+static IO_Owners<IO_WriteHandler> &IO_WriteOwners(void) {
+	static IO_Owners<IO_WriteHandler> *o = new IO_Owners<IO_WriteHandler>(io_writehandlers,IO_WriteSlowPath);
+	return *o;
+}
+
+void IO_RegisterReadHandler(Bitu port,IO_ReadHandler * handler,Bitu mask,Bitu range) {
+	assert((port+range) <= IO_MAX);
+	IO_ReadOwners().add(port,handler,mask,range);
 }
 
 void IO_RegisterWriteHandler(Bitu port,IO_WriteHandler * handler,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_writehandlers[0][port]=handler;
-		if (mask&IO_MW) io_writehandlers[1][port]=handler;
-		if (mask&IO_MD) io_writehandlers[2][port]=handler;
-		port++;
-	}
+	assert((port+range) <= IO_MAX);
+	IO_WriteOwners().add(port,handler,mask,range);
 }
 
 void IO_FreeReadHandler(Bitu port,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_readhandlers[0][port]=IO_ReadSlowPath;
-		if (mask&IO_MW) io_readhandlers[1][port]=IO_ReadSlowPath;
-		if (mask&IO_MD) io_readhandlers[2][port]=IO_ReadSlowPath;
-		port++;
-	}
+	assert((port+range) <= IO_MAX);
+	IO_ReadOwners().remove(port,mask,range);
 }
 
 void IO_FreeWriteHandler(Bitu port,Bitu mask,Bitu range) {
-    assert((port+range) <= IO_MAX);
-	while (range--) {
-		if (mask&IO_MB) io_writehandlers[0][port]=IO_WriteSlowPath;
-		if (mask&IO_MW) io_writehandlers[1][port]=IO_WriteSlowPath;
-		if (mask&IO_MD) io_writehandlers[2][port]=IO_WriteSlowPath;
-		port++;
-	}
+	assert((port+range) <= IO_MAX);
+	IO_WriteOwners().remove(port,mask,range);
 }
 
 void IO_InvalidateCachedHandler(Bitu port,Bitu range) {
@@ -362,13 +454,14 @@ void IO_ReadHandleObject::Install(Bitu port,IO_ReadHandler * handler,Bitu mask,B
 		m_port=port;
 		m_mask=mask;
 		m_range=range;
-		IO_RegisterReadHandler(port,handler,mask,range);
+		assert((port+range) <= IO_MAX);
+		IO_ReadOwners().install(this,port,handler,mask,range);
 	} else E_Exit("IO_readHandler already installed port %x",(int)port);
 }
 
 void IO_ReadHandleObject::Uninstall(){
 	if(!installed) return;
-	IO_FreeReadHandler(m_port,m_mask,m_range);
+	IO_ReadOwners().uninstall(this);
 	installed=false;
 }
 
@@ -382,13 +475,14 @@ void IO_WriteHandleObject::Install(Bitu port,IO_WriteHandler * handler,Bitu mask
 		m_port=port;
 		m_mask=mask;
 		m_range=range;
-		IO_RegisterWriteHandler(port,handler,mask,range);
+		assert((port+range) <= IO_MAX);
+		IO_WriteOwners().install(this,port,handler,mask,range);
 	} else E_Exit("IO_writeHandler already installed port %x",(int)port);
 }
 
 void IO_WriteHandleObject::Uninstall() {
 	if(!installed) return;
-	IO_FreeWriteHandler(m_port,m_mask,m_range);
+	IO_WriteOwners().uninstall(this);
 	installed=false;
 }
 
@@ -408,17 +502,32 @@ int io_delay_ns[3] = {-1,-1,-1};
 /* nonzero if we're in a callback */
 extern unsigned int last_callback;
 
-inline void IO_USEC_read_delay(const unsigned int szidx) {
+/* IDE data ports on the PCI bus (a bus master IDE controller): a word does not take the time of an ISA
+ * bus transfer there, which holds PIO to about 3 MB/s. Unless iodelay16 or iodelay32 say otherwise. */
+static Bitu io_pci_data_port[2] = {~(Bitu)0,~(Bitu)0};
+static bool io_delay_auto[3] = {true,true,true};
+
+void IO_SetPCIDataPort(unsigned int n,Bitu port) {
+	if (n < 2) io_pci_data_port[n] = port;
+}
+
+static inline bool IO_NoISADelay(const unsigned int szidx,const Bitu port) {
+	return (port == io_pci_data_port[0] || port == io_pci_data_port[1]) && szidx != 0 && io_delay_auto[szidx];
+}
+
+inline void IO_USEC_read_delay(const unsigned int szidx,const Bitu port) {
+	if (IO_NoISADelay(szidx,port)) return;
 	if (io_delay_ns[szidx] > 0 && last_callback == 0/*NOT running within a callback function*/) {
-		Bits delaycyc = (CPU_CycleMax * io_delay_ns[szidx]) / 1000000;
+		Bits delaycyc = (Bits)(((int64_t)CPU_CycleMax * io_delay_ns[szidx]) / 1000000); /* Bits has 32 bits on 32-bit hosts */
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
 	}
 }
 
-inline void IO_USEC_write_delay(const unsigned int szidx) {
+inline void IO_USEC_write_delay(const unsigned int szidx,const Bitu port) {
+	if (IO_NoISADelay(szidx,port)) return;
 	if (io_delay_ns[szidx] > 0 && last_callback == 0/*NOT running within a callback function*/) {
-		Bits delaycyc = (CPU_CycleMax * io_delay_ns[szidx] * 3) / (1000000 * 4);
+		Bits delaycyc = (Bits)(((int64_t)CPU_CycleMax * io_delay_ns[szidx] * 3) / (1000000 * 4));
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
 	}
@@ -493,36 +602,39 @@ void log_io(Bitu width, bool write, Bitu port, Bitu val) {
 IO_SnoopHandler io_snoop_handler = NULL;
 
 void IO_WriteB(Bitu port,uint8_t val) {
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,1);
 	log_io(0, true, port, val);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,1)))) {
 		CPU_ForceV86FakeIO_Out(port,val,1);
 	}
 	else {
-		IO_USEC_write_delay(0);
+		IO_USEC_write_delay(0,port);
 		io_writehandlers[0][port](port,val,1);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,true);
 	}
 }
 
 void IO_WriteW(Bitu port,uint16_t val) {
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,2);
 	log_io(1, true, port, val);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,2)))) {
 		CPU_ForceV86FakeIO_Out(port,val,2);
 	}
 	else {
-		IO_USEC_write_delay(1);
+		IO_USEC_write_delay(1,port);
 		io_writehandlers[1][port](port,val,2);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,true);
 	}
 }
 
 void IO_WriteD(Bitu port,uint32_t val) {
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,4);
 	log_io(2, true, port, val);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,4)))) {
 		CPU_ForceV86FakeIO_Out(port,val,4);
 	}
 	else {
-		IO_USEC_write_delay(2);
+		IO_USEC_write_delay(2,port);
 		io_writehandlers[2][port](port,val,4);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,true);
 	}
@@ -530,11 +642,12 @@ void IO_WriteD(Bitu port,uint32_t val) {
 
 uint8_t IO_ReadB(Bitu port) {
 	uint8_t retval;
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,1);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,1)))) {
 		return (uint8_t)CPU_ForceV86FakeIO_In(port,1);
 	}
 	else {
-		IO_USEC_read_delay(0);
+		IO_USEC_read_delay(0,port);
 		retval = (uint8_t)io_readhandlers[0][port](port,1);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,false);
 	}
@@ -544,11 +657,12 @@ uint8_t IO_ReadB(Bitu port) {
 
 uint16_t IO_ReadW(Bitu port) {
 	uint16_t retval;
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,2);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,2)))) {
 		return (uint16_t)CPU_ForceV86FakeIO_In(port,2);
 	}
 	else {
-		IO_USEC_read_delay(1);
+		IO_USEC_read_delay(1,port);
 		retval = (uint16_t)io_readhandlers[1][port](port,2);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,false);
 	}
@@ -558,11 +672,12 @@ uint16_t IO_ReadW(Bitu port) {
 
 uint32_t IO_ReadD(Bitu port) {
 	uint32_t retval;
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,4);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,4)))) {
 		return (uint32_t)CPU_ForceV86FakeIO_In(port,4);
 	}
 	else {
-		IO_USEC_read_delay(2);
+		IO_USEC_read_delay(2,port);
 		retval = (uint32_t)io_readhandlers[2][port](port,4);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,false);
 	}
@@ -575,27 +690,27 @@ uint32_t IO_ReadD(Bitu port) {
  * exits to DOSBox-X). Like IO_ReadB() and so on, without CPU_IO_Exception(). */
 void IO_WriteB_Checked(Bitu port,uint8_t val) {
 	log_io(0, true, port, val);
-	IO_USEC_write_delay(0);
+	IO_USEC_write_delay(0,port);
 	io_writehandlers[0][port](port,val,1);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,true);
 }
 
 void IO_WriteW_Checked(Bitu port,uint16_t val) {
 	log_io(1, true, port, val);
-	IO_USEC_write_delay(1);
+	IO_USEC_write_delay(1,port);
 	io_writehandlers[1][port](port,val,2);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,true);
 }
 
 void IO_WriteD_Checked(Bitu port,uint32_t val) {
 	log_io(2, true, port, val);
-	IO_USEC_write_delay(2);
+	IO_USEC_write_delay(2,port);
 	io_writehandlers[2][port](port,val,4);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,true);
 }
 
 uint8_t IO_ReadB_Checked(Bitu port) {
-	IO_USEC_read_delay(0);
+	IO_USEC_read_delay(0,port);
 	const uint8_t retval = (uint8_t)io_readhandlers[0][port](port,1);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,false);
 	log_io(0, false, port, retval);
@@ -603,7 +718,7 @@ uint8_t IO_ReadB_Checked(Bitu port) {
 }
 
 uint16_t IO_ReadW_Checked(Bitu port) {
-	IO_USEC_read_delay(1);
+	IO_USEC_read_delay(1,port);
 	const uint16_t retval = (uint16_t)io_readhandlers[1][port](port,2);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,false);
 	log_io(1, false, port, retval);
@@ -611,7 +726,7 @@ uint16_t IO_ReadW_Checked(Bitu port) {
 }
 
 uint32_t IO_ReadD_Checked(Bitu port) {
-	IO_USEC_read_delay(2);
+	IO_USEC_read_delay(2,port);
 	const uint32_t retval = (uint32_t)io_readhandlers[2][port](port,4);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,false);
 	log_io(2, false, port, retval);
@@ -622,6 +737,7 @@ void IO_Reset(Section * /*sec*/) { // Reset or power on
 	Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
 
 	io_delay_ns[0] = section->Get_int("iodelay");
+	io_delay_auto[0] = io_delay_ns[0] < 0;
 	if (io_delay_ns[0] < 0) { // 8-bit transfers are said to have a transfer cycle with 4 wait states
 		// TODO: How can we emulate Intel 440FX chipsets that allow 8-bit PIO with 1 wait state, or zero wait state devices?
 		double t = (1000000000.0 * clockdom_ISA_BCLK.freq_div * 8.5) / clockdom_ISA_BCLK.freq;
@@ -629,6 +745,7 @@ void IO_Reset(Section * /*sec*/) { // Reset or power on
 	}
 
 	io_delay_ns[1] = section->Get_int("iodelay16");
+	io_delay_auto[1] = io_delay_ns[1] < 0;
 	if (io_delay_ns[1] < 0) { // 16-bit transfers are said to have a transfer cycle with 1 wait state
 		// TODO: How can we emulate ISA devices that support zero wait states?
 		double t = (1000000000.0 * clockdom_ISA_BCLK.freq_div * 5.5) / clockdom_ISA_BCLK.freq;
@@ -636,6 +753,7 @@ void IO_Reset(Section * /*sec*/) { // Reset or power on
 	}
 
 	io_delay_ns[2] = section->Get_int("iodelay32");
+	io_delay_auto[2] = io_delay_ns[2] < 0;
 	if (io_delay_ns[2] < 0) { // assume ISA bus details that turn 32-bit PIO into two 16-bit I/O transfers
 		// TODO: If the device is a PCI device, then 32-bit PIO should take the same amount of time as 8/16-bit PIO
 		double t = (1000000000.0 * clockdom_ISA_BCLK.freq_div * (5.5 + 5.5)) / clockdom_ISA_BCLK.freq;

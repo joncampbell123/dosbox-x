@@ -118,7 +118,7 @@ uint8_t Flags_ShiftByte(uint8_t val,unsigned int count,bool left) {
 	lf_var1b = val;
 	lf_var2b = (uint8_t)count;
 	lf_resb = (count < 8u) ? (uint8_t)(left ? ((unsigned int)val << count) : ((unsigned int)val >> count)) : 0u;
-	if ((count == 16u || count == 24u) && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) lf_var2b = 8u;
+	if ((count == 16u || count == 24u) && CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) lf_var2b = 8u;
 	lflags.type = left ? t_SHLb : t_SHRb;
 	FillFlags();
 	return lf_resb;
@@ -200,7 +200,7 @@ uint32_t Flags_RotateCarry(uint32_t val,unsigned int count,unsigned int bits,boo
 	const unsigned int n = count % (bits + 1u);
 	if (left) {
 		if (!n) {
-			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) SETFLAGBIT(OF,cf ^ ((val & msb) ? 1u : 0u));
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) { SETFLAGBIT(OF,cf ^ ((val & msb) ? 1u : 0u)); }
 			return val;
 		}
 		res = ((val << n) | (cf << (n - 1u)) | (val >> (bits + 1u - n))) & m;
@@ -209,7 +209,7 @@ uint32_t Flags_RotateCarry(uint32_t val,unsigned int count,unsigned int bits,boo
 	}
 	else {
 		if (!n) {
-			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) SETFLAGBIT(OF,(val ^ (val << 1u)) & msb);
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) { SETFLAGBIT(OF,(val ^ (val << 1u)) & msb); }
 			return val;
 		}
 		res = ((val >> n) | (cf << (bits - n)) | (val << (bits + 1u - n))) & m;
@@ -286,6 +286,16 @@ void Flags_Mul(uint32_t val,unsigned int bits,bool sign) {
 /* CF     Carry Flag -- Set on high-order bit carry or borrow; cleared
           otherwise.
 */
+/* The messages for an unknown lflags.type, out of line: a LOG object in the getters
+ * themselves gives them a stack frame with the stack protector check on every call. */
+static void GCC_ATTRIBUTE(noinline) GCC_ATTRIBUTE(cold) flags_log_unknown(const char *getter) {
+	LOG(LOG_CPU,LOG_ERROR)("%s Unknown %d",getter,(int)lflags.type);
+}
+
+static void GCC_ATTRIBUTE(noinline) GCC_ATTRIBUTE(cold) flags_log_unhandled(void) {
+	LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
+}
+
 uint32_t get_CF(void) {
 
 	switch (lflags.type) {
@@ -380,7 +390,7 @@ uint32_t get_CF(void) {
 	case t_DIV:
 		return false;	/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_CF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_CF");
 	}
 	return 0;
 }
@@ -461,9 +471,9 @@ uint32_t get_AF(void) {
 	case t_DSHLd:
 	case t_DSHRw:
 	case t_DSHRd:
-		return CPU_IsPentiumP5() ? FLAG_AF : 0;	/* undefined; the Pentium sets it */
+		return CPU_UndefFlagsP5() ? FLAG_AF : 0;	/* undefined; the Pentium sets it */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_AF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_AF");
 	}
 	return 0;
 }
@@ -532,7 +542,7 @@ uint32_t get_ZF(void) {
 	case t_MUL:
 		return false;		/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_ZF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_ZF");
 	}
 	return false;
 }
@@ -600,7 +610,7 @@ uint32_t get_SF(void) {
 	case t_MUL:
 		return false;	/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_SF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_SF");
 	}
 	return false;
 
@@ -650,32 +660,32 @@ uint32_t get_OF(void) {
 		return (lf_var1w == 0x8000);
 	case t_NEGd:
 		return (lf_var1d == 0x80000000);
-	case t_SHLb:
-		return (lf_resb ^ lf_var1b) & 0x80;
+	case t_SHLb:		/* MSB of the result XOR CF, as FillFlags (for any count) */
+		return ((lf_resb >> 7u) ^ get_CF()) & 1u;
 	case t_SHLw:
-		return (lf_resw ^ lf_var1w) & 0x8000;
+		return ((lf_resw >> 15u) ^ get_CF()) & 1u;
 	case t_DSHRw:		/* lf_var1d = op2:op1, lf_var1w is the original destination */
-		if (CPU_IsPentiumP5()) return (lf_resw ^ (lf_resw << 1u)) & 0x8000;
+		if (CPU_UndefFlagsP5()) return (lf_resw ^ (lf_resw << 1u)) & 0x8000;
 		return (lf_resw ^ lf_var1w) & 0x8000;
 	case t_DSHLw:		/* lf_var1d = op1:op2, the original destination is the high word */
-		if (CPU_IsPentiumP5()) return ((lf_resw >> 15u) ^ get_CF()) & 1u;
+		if (CPU_UndefFlagsP5()) return ((lf_resw >> 15u) ^ get_CF()) & 1u;
 		return (lf_resw ^ (lf_var1d >> 16u)) & 0x8000;
 	case t_SHLd:
-		return (lf_resd ^ lf_var1d) & 0x80000000;
+		return ((lf_resd >> 31u) ^ get_CF()) & 1u;
 	case t_DSHLd:
-		if (CPU_IsPentiumP5()) return ((lf_resd >> 31u) ^ get_CF()) & 1u;
+		if (CPU_UndefFlagsP5()) return ((lf_resd >> 31u) ^ get_CF()) & 1u;
 		return (lf_resd ^ lf_var1d) & 0x80000000;
 	case t_DSHRd:
-		if (CPU_IsPentiumP5()) return (lf_resd ^ (lf_resd << 1u)) & 0x80000000;
+		if (CPU_UndefFlagsP5()) return (lf_resd ^ (lf_resd << 1u)) & 0x80000000;
 		return (lf_resd ^ lf_var1d) & 0x80000000;
 	case t_SHRb:
-		if ((lf_var2b&0x1f)==1) return (lf_var1b > 0x80);
+		if ((lf_var2b&0x1f)==1) return (lf_var1b >= 0x80);
 		else return false;
 	case t_SHRw:
-		if ((lf_var2b&0x1f)==1) return (lf_var1w > 0x8000);
+		if ((lf_var2b&0x1f)==1) return (lf_var1w >= 0x8000);
 		else return false;
 	case t_SHRd:
-		if ((lf_var2b&0x1f)==1) return (lf_var1d > 0x80000000);
+		if ((lf_var2b&0x1f)==1) return (lf_var1d >= 0x80000000);
 		else return false;
 	case t_ORb:
 	case t_ORw:
@@ -696,13 +706,10 @@ uint32_t get_OF(void) {
 	case t_DIV:
 		return false;		/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_OF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_OF");
 	}
 	return false;
 }
-
-#define PARITY16(x)  (parity_lookup[((x)>>8)&0xff]^parity_lookup[(x)&0xff]^FLAG_PF)
-#define PARITY32(x)  (PARITY16((x)&0xffff)^PARITY16(((x)>>16)&0xffff)^FLAG_PF)
 
 uint16_t parity_lookup[256] = {
   FLAG_PF, 0, 0, FLAG_PF, 0, FLAG_PF, FLAG_PF, 0, 0, FLAG_PF, FLAG_PF, 0, FLAG_PF, 0, 0, FLAG_PF,
@@ -724,33 +731,9 @@ uint16_t parity_lookup[256] = {
   };
 
 uint32_t get_PF(void) {
-	switch (lflags.type) {
-	case t_UNKNOWN:
-		return GETFLAG(PF);
-	case t_XORd:
-	case t_ADDd:
-	case t_SUBd:
-	case t_ANDd:
-	case t_ADCd:
-	case t_SHRd:
-	case t_SHLd:
-	case t_SARd:
-	case t_ORd:
-		return	PARITY32(lf_resd);
-	case t_XORw:
-	case t_ADDw:
-	case t_SUBw:
-	case t_ANDw:
-	case t_ADCw:
-	case t_SHRw:
-	case t_SHLw:
-	case t_SARw:
-	case t_ORw:
-		return	PARITY16(lf_resw);
-	default:
-		return	(parity_lookup[lf_resb]);
-	}
-	return 0;
+	/* PF is the parity of the low 8 bits of the result for every size, as FillFlags */
+	if (lflags.type == t_UNKNOWN) return GETFLAG(PF);
+	return parity_lookup[lf_resb];
 }
 
 
@@ -1010,7 +993,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(CF,(lf_var1d >> (32 - lf_var2b)) & 1);
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
-		if (CPU_IsPentiumP5()) {	/* Pentium, any count: OF = MSB XOR CF, AF set */
+		if (CPU_UndefFlagsP5()) {	/* Pentium, any count: OF = MSB XOR CF, AF set */
 			SET_FLAG(OF,((lf_resw >> 15u) ^ GETFLAG(CF)) & 1u);
 			SET_FLAG(AF,true);
 		}
@@ -1021,7 +1004,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(CF,(lf_var1d >> (32 - lf_var2b)) & 1);
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
-		if (CPU_IsPentiumP5()) {
+		if (CPU_UndefFlagsP5()) {
 			SET_FLAG(OF,((lf_resd >> 31u) ^ GETFLAG(CF)) & 1u);
 			SET_FLAG(AF,true);
 		}
@@ -1063,7 +1046,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(CF,(lf_var1d >> (lf_var2b - 1)) & 1);
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
-		if (CPU_IsPentiumP5()) {	/* Pentium, any count: OF = top two result bits XORed, AF set */
+		if (CPU_UndefFlagsP5()) {	/* Pentium, any count: OF = top two result bits XORed, AF set */
 			SET_FLAG(OF,(lf_resw ^ (lf_resw << 1u)) & 0x8000);
 			SET_FLAG(AF,true);
 		}
@@ -1074,7 +1057,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(CF,(lf_var1d >> (lf_var2b - 1)) & 1);
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
-		if (CPU_IsPentiumP5()) {
+		if (CPU_UndefFlagsP5()) {
 			SET_FLAG(OF,(lf_resd ^ (lf_resd << 1u)) & 0x80000000);
 			SET_FLAG(AF,true);
 		}
@@ -1183,7 +1166,7 @@ Bitu FillFlags(void) {
 		break;
 
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
+		flags_log_unhandled();
 		return 0;
 	}
 	lflags.type=t_UNKNOWN;
@@ -1363,14 +1346,14 @@ void FillFlagsNoCFOF(void) {
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
 		DOFLAG_PF;
-		if (CPU_IsPentiumP5()) SET_FLAG(AF,true);
+		if (CPU_UndefFlagsP5()) { SET_FLAG(AF,true); }
 		break;
 	case t_DSHLd:
 	case t_DSHRd:
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
 		DOFLAG_PF;
-		if (CPU_IsPentiumP5()) SET_FLAG(AF,true);
+		if (CPU_UndefFlagsP5()) { SET_FLAG(AF,true); }
 		break;
 
 
@@ -1478,7 +1461,7 @@ void FillFlagsNoCFOF(void) {
 		break;
 
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
+		flags_log_unhandled();
 		break;
 	}
 	lflags.type=t_UNKNOWN;

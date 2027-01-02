@@ -132,6 +132,8 @@ template <const unsigned int dma_mode> static void DMA_BlockWrite4KB(PhysPt spag
     PhysPt xfer;
 
     DMA_BlockReadCommonSetup<dma_mode>(/*&*/xfer,/*&*/o_size,spage,offset,size,dma16,DMA16_ADDRMASK);
+    const PhysPt o_xfer = xfer;
+    const unsigned int total = o_size;
     if (!dma16) { // 8-bit
         for ( ; o_size ; o_size--, (dma_mode == DMA_DECREMENT ? (xfer--) : (xfer++)) ) phys_writeb(xfer,*read++);
     }
@@ -140,6 +142,9 @@ template <const unsigned int dma_mode> static void DMA_BlockWrite4KB(PhysPt spag
         assert((xfer   & 1u) == 0);
         for ( ; o_size ; o_size -= 2, (dma_mode == DMA_DECREMENT ? (xfer -= 2) : (xfer += 2)), read += 2 ) phys_writew(xfer,host_readw(read));
     }
+
+    /* code may have been loaded here */
+    if (total != 0) MEM_CodeWritten((dma_mode == DMA_DECREMENT) ? (o_xfer + (PhysPt)((1u << dma16) - total)) : o_xfer,total);
 }
 
 DmaChannel * GetDMAChannel(uint8_t chan) {
@@ -828,6 +833,9 @@ uint8_t POD_State_Find_DMA_Callback( Bitu addr )
 
 Bitu POD_State_Index_DMA_Callback( uint8_t index )
 {
+	/* ffh: the callback of a device that is not in the table. It registers the callback again when its own state is loaded. */
+	if( index >= sizeof(dma_state_callback_table) / sizeof(void *) ) return 0;
+
 	return (Bitu) dma_state_callback_table[index];
 }
 
@@ -957,6 +965,15 @@ namespace
 
 			// - pure data
 			WRITE_POD( &ems_board_mapping, ems_board_mapping );
+
+			// - the rest of the mode of the channels, last because older states do not have it
+			for( int lcv=0; lcv<8; lcv++ ) {
+				DmaChannel *chan = DmaControllers[lcv/4] ? DmaControllers[lcv/4]->GetChannel(lcv&3) : NULL;
+				uint8_t mode[2] = { 0, 0 };
+
+				if( chan ) { mode[0] = chan->transfer_mode; mode[1] = chan->page_bank_increment_wraparound; }
+				WRITE_POD( &mode, mode );
+			}
 		}
 
 		void setBytes(std::istream& stream) override
@@ -978,6 +995,19 @@ namespace
 
 			// - pure data
 			READ_POD( &ems_board_mapping, ems_board_mapping );
+
+			// - transfer mode (without it a channel does not transfer until the guest programs it again) and PC-98 bank mode
+			for( int lcv=0; lcv<8; lcv++ ) {
+				DmaChannel *chan = DmaControllers[lcv/4] ? DmaControllers[lcv/4]->GetChannel(lcv&3) : NULL;
+				uint8_t mode[2] = { 0, 0 };
+
+				READ_POD( &mode, mode );
+				if( !stream ) { // an older state
+					stream.clear();
+					break;
+				}
+				if( chan ) { chan->transfer_mode = mode[0]; chan->page_bank_increment_wraparound = mode[1]; }
+			}
 		}
 	} dummy;
 }

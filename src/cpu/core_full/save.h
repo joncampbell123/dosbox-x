@@ -28,24 +28,28 @@ switch (inst.code.save) {
 	case S_Gb:
 		reg_8(inst.rm_index)=inst_op1_b;
 		break;	
+	/* XADD, XCHG: the destination last, for XADD with the same register twice. Memory first, it can fault */
 	case S_EbGb:
 		if (inst.rm<0xc0) SaveMb(inst.rm_eaa,inst_op1_b);
-		else reg_8(inst.rm_eai)=inst_op1_b;
 		reg_8(inst.rm_index)=inst_op2_b;
-		break;	
+		if (inst.rm>=0xc0) reg_8(inst.rm_eai)=inst_op1_b;
+		break;
 /* Word */
 	case S_Ew:
 		if (inst.rm<0xc0) SaveMw(inst.rm_eaa,inst_op1_w);
 		else reg_16(inst.rm_eai)=inst_op1_w;
 		break;	
+	case S_C_Gw:	/* CMOVcc: the operand has been read, whatever the condition is */
+		if (inst.cond) reg_16(inst.rm_index)=inst_op1_w;
+		break;
 	case S_Gw:
 		reg_16(inst.rm_index)=inst_op1_w;
 		break;	
 	case S_EwGw:
 		if (inst.rm<0xc0) SaveMw(inst.rm_eaa,inst_op1_w);
-		else reg_16(inst.rm_eai)=inst_op1_w;
 		reg_16(inst.rm_index)=inst_op2_w;
-		break;	
+		if (inst.rm>=0xc0) reg_16(inst.rm_eai)=inst_op1_w;
+		break;
 /* Dword */
 	case S_Ed:
 		if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);
@@ -55,14 +59,17 @@ switch (inst.code.save) {
 		if (inst.rm<0xc0) SaveMw(inst.rm_eaa,inst_op1_w);
 		else reg_32(inst.rm_eai)=inst_op1_d;
 		break;
+	case S_C_Gd:
+		if (inst.cond) reg_32(inst.rm_index)=inst_op1_d;
+		break;
 	case S_Gd:
 		reg_32(inst.rm_index)=inst_op1_d;
 		break;	
 	case S_EdGd:
 		if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);
-		else reg_32(inst.rm_eai)=inst_op1_d;
 		reg_32(inst.rm_index)=inst_op2_d;
-		break;	
+		if (inst.rm>=0xc0) reg_32(inst.rm_eai)=inst_op1_d;
+		break;
 
 	case S_REGb:
 		reg_8(inst.code.extra)=inst_op1_b;

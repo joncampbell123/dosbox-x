@@ -86,6 +86,8 @@ const char *Win_NameThatVXD(uint16_t devid) {
 	return NULL;
 }
 
+void ASPI_WindowsStart(bool enhanced);	/* aspi.cpp */
+
 void DOS_AddMultiplexHandler(MultiplexHandler * handler) {
 	Multiplex.push_front(handler);
 }
@@ -552,6 +554,8 @@ static bool DOS_MultiplexFunctions(void) {
 				LOG_MSG("DEBUG: Providing Windows our VCPI vm86 control entry point 0x%lx",(unsigned long)p);
 			}
 		}
+		/* the ASPI manager has a virtual device driver for Windows in enhanced mode */
+		ASPI_WindowsStart((reg_dx & 0x0001) == 0);
 #endif
 
 		return false; /* pass it on to other INT 2F handlers */

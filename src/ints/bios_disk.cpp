@@ -16,11 +16,14 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1085,6 +1088,8 @@ bool saveDiskImage(imageDisk *image, const char *name) {
     return image && image->ffdd && image->ffdd->SaveImage(name);
 }
 
+/* type: that of the drive (INT 13h AH=08h, CMOS). All 3.5" drives are 1.44 MB drives (4), also with a 640 or 720 KB disk
+ * in it: Windows takes the type when it starts, and Windows XP cannot read 720 KB disks in a drive of type 3. */
 diskGeo DiskGeometryList[] = {
     /* KB   S  H  C type SS  root clus ID  fatsz */
     { 160,  8, 1, 40, 0, 512,  64, 1, 0xFE, 1},      // IBM PC double density 5.25" single-sided 160KB
@@ -1093,8 +1098,8 @@ diskGeo DiskGeometryList[] = {
     { 320,  8, 2, 40, 1, 512, 112, 2, 0xFF, 1},      // IBM PC double density 5.25" double-sided 320KB
     { 360,  9, 2, 40, 1, 512, 112, 2, 0xFD, 2},      // IBM PC double density 5.25" double-sided 360KB
     { 400, 10, 2, 40, 1, 512, 112, 2, 0xFD, 2},      // DEC Rainbow double density 5.25" double-sided 400KB (I think...)
-    { 640,  8, 2, 80, 3, 512, 112, 2, 0xFB, 2},      // IBM PC double density 3.5" double-sided 640KB
-    { 720,  9, 2, 80, 3, 512, 112, 2, 0xF9, 3},      // IBM PC double density 3.5" double-sided 720KB
+    { 640,  8, 2, 80, 4, 512, 112, 2, 0xFB, 2},      // IBM PC double density 3.5" double-sided 640KB
+    { 720,  9, 2, 80, 4, 512, 112, 2, 0xF9, 3},      // IBM PC double density 3.5" double-sided 720KB
     {1200, 15, 2, 80, 2, 512, 224, 1, 0xF9, 7},      // IBM PC double density 5.25" double-sided 1.2MB
     {1440, 18, 2, 80, 4, 512, 224, 1, 0xF0, 9},      // IBM PC high density 3.5" double-sided 1.44MB
     {1680, 21, 2, 80, 4, 512,  16, 4, 0xF0, 3},      // IBM PC high density 3.5" double-sided 1.68MB (DMF)
@@ -1115,12 +1120,55 @@ DOS_DTA *imgDTA;
 static bool swapping_requested;
 
 void CMOS_SetRegister(Bitu regNr, uint8_t val); //For setting equipment word
+bool IDE_GetPhysGeometry(unsigned char disk,uint32_t &heads,uint32_t &cyl,uint32_t &sect,uint32_t &size, uint64_t &LBA);
 
 /* 2 floppies and 2 harddrives, max */
 bool imageDiskChange[MAX_DISK_IMAGES]={false};
 imageDisk *imageDiskList[MAX_DISK_IMAGES]={NULL};
-imageDisk *diskSwap[MAX_SWAPPABLE_DISKS]={NULL};
-int32_t swapPosition;
+
+/* one list of images for each floppy drive */
+struct DiskSwapList {
+    std::vector<imageDisk*> disks;
+    unsigned int position = 0;
+};
+static DiskSwapList diskSwap[2];
+
+void DOS_EnableDriveMenu(char drv);
+
+unsigned int DiskSwap_Count(int drive) {
+    return (drive >= 0 && drive < 2) ? (unsigned int)diskSwap[drive].disks.size() : 0u;
+}
+
+unsigned int DiskSwap_Position(int drive) {
+    return (drive >= 0 && drive < 2) ? diskSwap[drive].position : 0u;
+}
+
+imageDisk *DiskSwap_Get(int drive,unsigned int position) {
+    return position < DiskSwap_Count(drive) ? diskSwap[drive].disks[position] : NULL;
+}
+
+void DiskSwap_Clear(int drive) {
+    if (DiskSwap_Count(drive) == 0) return;
+    for (auto *image : diskSwap[drive].disks) image->Release();
+    diskSwap[drive].disks.clear();
+    diskSwap[drive].position = 0;
+    DOS_EnableDriveMenu((char)('A'+drive));
+}
+
+bool DiskSwap_Add(int drive,imageDisk *image) {
+    if (drive < 0 || drive >= 2 || image == NULL || DiskSwap_Count(drive) >= MAX_SWAPPABLE_DISKS) return false;
+    image->Addref();
+    diskSwap[drive].disks.push_back(image);
+    if (DiskSwap_Count(drive) == 2) DOS_EnableDriveMenu((char)('A'+drive));
+    return true;
+}
+
+void DiskSwap_ReplaceCurrent(int drive,imageDisk *image) {
+    if (image == NULL || DiskSwap_Position(drive) >= DiskSwap_Count(drive)) return;
+    image->Addref();
+    diskSwap[drive].disks[diskSwap[drive].position]->Release();
+    diskSwap[drive].disks[diskSwap[drive].position] = image;
+}
 
 imageDisk *GetINT13FloppyDrive(unsigned char drv) {
     if (drv >= 2)
@@ -1144,12 +1192,7 @@ void FreeBIOSDiskList() {
         }
     }
 
-    for (int j=0;j < MAX_SWAPPABLE_DISKS;j++) {
-        if (diskSwap[j] != NULL) {
-            diskSwap[j]->Release();
-            diskSwap[j] = NULL;
-        }
-    }
+    for (int j=0;j < 2;j++) DiskSwap_Clear(j);
 }
 
 //update BIOS disk parameter tables for first two hard drives
@@ -1161,7 +1204,10 @@ void FreeBIOSDiskList() {
  * DOS shell keeps the old value of 2 in case DOS programs look at it, while a guest OS that is
  * booted gets the exact count, which can be zero. */
 void BIOS_UpdateHardDiskCount(bool exact) {
+    bool SaveState_IsLoading(void);
+
     if (IS_PC98_ARCH) return;
+    if (SaveState_IsLoading()) return; /* a disk image mounted again by the load: the count is in the saved memory */
 
     unsigned int count = 0;
     for (unsigned int i = 2; i < MAX_DISK_IMAGES; i++) {
@@ -1172,25 +1218,40 @@ void BIOS_UpdateHardDiskCount(bool exact) {
     mem_writeb(BIOS_HARDDISK_COUNT,(uint8_t)count);
 }
 
+/* Fixed disk parameter tables of the first two hard disks (INT 41h, INT 46h). A disk with more than 16 heads in the BIOS
+ * geometry has another geometry on the IDE bus. Then this is the "translated" table of the Enhanced Disk Drive
+ * specification: signature A0h, the BIOS geometry in the usual fields, and the one of IDENTIFY DEVICE. Windows NT 3.1's
+ * ATDISK.SYS programs the drive with it. */
 void updateDPT(void) {
-    uint32_t tmpheads, tmpcyl, tmpsect, tmpsize;
     PhysPt dpphysaddr[2] = { CALLBACK_PhysPointer(diskparm0), CALLBACK_PhysPointer(diskparm1) };
     for (int i = 0; i < 2; i++) {
-        tmpheads = 0; tmpcyl = 0; tmpsect = 0; tmpsize = 0;
+        uint32_t tmpheads = 0, tmpcyl = 0, tmpsect = 0, tmpsize = 0;
+        uint32_t ideheads = 0, idecyl = 0, idesect = 0, idesize = 0;
+        uint64_t idelba = 0;
+        bool translated = false;
         if (imageDiskList[i + 2] != NULL) {
             imageDiskList[i + 2]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
+            translated = tmpheads > 16 && IDE_GetPhysGeometry((unsigned char)(i + 2), ideheads, idecyl, idesect, idesize, idelba);
         }
-        phys_writew(dpphysaddr[i], (uint16_t)tmpcyl);
-        phys_writeb(dpphysaddr[i] + 0x2, (uint8_t)tmpheads);
-        phys_writew(dpphysaddr[i] + 0x3, 0);
-        phys_writew(dpphysaddr[i] + 0x5, tmpcyl == 0 ? 0 : (uint16_t)-1);
-        phys_writeb(dpphysaddr[i] + 0x7, 0);
-        phys_writeb(dpphysaddr[i] + 0x8, tmpcyl == 0 ? 0 : (0xc0 | ((tmpheads > 8) << 3)));
-        phys_writeb(dpphysaddr[i] + 0x9, 0);
-        phys_writeb(dpphysaddr[i] + 0xa, 0);
-        phys_writeb(dpphysaddr[i] + 0xb, 0);
-        phys_writew(dpphysaddr[i] + 0xc, (uint16_t)tmpcyl);
-        phys_writeb(dpphysaddr[i] + 0xe, (uint8_t)tmpsect);
+
+        uint8_t dpt[16] = {};
+        const uint32_t cyl = translated ? std::min(tmpcyl, (uint32_t)1024) : tmpcyl;
+        host_writew(dpt + 0x0, (uint16_t)cyl);
+        dpt[0x2] = (uint8_t)tmpheads;
+        host_writew(dpt + 0x5, tmpcyl == 0 ? 0 : (uint16_t)-1);
+        dpt[0x8] = tmpcyl == 0 ? 0 : (0xc0 | ((tmpheads > 8) << 3));
+        host_writew(dpt + 0xc, (uint16_t)cyl);
+        dpt[0xe] = (uint8_t)tmpsect;
+        if (translated) {
+            dpt[0x3] = 0xa0;
+            dpt[0x4] = (uint8_t)idesect;
+            host_writew(dpt + 0x9, (uint16_t)std::min(idecyl, (uint32_t)16383)); /* as in IDENTIFY DEVICE */
+            dpt[0xb] = (uint8_t)ideheads;
+            uint8_t sum = 0;
+            for (unsigned int j = 0; j < 15; j++) sum = (uint8_t)(sum + dpt[j]);
+            dpt[0xf] = (uint8_t)(0x100u - sum); /* all 16 bytes add up to 0 */
+        }
+        for (unsigned int j = 0; j < 16; j++) phys_writeb(dpphysaddr[i] + j, dpt[j]);
     }
 
     BIOS_UpdateHardDiskCount(false);
@@ -1206,6 +1267,10 @@ void updateFloppyDPT(void) {
             if (imageDiskList[fi]) {
                 uint32_t tmpheads, tmpcyl, tmpsect, tmpsize;
                 imageDiskList[fi]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
+
+                /* The table describes the drive, not the disk in it. Windows 2000/XP takes the sectors per track
+                 * of a 1.44 MB disk from here (INT 13h AH=08h) when it starts, also with a 720 KB disk in the drive. */
+                if (imageDiskList[fi]->GetBiosType() == 4 && tmpsize == 512 && tmpsect < 18) tmpsect = 18;
 
                 /* taken from a QEMU VM */
                 phys_writeb(tp+0,0xAF);
@@ -1263,7 +1328,7 @@ void updateFloppyDPT(void) {
                 phys_writeb(tp+7,0x6C);/*Gap length for format operation*/
                 phys_writeb(tp+8,0xF6);/*Fill char for format operation*/
                 phys_writeb(tp+9,0x0F);/*Head settle time in millseconds*/
-                phys_writeb(tp+10,0x88);/*Motor on startup time in 1/8 second units*/
+                phys_writeb(tp+10,0x08);/*Motor on startup time in 1/8 second units*/
             }
             else {
                 for (unsigned int i=0;i < 11;i++)
@@ -1287,60 +1352,34 @@ void incrementFDD(void) {
     CMOS_SetRegister(0x14, (uint8_t)(equipment&0xff));
 }
 
-int swapInDisksSpecificDrive = -1;
-// -1 = swap across A: and B: (DOSBox / DOSBox-X default behavior)
-//  0 = swap across A: only
-//  1 = swap across B: only
-
 void FDC_DiskSwapped(unsigned char drv);
 
-void swapInDisks(int drive) {
-    bool allNull = true;
-    int32_t diskcount = 0;
-    Bits diskswapcount = 2;
-    Bits diskswapdrive = 0;
-    int32_t swapPos = swapPosition;
-    int32_t i;
+/* puts the disk at the current position of the list into the drive */
+void swapInDisk(int drive) {
+    imageDisk *image = DiskSwap_Get(drive,DiskSwap_Position(drive));
 
-    /* Check to make sure that  there is at least one setup image */
-    for(i=0;i<MAX_SWAPPABLE_DISKS;i++) {
-        if(diskSwap[i]!=NULL) {
-            allNull = false;
-            break;
-        }
-    }
+    if (image == NULL) return; /* no list for this drive */
 
-    /* No disks setup... fail */
-    if (allNull) return;
+    LOG_MSG("Loaded drive %d disk %u of %u from the disk list - \"%s\"", drive, DiskSwap_Position(drive) + 1u, DiskSwap_Count(drive), image->diskname.c_str());
 
-    /* if a specific drive is to be swapped, then adjust to focus on it */
-    if (swapInDisksSpecificDrive >= 0 && swapInDisksSpecificDrive <= 1 && (drive == -1 || drive == swapInDisksSpecificDrive)) {
-        diskswapdrive = swapInDisksSpecificDrive;
-        diskswapcount = 1;
-    } else if (swapInDisksSpecificDrive != -1 || drive != -1) /* Swap A: and B: drives */
-        return;
+    image->Addref();
+    if (imageDiskList[drive] != NULL) imageDiskList[drive]->Release();
+    imageDiskList[drive] = image;
 
-    /* If only one disk is loaded, this loop will load the same disk in dive A and drive B */
-    while(diskcount < diskswapcount) {
-        if(diskSwap[swapPos] != NULL) {
-            LOG_MSG("Loaded drive %d disk %d from swaplist position %d - \"%s\"", (int)diskswapdrive, (int)diskcount, (int)swapPos, diskSwap[swapPos]->diskname.c_str());
+    imageDiskChange[drive] = true;
+    FDC_DiskSwapped((unsigned char)drive);
+}
 
-            if (imageDiskList[diskswapdrive] != NULL)
-                imageDiskList[diskswapdrive]->Release();
+/* next or previous disk of the list of one drive, or the disk at a position (from 1) */
+static void stepDiskSwap(int drive, bool rev, unsigned int position=0) {
+    const unsigned int count = DiskSwap_Count(drive);
 
-            imageDiskList[diskswapdrive] = diskSwap[swapPos];
-            imageDiskList[diskswapdrive]->Addref();
-
-            imageDiskChange[diskswapdrive] = true;
-            FDC_DiskSwapped((unsigned char)diskswapdrive);
-
-            diskcount++;
-            diskswapdrive++;
-        }
-
-        swapPos++;
-        if(swapPos>=MAX_SWAPPABLE_DISKS) swapPos=0;
-    }
+    if (count == 0) return;
+    unsigned int &pos = diskSwap[drive].position;
+    if (position > 0) pos = position <= count ? position - 1u : 0u;
+    else if (rev) pos = pos > 0 ? pos - 1u : count - 1u;
+    else pos = (pos + 1u) % count;
+    swapInDisk(drive);
 }
 
 bool getSwapRequest(void) {
@@ -1350,15 +1389,9 @@ bool getSwapRequest(void) {
 }
 
 void swapInDrive(int drive, unsigned int position=0) {
-#if 0  /* FIX_ME: Disabled to swap CD by IMGSWAP command (Issue #4932). Revert this if any regression occurs */
-    //if (drive>1||swapInDisksSpecificDrive!=drive) return;
-#endif
-    if (position<1) swapPosition++;
-    else swapPosition=position-1;
-    if(diskSwap[swapPosition] == NULL) swapPosition = 0;
-    swapInDisks(drive);
+    stepDiskSwap(drive, false, position);
     swapping_requested = true;
-    DriveManager::CycleDisks(drive, true, position);
+    DriveManager::CycleDisks(drive, true, false, position);
     /* Hack/feature: rescan all disks as well */
     LOG_MSG("Diskcaching reset for drive %c.", drive+'A');
     if (Drives[drive] != NULL) {
@@ -1386,11 +1419,16 @@ void swapInNextDisk(bool pressed) {
             Drives[i]->MediaChange();
         }
     }
-    if (swapInDisksSpecificDrive>1) return;
-    swapPosition++;
-    if(diskSwap[swapPosition] == NULL) swapPosition = 0;
-    swapInDisks(-1);
+    for (int i=0;i < 2;i++) stepDiskSwap(i, false);
     swapping_requested = true;
+}
+
+void swapInNextDiskA(bool pressed) {
+    if (pressed) swapInDrive(0);
+}
+
+void swapInNextDiskB(bool pressed) {
+    if (pressed) swapInDrive(1);
 }
 
 void swapInPrevDisk(bool pressed) {
@@ -1406,17 +1444,7 @@ void swapInPrevDisk(bool pressed) {
             Drives[i]->MediaChange();
         }
     }
-    if(swapInDisksSpecificDrive > 1)
-        return;
-
-    swapPosition--;
-    if(swapPosition < 0) {
-        swapPosition = MAX_SWAPPABLE_DISKS - 1;
-        while(diskSwap[swapPosition] == NULL)
-            swapPosition--;
-    }
-
-    swapInDisks(-1);
+    for (int i=0;i < 2;i++) stepDiskSwap(i, true);
     swapping_requested = true;
 }
 
@@ -1550,7 +1578,17 @@ Int13Status imageDisk::Write_Sector(uint32_t head,uint32_t cylinder,uint32_t sec
 }
 
 
+uint64_t imageDisk::NewInstance(void) {
+	static uint64_t next = 0;
+	if (next == 0) {
+		std::random_device rd;
+		next = (((uint64_t)rd() << 32u) ^ rd() ^ ((uint64_t)time(NULL) << 20u)) | 1u;
+	}
+	return next++;
+}
+
 Int13Status imageDisk::Write_AbsoluteSector(uint32_t sectnum, const void *data) {
+	write_count++;
 	if (ffdd) return ffdd->WriteSector(sectnum, data);
 
     uint64_t bytenum;
@@ -2012,7 +2050,6 @@ void BIOS_SetupDisks(void) {
     CALLBACK_SetDescription(diskparm0,"BIOS Disk 0 parameter table");
     diskparm1 = CALLBACK_Allocate();
     CALLBACK_SetDescription(diskparm1,"BIOS Disk 1 parameter table");
-    swapPosition = 0;
 
     RealSetVec(0x41,CALLBACK_RealPointer(diskparm0));
     RealSetVec(0x46,CALLBACK_RealPointer(diskparm1));
