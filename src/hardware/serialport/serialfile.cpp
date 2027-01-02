@@ -178,6 +178,7 @@ void CSerialFile::transmitByte(uint8_t val, bool first) {
     }
     if (fp != NULL)
         fwrite(&val,1,1,fp);
+        if (val == '\n') fflush(fp); /* a line at a time: the file can be followed while the guest runs */
 }
 
 /*****************************************************************************/
