@@ -9,6 +9,7 @@
 #include	"fmboard.h"
 #include	"s98.h"
 
+void (*board86_reg_write)(UINT addr, REG8 data);
 
 static void IOOUTCALL opna_o188(UINT port, REG8 dat) {
 
@@ -27,6 +28,12 @@ static void IOOUTCALL opna_o18a(UINT port, REG8 dat) {
 		return;
 	}
 	S98_put(NORMAL2608, addr, dat);
+    if (board86_reg_write) {
+        const int rhythm_reg = addr >= 0x10 && addr < 0x20;
+        const int upper_key = addr == 0x28 && (dat & 4);
+        if (opn.extend || (!rhythm_reg && !upper_key))
+            board86_reg_write(addr, dat);
+    }
 	if (addr < 0x10) {
 		if (addr != 0x0e) {
 			psggen_setreg(&psg1, addr, dat);
@@ -87,6 +94,8 @@ static void IOOUTCALL opna_o18e(UINT port, REG8 dat) {
 	S98_put(EXTEND2608, addr, dat);
 	opn.reg[addr + 0x100] = dat;
 	if (addr >= 0x30) {
+        if (board86_reg_write)
+            board86_reg_write(addr + 0x100, dat);
 		opngen_setreg(3, addr, dat);
 	}
 	else {
@@ -147,6 +156,16 @@ static REG8 IOINPCALL opna_i18e(UINT port) {
 
 static void extendchannel(REG8 enable) {
 
+    if (board86_reg_write && opn.extend != enable) {
+        if (!enable)
+            board86_reg_write(0x10, 0xbf);
+        // Key codes 4-6 map to indices 3-5. The emulator retains each slot mask.
+        for (UINT ch = 4; ch <= 6; ++ch) {
+            const REG8 mask = enable ? (opngen.keyreg[ch - 1] & 0xf0) : 0;
+            if (!enable || mask)
+                board86_reg_write(0x28, mask | ch);
+        }
+    }
 	opn.extend = enable;
 	if (enable) {
 		opn.channels = 6;
@@ -213,6 +232,8 @@ static void IOOUTCALL opnac_o18e(UINT port, REG8 dat) {
 	S98_put(EXTEND2608, addr, dat);
 	opn.reg[addr + 0x100] = dat;
 	if (addr >= 0x30) {
+        if (board86_reg_write)
+            board86_reg_write(addr + 0x100, dat);
 		opngen_setreg(3, addr, dat);
 	}
 	else {

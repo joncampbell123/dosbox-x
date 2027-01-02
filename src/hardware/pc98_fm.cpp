@@ -39,6 +39,12 @@ using namespace std;
 
 #include "np2glue.h"
 
+#if defined(WIN32) && !defined(HX_DOS)
+#include "board86.h"
+#include "pc98_c86ctl.h"
+static C86Ctl c86ctl;
+#endif
+
 MixerChannel *pc98_mixer = NULL;
 
 NP2CFG pccore;
@@ -344,6 +350,10 @@ void PC98_FM_OPN_Write(unsigned int reg,unsigned char v) {
 }
 
 void PC98_FM_Destroy(Section *sec) {
+#if defined(WIN32) && !defined(HX_DOS)
+    board86_reg_write = nullptr;
+    c86ctl.close();
+#endif
     (void)sec;//UNUSED
     if (pc98fm_init) {
         rhythm_deinitialize();
@@ -547,6 +557,19 @@ void PC98_FM_OnEnterPC98(Section *sec) {
         pccore.vol_pcm = 128;
         pccore.vol_rhythm = 128;
 
+#if defined(WIN32) && !defined(HX_DOS)
+        if (pc98_section->Get_bool("pc-98 c86ctl") &&
+            (board == "auto" || board == "board86" || board == "board86c")) {
+            if (c86ctl.open()) {
+                board86_reg_write = [](UINT addr, REG8 data) { c86ctl.write(addr, static_cast<uint8_t>(data)); };
+                pccore.vol_fm = pccore.vol_ssg = pccore.vol_rhythm = 0;
+                LOG_MSG("C86CTL: online");
+            } else {
+                LOG_MSG("C86CTL: unavailable, using emulated sound");
+            }
+        }
+#endif
+
         //	fddmtrsnd_initialize(rate);
         //	beep_initialize(rate);
         //	beep_setvol(3);
@@ -638,6 +661,10 @@ void PC98_FM_OnEnterPC98(Section *sec) {
     }
 
     if (was_pc98fm_init) {
+#if defined(WIN32) && !defined(HX_DOS)
+        if (board86_reg_write)
+            c86ctl.reset();
+#endif
         fmboard_on_reset();
         fmboard_bind(); // FIXME: Re-binds I/O ports as well
     }
