@@ -4944,6 +4944,21 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
   to the first part), also report the current block if the first part is `cache.block.running`.
 - Test: `src/tools/cputest/smccross.asm` of main-ai prints FFEFFFEFFFEF, not 1234FFEFFFEF.
 
+**Restart of the guest with EMM386 loaded: endless resets** (55a0a6a1f, `CPU_OnReset()` in
+`src/cpu/cpu.cpp`, issue #6589).
+- Why: EMM386 runs DOS in virtual 8086 mode, with privilege level 3. A reset (Host+R, Host+B)
+  switches back to real mode, but the privilege level stays 3, and DS, ES, FS, GS and SS keep their
+  limits and the expand-down flag. Only CS is set. The next boot ends in a triple fault, which
+  resets the CPU again, and so on.
+- How: in `CPU_OnReset()` give the other five segment registers the limit FFFFh and no expand-down,
+  as for CS, and set the privilege level to 0 with `CPU_SetCPL()`. Do it after the return to real
+  mode, when paging is off.
+- Test: boot a hard disk image of MS-DOS 7.1 with HIMEM.SYS and EMM386.EXE, and press Host+R or
+  Host+B at the prompt. DOS has to start again. Without the fix the screen stays black, and the log
+  repeats "Rebooting the system".
+- Seen on `master` at `335d20432` with `core=normal` and `core=simple`. This fix was tried there
+  with `core=normal`.
+
 ### 3. Video
 
 **MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
@@ -5008,6 +5023,36 @@ larger cache old translations live longer, and Windows 98 then ended DOSBox-X at
 - Why: the entry with mode FFFFh is missing. The search for a mode that the machine does not have
   goes on in the memory after the list.
 - How: add the end entry, as in the other lists.
+
+**macOS, SDL1: a part of the picture is cut off in a maximized window** (96ea1b9b8,
+`vs/sdl/src/video/quartz`, `src/output/output_opengl.cpp`, `src/output/output_tools.h`,
+`src/gui/menu_macos.mm`).
+- Why: macOS limits the height of a window to the screen. SDL does not look at the size the window
+  really got: in `QZ_SetVideoWindowed()` the view for a 2D surface gets the size of the surface. If
+  that is larger than the window, its upper part is not visible. This happens with `output=surface`
+  and a large video mode or scaler, more often with "fit to aspect ratio", which makes the picture
+  higher. The width is not limited at all, so a window can go past the side of the screen.
+  `openglpp` never draws smaller than 1:1 and is cut off as well.
+- How, in SDL:
+  - Before the size of the window is set for a 2D surface, limit it to the visible part of the
+    screen, with the proportions of the surface. Do not make a window smaller than it already is, so
+    that a maximized window stays maximized.
+  - Afterwards give the view the size of the window's contents.
+  - Draw the surface as large as it fits in the view, in the middle, with its proportions, and black
+    bars beside it. Fullscreen modes stay as they are.
+  - Use the same rectangle in `QZ_PrivateCocoaToSDL()` and `QZ_PrivateSDLToCocoa()`, or the mouse is
+    at the wrong place. It also replaces the high DPI factor there, for 2D surfaces.
+  - A window as high or as wide as the screen has room for has to be moved onto the screen, because
+    the upper left corner is kept when the size changes.
+- How, in DOSBox-X: for the OpenGL outputs limit the size of the window to the screen, with its
+  proportions, if the user has not chosen one. `openglpp`: if 1:1 is larger than the screen, scale
+  the picture as the other OpenGL outputs do.
+- Test, on a screen with 1280x800 points: maximize the window and set the VESA mode 105h (1024x768)
+  with `aspect=true`, for `surface` and `openglpp`. All four edges of the picture have to be
+  visible. The same without maximizing. Check the mouse position in the corners, with and without
+  high DPI.
+- Seen on `master` at `335d20432` on an Intel MacBook, and the fix was tried there. SDL2 builds were
+  not looked at.
 
 ### 4. Timer, keyboard, clock and ports
 
@@ -5742,6 +5787,39 @@ READ(12) in `src/hardware/ide.cpp`).
 - Not needed any more when MSYS2 has corrected the checksum or has a newer libslirp.
 - Test: "Install libslirp" has to pass in both workflows, and the job "Build_Windows_Installer"
   has to run.
+
+**Ctrl-C handlers that do not return: 4DOS cannot be left** (f7748aff6, `DOS_BreakTest()` and the
+functions that end a program in `src/dos/dos.cpp`, issue #6865).
+- Why: the INT 23h handler of 4DOS does not return. It resets the stack and jumps back to its
+  prompt, which MS-DOS allows. DOSBox-X waits for the handler in a nested emulation loop, so each
+  Ctrl-C leaves one behind. At the end of the program the exception `int(9000)` ends only the newest
+  of them. The older one waits forever, and DOSBox-X hangs.
+- Also: if the handler ends the program itself (INT 21h AH=4Ch), `DOS_BreakTest()` still sees
+  `terminate` as set and calls `DOS_Terminate()` a second time, for the parent.
+- How: replace the flag `DOS_BreakINT23InProgress` by a list of the calls that are active, each with
+  the PSP of its program. An object on the stack that adds and removes itself is enough, and it also
+  works when other exceptions pass. When a program ends, look for the oldest call with its PSP. If
+  there is one, throw an exception of an own type that names it. `DOS_BreakTest()` catches it only
+  if it is the one named, otherwise it passes it on. So all loops of the program end together, and
+  those of its parent stay.
+  - Take the PSP before `DOS_Terminate()` changes it.
+  - Do this for INT 21h AH=00h, 31h and 4Ch, INT 20h and INT 27h, and where `DOS_BreakTest()` ends
+    the program.
+  - In `DOS_BreakTest()` check `terminint23` before `terminate`.
+- Test: start 4DOS, press Ctrl-C two or three times, type EXIT. On `main-ai`:
+  `src/tools/breaktest/run.sh`.
+- Seen on `master` at `335d20432`, and the fix was tried there: the modes A to G of the test pass.
+  Mode H, a division by zero, also needs 2aee89f5b (see the table below).
+
+**Restart with `output=ttf`: the TrueType font is gone** (55a0a6a1f, `src/ints/bios.cpp`, issue
+#6589).
+- Why: the output may only switch to the TrueType font when `finish_prepare` is set. A reset clears
+  it, and the DOSBox-X shell sets it when it has started. Host+B boots the guest again without the
+  shell, so the text stays in the VGA font.
+- How: where the BIOS start code boots the guest again (`bootguest`, before `runBoot()`), set
+  `finish_prepare`. If the screen is in a text mode, or on PC-98, call `ttf_switch_on(true)`.
+- Test: `output=ttf`, boot a DOS image, press Host+B. The font has to be the same as before.
+- Seen on `master` at `335d20432`, and the fix was tried there.
 
 ### 8. Fixes without an AI line in the commit
 
